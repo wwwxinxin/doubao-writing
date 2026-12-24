@@ -1,9 +1,31 @@
+const LEVEL_CONFIG = {
+  L1: {
+    label: "L1 总纲",
+    generate: "生成 L1 总纲",
+    loading: "正在生成 L1 总纲，可能需要数十秒…",
+    endpoint: "generate-l1",
+  },
+  L2: {
+    label: "L2 卷纲",
+    generate: "生成 L2 卷纲",
+    loading: "正在基于已批准 L1 生成 L2 卷纲…",
+    endpoint: "generate-l2",
+  },
+  CHAPTER_PLAN: {
+    label: "章节规划",
+    generate: "生成章节规划",
+    loading: "正在拆分章节并同步到章节列表…",
+    endpoint: "generate-chapter-plan",
+  },
+};
+
 const state = {
   projects: [],
   currentProject: null,
   chapters: [],
   currentChapter: null,
   chapterDirty: false,
+  outlineLevel: "L1",
   outlines: [],
   currentOutline: null,
   outlineDirty: false,
@@ -134,6 +156,32 @@ function switchTab(tab) {
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
 }
 
+function updateOutlineLevelUI() {
+  const config = LEVEL_CONFIG[state.outlineLevel];
+  document.querySelectorAll(".level-tab").forEach((button) => {
+    button.classList.toggle("active", button.dataset.level === state.outlineLevel);
+  });
+  $("chapterCountWrap").classList.toggle("hidden", state.outlineLevel !== "CHAPTER_PLAN");
+  $("generateOutlineBtn").textContent = config.generate;
+}
+
+async function switchOutlineLevel(level) {
+  if (!LEVEL_CONFIG[level] || level === state.outlineLevel) return;
+
+  if (state.outlineDirty && !window.confirm("当前大纲有未保存修改，切换层级后将丢失，确定继续吗？")) {
+    updateOutlineLevelUI();
+    return;
+  }
+
+  state.outlineLevel = level;
+  state.outlines = [];
+  state.currentOutline = null;
+  state.outlineDirty = false;
+  updateOutlineLevelUI();
+  resetOutlinePanel();
+  await loadOutlines();
+}
+
 async function selectProject(projectId) {
   if (hasUnsavedChanges() && !window.confirm("当前内容有未保存修改，切换项目后将丢失，确定继续吗？")) {
     return;
@@ -142,6 +190,7 @@ async function selectProject(projectId) {
   state.currentProject = state.projects.find((p) => p.id === projectId) || null;
   state.currentChapter = null;
   state.chapterDirty = false;
+  state.outlineLevel = "L1";
   state.outlines = [];
   state.currentOutline = null;
   state.outlineDirty = false;
@@ -156,6 +205,7 @@ async function selectProject(projectId) {
     "暂无题材和简介";
 
   switchTab("outline");
+  updateOutlineLevelUI();
   resetOutlinePanel();
   resetChapterPanel();
 
@@ -183,7 +233,7 @@ async function loadChapters() {
 function renderChapters() {
   const list = $("chapterList");
   if (!state.chapters.length) {
-    list.innerHTML = '<p class="empty">还没有章节，先新增第一章。</p>';
+    list.innerHTML = '<p class="empty">还没有章节，可先生成章节规划，或手动新增。</p>';
     return;
   }
 
@@ -275,6 +325,7 @@ async function saveCurrentChapter() {
 }
 
 function resetOutlinePanel() {
+  const config = LEVEL_CONFIG[state.outlineLevel];
   $("outlineVersionSelect").innerHTML = '<option value="">暂无版本</option>';
   $("outlineTitle").value = "";
   $("outlineEditor").value = "";
@@ -283,13 +334,18 @@ function resetOutlinePanel() {
   $("saveOutlineBtn").disabled = true;
   $("approveOutlineBtn").disabled = true;
   $("generateOutlineBtn").disabled = false;
+  $("generateOutlineBtn").textContent = config.generate;
+  $("outlineEditor").placeholder =
+    state.outlineLevel === "CHAPTER_PLAN"
+      ? "章节规划由 AI 结构化结果生成，并自动同步到章节列表。"
+      : `点击“${config.generate}”，生成后可编辑并保存。`;
   setInlineStatus("outlineStatus", "");
 }
 
 async function loadOutlines() {
   if (!state.currentProject) return;
   state.outlines = await request(
-    `/api/outlines/project/${state.currentProject.id}?level=L1`
+    `/api/outlines/project/${state.currentProject.id}?level=${state.outlineLevel}`
   );
   const latest = state.outlines[0] || null;
   selectOutline(latest?.id || "");
@@ -331,15 +387,20 @@ function selectOutline(outlineId) {
     return;
   }
 
+  const isChapterPlan = state.outlineLevel === "CHAPTER_PLAN";
+  const editorLocked = outline.locked || isChapterPlan;
+
   $("outlineTitle").value = outline.title || "";
   $("outlineEditor").value = outline.content_md || "";
-  $("outlineTitle").disabled = outline.locked;
-  $("outlineEditor").disabled = outline.locked;
-  $("saveOutlineBtn").disabled = outline.locked;
+  $("outlineTitle").disabled = editorLocked;
+  $("outlineEditor").disabled = editorLocked;
+  $("saveOutlineBtn").disabled = editorLocked;
   $("approveOutlineBtn").disabled = outline.locked || outline.status === "approved";
 
   if (outline.locked) {
     setInlineStatus("outlineStatus", `v${outline.version_no} 已批准锁定`, "success");
+  } else if (isChapterPlan) {
+    setInlineStatus("outlineStatus", `v${outline.version_no} 已生成并同步章节；规划正文不支持直接回写。`);
   } else {
     setInlineStatus("outlineStatus", `v${outline.version_no} 草稿，可编辑保存`);
   }
@@ -348,31 +409,46 @@ function selectOutline(outlineId) {
 async function generateOutline() {
   if (!state.currentProject) return;
 
+  const config = LEVEL_CONFIG[state.outlineLevel];
   const instruction = $("outlineInstruction").value.trim();
   const button = $("generateOutlineBtn");
   button.disabled = true;
   button.textContent = "生成中，请稍候…";
-  setInlineStatus("outlineStatus", "正在调用模型生成 L1 总纲，可能需要数十秒…");
+  setInlineStatus("outlineStatus", config.loading);
 
   try {
-    const outline = await request(
-      `/api/outlines/project/${state.currentProject.id}/generate-l1`,
+    const body = { instruction: instruction || null };
+    if (state.outlineLevel === "CHAPTER_PLAN") {
+      body.chapter_count = Number($("chapterCount").value || 12);
+    }
+
+    const result = await request(
+      `/api/outlines/project/${state.currentProject.id}/${config.endpoint}`,
       {
         method: "POST",
-        body: JSON.stringify({ instruction: instruction || null }),
+        body: JSON.stringify(body),
       }
     );
+
+    let outline = result;
+    if (state.outlineLevel === "CHAPTER_PLAN") {
+      outline = result.outline;
+      await loadChapters();
+      window.alert(
+        `章节规划已同步：新增 ${result.created} 章，更新 ${result.updated} 章，跳过已有正文 ${result.skipped} 章。`
+      );
+    }
 
     state.outlineDirty = false;
     await loadOutlines();
     selectOutline(outline.id);
-    setInlineStatus("outlineStatus", `已生成 v${outline.version_no}，可编辑后批准`, "success");
+    setInlineStatus("outlineStatus", `已生成 v${outline.version_no}，可检查后批准`, "success");
   } catch (error) {
     setInlineStatus("outlineStatus", error.message, "error");
     window.alert(error.message);
   } finally {
     button.disabled = false;
-    button.textContent = "生成 L1 总纲";
+    button.textContent = config.generate;
   }
 }
 
@@ -407,7 +483,7 @@ async function saveOutline() {
 
 async function approveOutline() {
   if (!state.currentOutline) return;
-  if (!window.confirm("批准后该版本将锁定，后续生成章节规划时会以它为准。确定批准吗？")) return;
+  if (!window.confirm("批准后该版本将锁定，并作为下一阶段生成依据。确定批准吗？")) return;
 
   try {
     const approved = await request(`/api/outlines/${state.currentOutline.id}/approve`, {
@@ -419,6 +495,10 @@ async function approveOutline() {
     state.outlineDirty = false;
     renderOutlineVersionOptions();
     selectOutline(approved.id);
+
+    if (state.outlineLevel === "CHAPTER_PLAN") {
+      setInlineStatus("outlineStatus", "章节规划已批准，可进入“章节写作”。", "success");
+    }
   } catch (error) {
     window.alert(error.message);
   }
@@ -459,6 +539,9 @@ $("saveOutlineBtn").addEventListener("click", saveOutline);
 $("approveOutlineBtn").addEventListener("click", approveOutline);
 $("outlineVersionSelect").addEventListener("change", (event) => {
   selectOutline(event.target.value);
+});
+document.querySelectorAll(".level-tab").forEach((button) => {
+  button.addEventListener("click", () => switchOutlineLevel(button.dataset.level));
 });
 $("outlineTitle").addEventListener("input", () => {
   state.outlineDirty = true;

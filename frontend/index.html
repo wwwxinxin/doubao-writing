@@ -58,8 +58,8 @@
       <section class="workspace">
         <div id="emptyState" class="empty-state">
           <h2>选择或创建一本小说</h2>
-          <p>当前版本支持 L1 总纲生成、章节创建、正文保存和版本记录。</p>
-          <p class="hint">下一步将接入 L2 章节规划、施工蓝图和 AI 正文生成。</p>
+          <p>当前版本支持 L1 总纲、L2 卷纲、章节规划同步、章节正文保存和版本记录。</p>
+          <p class="hint">下一步将接入单章施工蓝图和 AI 流式正文生成。</p>
         </div>
 
         <div id="chapterWorkspace" class="chapter-workspace hidden">
@@ -76,6 +76,18 @@
 
           <section id="outlinePanel" class="outline-panel">
             <div class="card outline-control-card">
+              <div class="outline-level-row">
+                <div class="level-tabs">
+                  <button class="level-tab active" data-level="L1" type="button">L1 总纲</button>
+                  <button class="level-tab" data-level="L2" type="button">L2 卷纲</button>
+                  <button class="level-tab" data-level="CHAPTER_PLAN" type="button">章节规划</button>
+                </div>
+                <label id="chapterCountWrap" class="chapter-count hidden">
+                  规划章节数
+                  <input id="chapterCount" type="number" min="1" max="100" value="12" />
+                </label>
+              </div>
+
               <div class="outline-control-row">
                 <label class="outline-instruction">
                   生成要求（可选）
@@ -107,7 +119,7 @@
               <textarea
                 id="outlineEditor"
                 class="outline-editor"
-                placeholder="点击“生成 L1 总纲”，或在这里手动编写总纲。生成后可继续编辑并保存。"
+                placeholder="选择上方大纲层级后点击生成。L1/L2 可编辑，章节规划会同步到左侧章节列表。"
                 disabled
               ></textarea>
             </div>

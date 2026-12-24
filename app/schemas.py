@@ -91,6 +91,10 @@ class OutlineGenerateRequest(BaseModel):
     instruction: str | None = Field(default=None, max_length=4000)
 
 
+class ChapterPlanGenerateRequest(OutlineGenerateRequest):
+    chapter_count: int = Field(default=12, ge=1, le=100)
+
+
 class OutlineUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     content_md: str | None = None
@@ -112,3 +116,10 @@ class OutlineRead(BaseModel):
     prompt_version: str | None
     model_name: str | None
     created_at: datetime
+
+
+class ChapterPlanGenerateResponse(BaseModel):
+    outline: OutlineRead
+    created: int
+    updated: int
+    skipped: int
