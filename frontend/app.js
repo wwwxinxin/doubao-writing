@@ -408,7 +408,16 @@ function renderChapters() {
       const active = state.currentChapter?.id === chapter.id ? "active" : "";
       return `
         <button class="chapter-item ${active}" data-chapter-id="${chapter.id}">
-          <span class="item-title">第 ${chapter.chapter_no} 章 · ${escapeHtml(chapter.title || "未命名")}</span>
+          <span class="chapter-title-row">
+            <span class="item-title">第 ${chapter.chapter_no} 章 · ${escapeHtml(chapter.title || "未命名")}</span>
+            <span
+              class="chapter-delete"
+              role="button"
+              tabindex="0"
+              data-delete-chapter-id="${chapter.id}"
+              title="删除章节"
+            >删除</span>
+          </span>
           <span class="item-meta">${chapter.word_count || 0} 字 · ${escapeHtml(chapter.status)}</span>
         </button>
       `;
@@ -416,8 +425,60 @@ function renderChapters() {
     .join("");
 
   list.querySelectorAll("[data-chapter-id]").forEach((button) => {
-    button.addEventListener("click", () => selectChapter(button.dataset.chapterId));
+    button.addEventListener("click", (event) => {
+      if (event.target.closest("[data-delete-chapter-id]")) return;
+      selectChapter(button.dataset.chapterId);
+    });
   });
+
+  list.querySelectorAll("[data-delete-chapter-id]").forEach((deleteButton) => {
+    const handleDelete = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      deleteChapter(deleteButton.dataset.deleteChapterId);
+    };
+    deleteButton.addEventListener("click", handleDelete);
+    deleteButton.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") handleDelete(event);
+    });
+  });
+}
+
+async function deleteChapter(chapterId) {
+  const chapter = state.chapters.find((item) => item.id === chapterId);
+  if (!chapter) return;
+
+  const isCurrent = state.currentChapter?.id === chapterId;
+  if (
+    isCurrent &&
+    state.chapterDirty &&
+    !window.confirm("当前章节有未保存修改，删除后这些修改将丢失。确定删除吗？")
+  ) {
+    return;
+  }
+
+  const title = `第 ${chapter.chapter_no} 章 · ${chapter.title || "未命名"}`;
+  if (!window.confirm(
+    `确定删除“${title}”吗？\n\n` +
+    "该章节的正文版本、审稿记录和章节事实会一并删除，且无法恢复；" +
+    "任务历史与模型调用记录会保留，但不再关联该章节。"
+  )) {
+    return;
+  }
+
+  try {
+    await request(`/api/chapters/${chapterId}`, { method: "DELETE" });
+  } catch (error) {
+    window.alert(error.message);
+    return;
+  }
+
+  if (isCurrent) {
+    state.currentChapter = null;
+    state.chapterDirty = false;
+    resetChapterPanel();
+  }
+  await loadChapters();
 }
 
 function highlightSearchText(text, query) {

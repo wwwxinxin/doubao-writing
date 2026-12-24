@@ -965,6 +965,62 @@ def main() -> None:
         )
         assert empty_import.status_code == 400, empty_import.text
 
+        delete_chapter = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "待删除章节"},
+        )
+        assert delete_chapter.status_code == 201, delete_chapter.text
+        delete_chapter_id = delete_chapter.json()["id"]
+        save_deletable = client.put(
+            f"/api/chapters/{delete_chapter_id}/content",
+            json={"content_md": "这是一个稍后删除的测试章节。", "label": "手动保存"},
+        )
+        assert save_deletable.status_code == 200, save_deletable.text
+
+        from sqlmodel import Session as DbSession, select as db_select
+
+        from app.database import engine as db_engine
+        from app.models import FactEvent as DbFactEvent, Job as DbJob
+
+        with DbSession(db_engine) as db:
+            db.add(
+                DbFactEvent(
+                    project_id=project_id,
+                    chapter_id=delete_chapter_id,
+                    event_type="fact",
+                    content="删除测试事实",
+                )
+            )
+            deletable_job = DbJob(
+                project_id=project_id,
+                chapter_id=delete_chapter_id,
+                job_type="draft_generate",
+                status="succeeded",
+            )
+            db.add(deletable_job)
+            db.commit()
+            deletable_job_id = deletable_job.id
+
+        delete_response = client.delete(f"/api/chapters/{delete_chapter_id}")
+        assert delete_response.status_code == 200, delete_response.text
+        assert delete_response.json()["deleted"] is True
+
+        missing_chapter = client.get(f"/api/chapters/{delete_chapter_id}")
+        assert missing_chapter.status_code == 404
+        assert client.get(f"/api/chapters/{delete_chapter_id}/versions").json() == []
+        assert client.get(f"/api/chapters/{delete_chapter_id}/facts").json() == []
+
+        with DbSession(db_engine) as db:
+            remaining_fact = db.exec(
+                db_select(DbFactEvent).where(
+                    DbFactEvent.chapter_id == delete_chapter_id
+                )
+            ).first()
+            assert remaining_fact is None
+            retained_job = db.get(DbJob, deletable_job_id)
+            assert retained_job is not None
+            assert retained_job.chapter_id is None
+
     print("BLUEPRINT_FLOW_OK")
 
 

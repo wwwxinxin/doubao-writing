@@ -258,6 +258,35 @@ button:disabled {
   color: var(--secondary-text);
 }
 
+.chapter-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chapter-title-row .item-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.chapter-delete {
+  flex: none;
+  color: #9ca3af;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 1px 5px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.chapter-delete:hover,
+.chapter-delete:focus {
+  color: #dc2626;
+  background: #fee2e2;
+  outline: none;
+}
+
 .item-title {
   display: block;
   font-weight: 700;

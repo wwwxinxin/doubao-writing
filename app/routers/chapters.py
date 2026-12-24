@@ -18,7 +18,15 @@ from app.agents.outline_agent import OutlineAgent, OutlineParseError
 from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine, get_session
 from app.llm.gateway import llm_gateway
-from app.models import Chapter, ChapterReview, ChapterVersion, Job, Project
+from app.models import (
+    Chapter,
+    ChapterReview,
+    ChapterVersion,
+    FactEvent,
+    Job,
+    ModelTrace,
+    Project,
+)
 from app.schemas import (
     BlueprintRead,
     BlueprintSaveRequest,
@@ -138,6 +146,60 @@ def create_chapter(
         raise HTTPException(status_code=409, detail="章节号已存在")
     session.refresh(chapter)
     return chapter
+
+
+@router.delete("/{chapter_id}")
+def delete_chapter(chapter_id: str, session: Session = Depends(get_session)):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    if generation_control.get_active(chapter_id) is not None:
+        raise HTTPException(status_code=409, detail="该章节正在生成，请先停止任务后再删除")
+
+    active_job = session.exec(
+        select(Job).where(
+            Job.chapter_id == chapter_id,
+            Job.status.in_(["queued", "running"]),
+        )
+    ).first()
+    if active_job is not None:
+        raise HTTPException(status_code=409, detail="该章节存在排队中或运行中的任务，请先取消或等待结束")
+
+    versions = session.exec(
+        select(ChapterVersion).where(ChapterVersion.chapter_id == chapter_id)
+    ).all()
+    for version in versions:
+        session.delete(version)
+
+    reviews = session.exec(
+        select(ChapterReview).where(ChapterReview.chapter_id == chapter_id)
+    ).all()
+    for review in reviews:
+        session.delete(review)
+
+    facts = session.exec(
+        select(FactEvent).where(FactEvent.chapter_id == chapter_id)
+    ).all()
+    for fact in facts:
+        session.delete(fact)
+
+    # 任务和模型调用记录属于执行审计数据，保留在项目历史中，仅解除章节关联。
+    jobs = session.exec(select(Job).where(Job.chapter_id == chapter_id)).all()
+    for job in jobs:
+        job.chapter_id = None
+        session.add(job)
+
+    traces = session.exec(
+        select(ModelTrace).where(ModelTrace.chapter_id == chapter_id)
+    ).all()
+    for trace in traces:
+        trace.chapter_id = None
+        session.add(trace)
+
+    session.delete(chapter)
+    session.commit()
+    return {"deleted": True, "chapter_id": chapter_id}
 
 
 @router.get("/{chapter_id}", response_model=ChapterRead)
