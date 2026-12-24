@@ -898,6 +898,43 @@ button:disabled {
   margin-bottom: 0;
 }
 
+.review-severity-policy {
+  grid-column: 1 / -1;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.review-severity-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.review-severity-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.review-severity-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.review-severity-item select {
+  width: 92px;
+  flex: 0 0 92px;
+  padding: 6px;
+}
+
 @media (max-width: 1100px) {
   .review-template-row {
     flex-direction: column;
@@ -909,6 +946,10 @@ button:disabled {
   }
 
   .review-config-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .review-severity-grid {
     grid-template-columns: 1fr;
   }
 }

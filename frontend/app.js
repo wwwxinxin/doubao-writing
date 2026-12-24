@@ -45,6 +45,7 @@ const state = {
   reviewLoading: false,
   reviewConfig: null,
   reviewConfigCategories: {},
+  reviewSeverityLevels: {},
   reviewConfigTemplates: [],
   reviewConfigOpen: false,
   fixStreaming: false,
@@ -1256,6 +1257,32 @@ function renderReviewConfigForm() {
     });
   }
   $("reviewExtraInstruction").value = config.extra_instruction || "";
+
+  const severityGrid = $("reviewSeverityGrid");
+  const severityLevels = state.reviewSeverityLevels || {
+    blocker: "阻断",
+    major: "重要",
+    minor: "建议",
+  };
+  const severityOverrides = config.severity_overrides || {};
+  severityGrid.innerHTML = Object.entries(categories)
+    .map(([category, label]) => {
+      const selected = severityOverrides[category] || "";
+      const options = [
+        `<option value="">默认</option>`,
+        ...Object.entries(severityLevels).map(
+          ([value, text]) =>
+            `<option value="${value}"${value === selected ? " selected" : ""}>${escapeHtml(text)}</option>`
+        ),
+      ].join("");
+      return `
+        <label class="review-severity-item">
+          <span>${escapeHtml(label)}</span>
+          <select data-severity-category="${category}">${options}</select>
+        </label>
+      `;
+    })
+    .join("");
 }
 
 async function loadReviewConfig() {
@@ -1266,6 +1293,7 @@ async function loadReviewConfig() {
     );
     state.reviewConfig = data.config;
     state.reviewConfigCategories = data.categories || {};
+    state.reviewSeverityLevels = data.severity_levels || {};
     state.reviewConfigTemplates = data.templates || [];
     renderReviewConfigForm();
   } catch (error) {
@@ -1311,6 +1339,12 @@ function applyReviewTemplate() {
   selected("reviewFocusCategories", template.focus_categories);
   selected("reviewIgnoredCategories", template.ignored_categories);
   $("reviewExtraInstruction").value = template.extra_instruction || "";
+  const severityOverrides = template.severity_overrides || {};
+  $("reviewSeverityGrid")
+    .querySelectorAll("select[data-severity-category]")
+    .forEach((select) => {
+      select.value = severityOverrides[select.dataset.severityCategory] || "";
+    });
   $("reviewTemplateSelect").value = template.id;
   $("reviewConfigStatus").textContent = `已填充“${template.name}”模板，保存后生效。`;
 }
@@ -1325,6 +1359,13 @@ async function saveReviewConfig() {
     ignored_categories: Array.from($("reviewIgnoredCategories").selectedOptions).map(
       (option) => option.value
     ),
+    severity_overrides: Object.fromEntries(
+      Array.from(
+        $("reviewSeverityGrid").querySelectorAll("select[data-severity-category]")
+      )
+        .filter((select) => select.value)
+        .map((select) => [select.dataset.severityCategory, select.value])
+    ),
     extra_instruction: $("reviewExtraInstruction").value.trim(),
   };
 
@@ -1336,6 +1377,7 @@ async function saveReviewConfig() {
     );
     state.reviewConfig = data.config;
     state.reviewConfigCategories = data.categories || {};
+    state.reviewSeverityLevels = data.severity_levels || {};
     state.reviewConfigTemplates = data.templates || [];
     renderReviewConfigForm();
     $("reviewConfigStatus").textContent = "已保存，后续审稿和修复会使用该规则。";
@@ -2082,6 +2124,7 @@ $("applyReviewTemplateBtn").addEventListener("click", applyReviewTemplate);
 $("reviewFocusCategories").addEventListener("change", markReviewConfigCustom);
 $("reviewIgnoredCategories").addEventListener("change", markReviewConfigCustom);
 $("reviewExtraInstruction").addEventListener("input", markReviewConfigCustom);
+$("reviewSeverityGrid").addEventListener("change", markReviewConfigCustom);
 $("cancelReviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);

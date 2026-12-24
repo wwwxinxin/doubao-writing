@@ -641,6 +641,11 @@ def main() -> None:
             json={
                 "focus_categories": ["character", "invalid_dimension"],
                 "ignored_categories": ["pacing", "character"],
+                "severity_overrides": {
+                    "character": "blocker",
+                    "pacing": "invalid_level",
+                    "unknown": "major",
+                },
                 "extra_instruction": "重点检查人物动机是否可信。",
             },
         )
@@ -649,6 +654,7 @@ def main() -> None:
         assert review_config["template_id"] == "custom"
         assert review_config["focus_categories"] == ["character"]
         assert review_config["ignored_categories"] == ["pacing"]
+        assert review_config["severity_overrides"] == {"character": "blocker"}
         assert "人物动机" in review_config["extra_instruction"]
 
         captured_review_messages = []
@@ -664,9 +670,19 @@ def main() -> None:
             assert filtered_review_response.status_code == 200, filtered_review_response.text
             filtered_review = filtered_review_response.json()
             assert all(issue["category"] != "pacing" for issue in filtered_review["issues"])
-            assert any(issue["category"] == "character" for issue in filtered_review["issues"])
+            character_issue = next(
+                issue
+                for issue in filtered_review["issues"]
+                if issue["category"] == "character"
+            )
+            assert character_issue["severity"] == "blocker"
+            assert filtered_review["passed"] is False
             assert any(
                 "重点检查人物动机是否可信" in message["content"]
+                for message in captured_review_messages
+            )
+            assert any(
+                "人物动机类问题按“阻断”处理" in message["content"]
                 for message in captured_review_messages
             )
 
@@ -699,6 +715,37 @@ def main() -> None:
             "foreshadow",
             "character",
         ]
+        assert applied_config["severity_overrides"] == {
+            "continuity": "blocker",
+            "foreshadow": "major",
+        }
+
+        explicit_empty_template_response = client.put(
+            f"/api/projects/{project_id}/review-config",
+            json={
+                "template_id": "continuity_guard",
+                "focus_categories": continuity_template["focus_categories"],
+                "ignored_categories": continuity_template["ignored_categories"],
+                "severity_overrides": {},
+                "extra_instruction": continuity_template["extra_instruction"],
+            },
+        )
+        assert explicit_empty_template_response.status_code == 200
+        explicit_empty_config = explicit_empty_template_response.json()["config"]
+        assert explicit_empty_config["severity_overrides"] == {}
+        assert explicit_empty_config["template_id"] == "custom"
+
+        # 恢复模板默认策略，避免影响后续任务。
+        client.put(
+            f"/api/projects/{project_id}/review-config",
+            json={
+                "template_id": continuity_template["id"],
+                "focus_categories": continuity_template["focus_categories"],
+                "ignored_categories": continuity_template["ignored_categories"],
+                "severity_overrides": continuity_template["severity_overrides"],
+                "extra_instruction": continuity_template["extra_instruction"],
+            },
+        )
 
         retry_chapter = client.post(
             f"/api/chapters/project/{project_id}",

@@ -247,6 +247,13 @@
                     额外审稿/修复要求
                     <textarea id="reviewExtraInstruction" rows="4" placeholder="例如：重点检查主角是否过早暴露能力；对话保持短句和方言质感。"></textarea>
                   </label>
+                  <div class="review-severity-policy review-config-extra">
+                    <div class="review-severity-head">
+                      <strong>分类级别裁定</strong>
+                      <span class="hint">可强制某类问题按阻断、重要或建议处理；“默认”使用模型判断。</span>
+                    </div>
+                    <div id="reviewSeverityGrid" class="review-severity-grid"></div>
+                  </div>
                 </div>
                 <div class="editor-actions">
                   <button id="saveReviewConfigBtn" class="primary" type="button">保存审稿规则</button>

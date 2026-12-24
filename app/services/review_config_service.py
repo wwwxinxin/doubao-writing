@@ -18,6 +18,12 @@ REVIEW_CATEGORIES: dict[str, str] = {
     "other": "其他",
 }
 
+REVIEW_SEVERITY_LEVELS: dict[str, str] = {
+    "blocker": "阻断",
+    "major": "重要",
+    "minor": "建议",
+}
+
 REVIEW_TEMPLATES: dict[str, dict[str, Any]] = {
     "balanced": {
         "id": "balanced",
@@ -73,10 +79,23 @@ REVIEW_TEMPLATES: dict[str, dict[str, Any]] = {
     },
 }
 
+TEMPLATE_SEVERITY_OVERRIDES: dict[str, dict[str, str]] = {
+    "web_serial": {"pacing": "major"},
+    "continuity_guard": {
+        "continuity": "blocker",
+        "foreshadow": "major",
+    },
+    "suspense": {
+        "continuity": "blocker",
+        "foreshadow": "major",
+    },
+}
+
 DEFAULT_REVIEW_CONFIG: dict[str, Any] = {
     "template_id": "balanced",
     "focus_categories": [],
     "ignored_categories": [],
+    "severity_overrides": {},
     "extra_instruction": "",
 }
 
@@ -92,6 +111,26 @@ def _dedupe_valid(values: Any) -> list[str]:
     return result
 
 
+def normalize_severity_overrides(values: Any) -> dict[str, str]:
+    if not isinstance(values, dict):
+        return {}
+
+    result: dict[str, str] = {}
+    for category in REVIEW_CATEGORIES:
+        if category not in values:
+            continue
+        severity = str(values.get(category) or "").strip().lower()
+        if severity in REVIEW_SEVERITY_LEVELS:
+            result[category] = severity
+    return result
+
+
+def template_severity_overrides(template_id: str) -> dict[str, str]:
+    return normalize_severity_overrides(
+        TEMPLATE_SEVERITY_OVERRIDES.get(template_id, {})
+    )
+
+
 def normalize_review_config(data: dict[str, Any] | None) -> dict[str, Any]:
     data = data if isinstance(data, dict) else {}
     focus = _dedupe_valid(data.get("focus_categories"))
@@ -101,30 +140,46 @@ def normalize_review_config(data: dict[str, Any] | None) -> dict[str, Any]:
     ignored = [category for category in ignored if category not in focus]
     extra = str(data.get("extra_instruction") or "").strip()[:2000]
 
-    template_id = str(data.get("template_id") or "").strip()
-    has_custom_values = bool(focus or ignored or extra)
+    requested_template_id = str(data.get("template_id") or "").strip()
+    template = REVIEW_TEMPLATES.get(requested_template_id)
+    base_fields_match_template = bool(
+        template
+        and focus == template["focus_categories"]
+        and ignored == template["ignored_categories"]
+        and extra == template["extra_instruction"]
+    )
+
+    # 兼容旧版本：旧配置没有 severity_overrides 字段时，若其他字段仍与模板一致，
+    # 自动补入该模板的级别策略；前端显式传空对象则表示用户清空了覆盖项。
+    if "severity_overrides" not in data and base_fields_match_template:
+        overrides = template_severity_overrides(requested_template_id)
+    else:
+        overrides = normalize_severity_overrides(data.get("severity_overrides"))
+
+    has_custom_values = bool(focus or ignored or extra or overrides)
     resolved_template_id = "custom" if has_custom_values else "balanced"
 
-    if template_id in REVIEW_TEMPLATES:
-        template = REVIEW_TEMPLATES[template_id]
-        matches_template = (
-            focus == template["focus_categories"]
-            and ignored == template["ignored_categories"]
-            and extra == template["extra_instruction"]
-        )
-        if matches_template:
-            resolved_template_id = template_id
+    if base_fields_match_template:
+        template_overrides = template_severity_overrides(requested_template_id)
+        if overrides == template_overrides:
+            resolved_template_id = requested_template_id
 
     return {
         "template_id": resolved_template_id,
         "focus_categories": focus,
         "ignored_categories": ignored,
+        "severity_overrides": overrides,
         "extra_instruction": extra,
     }
 
 
 def list_templates() -> list[dict[str, Any]]:
-    return [dict(template) for template in REVIEW_TEMPLATES.values()]
+    result = []
+    for template_id, template in REVIEW_TEMPLATES.items():
+        item = dict(template)
+        item["severity_overrides"] = template_severity_overrides(template_id)
+        result.append(item)
+    return result
 
 
 def get_project_settings(project: Project) -> dict[str, Any]:
@@ -161,6 +216,18 @@ def _category_names(categories: list[str]) -> str:
     return "、".join(REVIEW_CATEGORIES.get(category, category) for category in categories)
 
 
+def render_severity_overrides(config: dict[str, Any]) -> str:
+    overrides = normalize_review_config(config)["severity_overrides"]
+    if not overrides:
+        return ""
+
+    policies = [
+        f"{REVIEW_CATEGORIES[category]}类问题按“{REVIEW_SEVERITY_LEVELS[severity]}”处理"
+        for category, severity in overrides.items()
+    ]
+    return "- 严重级别裁定（覆盖模型自评级别）：" + "；".join(policies) + "。"
+
+
 def render_review_instructions(config: dict[str, Any]) -> str:
     config = normalize_review_config(config)
     lines: list[str] = []
@@ -171,6 +238,9 @@ def render_review_instructions(config: dict[str, Any]) -> str:
         lines.append(
             f"- 本轮忽略以下维度，不要输出这些类别的问题：{_category_names(config['ignored_categories'])}。"
         )
+    severity_line = render_severity_overrides(config)
+    if severity_line:
+        lines.append(severity_line)
     if config["extra_instruction"]:
         lines.append(f"- 作者额外要求：{config['extra_instruction']}")
 
@@ -180,7 +250,10 @@ def render_review_instructions(config: dict[str, Any]) -> str:
 
 
 def render_fix_instructions(config: dict[str, Any]) -> str:
-    extra = str(config.get("extra_instruction") or "").strip()
-    if not extra:
-        return ""
-    return f"修复时还需遵守作者要求：{extra}"
+    config = normalize_review_config(config)
+    lines = [
+        "- 修复优先级以审稿报告中的最终 severity 为准：blocker 必须优先解决，major 按本轮修复范围处理，minor 可在不改变核心情节的前提下顺带改善。"
+    ]
+    if config["extra_instruction"]:
+        lines.append(f"修复时还需遵守作者要求：{config['extra_instruction']}")
+    return "\n".join(lines)

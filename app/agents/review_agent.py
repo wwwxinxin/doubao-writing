@@ -10,8 +10,8 @@ from app.services.review_config_service import (
     render_review_instructions,
 )
 
-REVIEW_PROMPT_VERSION = "review_v2"
-FIX_PROMPT_VERSION = "fix_v2"
+REVIEW_PROMPT_VERSION = "review_v3"
+FIX_PROMPT_VERSION = "fix_v3"
 
 
 class ReviewAgent:

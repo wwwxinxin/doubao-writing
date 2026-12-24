@@ -29,11 +29,13 @@ class ReviewConfigUpdate(BaseModel):
     template_id: str | None = Field(default=None, max_length=50)
     focus_categories: list[str] = Field(default_factory=list)
     ignored_categories: list[str] = Field(default_factory=list)
+    severity_overrides: dict[str, str] = Field(default_factory=dict)
     extra_instruction: str = Field(default="", max_length=2000)
 
 
 class ReviewConfigRead(BaseModel):
     categories: dict[str, str]
+    severity_levels: dict[str, str]
     templates: list[dict[str, Any]]
     config: dict[str, Any]
 

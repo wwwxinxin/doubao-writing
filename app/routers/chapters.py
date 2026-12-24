@@ -644,6 +644,7 @@ async def review_chapter(
         normalized = review_service.normalize_review(
             parsed,
             ignored_categories=review_config["ignored_categories"],
+            severity_overrides=review_config["severity_overrides"],
         )
     except (OutlineParseError, ValueError) as exc:
         record_model_trace(

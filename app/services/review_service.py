@@ -54,11 +54,18 @@ def get_latest_review(session: Session, chapter_id: str) -> ChapterReview | None
 def normalize_review(
     data: dict[str, Any],
     ignored_categories: list[str] | set[str] | tuple[str, ...] | None = None,
+    severity_overrides: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     ignored = {
         str(category).strip().lower()
         for category in (ignored_categories or [])
         if str(category).strip()
+    }
+    overrides = {
+        str(category).strip().lower(): str(severity).strip().lower()
+        for category, severity in (severity_overrides or {}).items()
+        if str(category).strip().lower() in CATEGORIES
+        and str(severity).strip().lower() in SEVERITIES
     }
     try:
         score = int(data.get("score", 0))
@@ -85,6 +92,8 @@ def normalize_review(
             category = "other"
         if category in ignored:
             continue
+
+        severity = overrides.get(category, severity)
 
         if severity in {"blocker", "major"}:
             has_major = True
