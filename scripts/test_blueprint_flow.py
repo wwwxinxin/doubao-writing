@@ -355,6 +355,7 @@ def main() -> None:
         from app.database import Session as DbSession, engine
         from app.models import Chapter as ChapterModel
         from app.services.fact_service import (
+            build_continuity_bundle,
             build_continuity_context,
             build_continuity_overview,
         )
@@ -375,6 +376,19 @@ def main() -> None:
             )
             assert stale_overview["stale_foreshadow_count"] == 1
             assert stale_overview["foreshadows"][0]["needs_reminder"] is True
+
+            budget_bundle = build_continuity_bundle(
+                db_session,
+                project_id,
+                db_chapter,
+                max_chars=1200,
+            )
+            assert budget_bundle["stats"]["max_chars"] == 1200
+            assert budget_bundle["stats"]["total_chars"] <= 1200
+            assert "实体状态卡" in budget_bundle["context"]
+
+        context_api = client.get(f"/api/chapters/{chapter_id}/context").json()
+        assert context_api["context_stats"]["total_chars"] <= 6000
 
         manual_response = client.post(
             f"/api/projects/{project_id}/facts",

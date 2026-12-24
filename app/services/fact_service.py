@@ -513,20 +513,114 @@ def build_continuity_overview(
     }
 
 
-def build_continuity_context(
+def _latest_blueprint_text(session: Session, chapter_id: str) -> str:
+    version = session.exec(
+        select(ChapterVersion)
+        .where(
+            ChapterVersion.chapter_id == chapter_id,
+            ChapterVersion.kind == "blueprint",
+        )
+        .order_by(desc(ChapterVersion.version_no))
+    ).first()
+    if version is None or not version.structured_json:
+        return ""
+
+    try:
+        blueprint = json.loads(version.structured_json)
+    except json.JSONDecodeError:
+        return ""
+    return json.dumps(blueprint, ensure_ascii=False)
+
+
+def _query_terms(text: str) -> set[str]:
+    """生成轻量检索词：英文/数字词 + 中文二元组。
+
+    本地原型不引入向量数据库；章节蓝图通常已包含本章主要实体名，
+    精确名称匹配和中文二元组足以完成第一版相关性排序。
+    """
+    lowered = (text or "").lower()
+    terms = set(re.findall(r"[a-z0-9_]{2,}", lowered))
+    chinese_runs = re.findall(r"[\u4e00-\u9fff]+", lowered)
+    for run in chinese_runs:
+        if len(run) == 1:
+            terms.add(run)
+        else:
+            terms.update(run[index : index + 2] for index in range(len(run) - 1))
+    return terms
+
+
+def _text_relevance(candidate: str, query_terms: set[str]) -> float:
+    if not query_terms or not candidate:
+        return 0.0
+    candidate_terms = _query_terms(candidate)
+    if not candidate_terms:
+        return 0.0
+    overlap = len(query_terms & candidate_terms)
+    return min(4.0, overlap * 0.25)
+
+
+def _recency_score(chapter_no: int | None, current_chapter_no: int | None) -> float:
+    if chapter_no is None or current_chapter_no is None:
+        return 0.0
+    gap = max(0, current_chapter_no - 1 - chapter_no)
+    return max(0.0, 1.5 - gap * 0.15)
+
+
+def _fit_lines(lines: list[str], budget: int, item_max_chars: int) -> tuple[str, int, int]:
+    selected: list[str] = []
+    used = 0
+    omitted = 0
+    included_count = 0
+
+    for raw_line in lines:
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        if len(line) > item_max_chars:
+            line = line[: item_max_chars - 1] + "…"
+
+        if used + len(line) + 1 > budget:
+            remaining = budget - used - 2
+            if remaining >= 80:
+                line = line[:remaining] + "…"
+            else:
+                omitted += 1
+                continue
+
+        selected.append(line)
+        used += len(line) + 1
+        included_count += 1
+
+    if omitted:
+        note = f"……另有 {omitted} 条低优先级记录因上下文预算省略"
+        if used + len(note) + 1 <= budget + 80:
+            selected.append(note)
+
+    return "\n".join(selected), included_count, omitted
+
+
+def build_continuity_bundle(
     session: Session,
     project_id: str,
     chapter: Chapter,
-) -> str:
-    """组装当前章节生成所需的最小连续性上下文。
+    *,
+    max_chars: int = 6000,
+) -> dict[str, Any]:
+    """按相关性和字符预算组装连续性上下文，并返回裁剪统计。"""
+    max_chars = max(800, int(max_chars))
 
-    只使用已确认事实，并通过状态归约避免把全部历史事件直接塞入 Prompt。
-    """
-    sections: list[str] = []
+    previous_tail = _previous_chapter_tail(
+        session,
+        chapter,
+        tail_chars=min(700, max_chars // 4),
+    )
 
-    previous_tail = _previous_chapter_tail(session, chapter)
-    if previous_tail:
-        sections.append(previous_tail)
+    query_text = "\n".join(
+        [
+            chapter.title or "",
+            chapter.summary or "",
+            _latest_blueprint_text(session, chapter.id),
+        ]
+    )
+    query_terms = _query_terms(query_text)
 
     overview = build_continuity_overview(
         session,
@@ -534,36 +628,103 @@ def build_continuity_context(
         current_chapter_no=chapter.chapter_no,
     )
 
-    entity_lines: list[str] = []
-    for entity in overview["entities"][:12]:
-        parts = []
+    ranked_entities: list[tuple[float, dict[str, Any], list[str]]] = []
+    for entity in overview["entities"]:
+        parts: list[str] = []
         if entity.get("current_state"):
             parts.append(f"当前状态：{entity['current_state']}")
         facts = [item["content"] for item in entity.get("static_facts", [])[:3]]
         if facts:
             parts.append("既定信息：" + "；".join(facts))
-        if parts:
-            name = entity["entity_name"]
-            entity_lines.append(f"- [{entity['entity_type']}·{name}] " + " | ".join(parts))
+        if not parts:
+            continue
 
-    if entity_lines:
-        sections.append("实体状态卡：\n" + "\n".join(entity_lines))
+        name = entity["entity_name"]
+        body = " | ".join(parts)
+        candidate_text = f"{name} {body}"
+        exact_name_score = 6.0 if name and name != "未命名实体" and name in query_text else 0.0
+        score = (
+            exact_name_score
+            + _text_relevance(candidate_text, query_terms)
+            + min(1.0, entity.get("mention_count", 0) * 0.15)
+            + _recency_score(entity.get("last_chapter_no"), chapter.chapter_no)
+        )
+        line = f"- [{entity['entity_type']}·{name}] {body}"
+        ranked_entities.append((score, entity, [line]))
+
+    ranked_entities.sort(key=lambda item: item[0], reverse=True)
+    entity_lines = [item[2][0] for item in ranked_entities]
 
     active_foreshadows = [
         item for item in overview["foreshadows"] if item["status"] != "recovered"
-    ][:20]
-    if active_foreshadows:
-        status_names = {"open": "待推进", "advanced": "已推进待回收"}
-        lines = []
-        for item in active_foreshadows:
-            reminder = f"（提醒：{item['reminder_reason']}）" if item.get("needs_reminder") else ""
-            lines.append(
-                f"- [{status_names.get(item['status'], item['status'])}] "
-                f"{item['title']}：{item['latest_content']}{reminder}"
+    ]
+    status_names = {"open": "待推进", "advanced": "已推进待回收"}
+    ranked_foreshadows: list[tuple[float, str]] = []
+
+    for item in active_foreshadows:
+        reminder = f"（提醒：{item['reminder_reason']}）" if item.get("needs_reminder") else ""
+        line = (
+            f"- [{status_names.get(item['status'], item['status'])}] "
+            f"{item['title']}：{item['latest_content']}{reminder}"
+        )
+        score = (
+            2.0
+            + (2.5 if item.get("needs_reminder") else 0.0)
+            + (0.8 if item["status"] == "advanced" else 0.0)
+            + _text_relevance(
+                f"{item.get('title', '')} {item.get('latest_content', '')}",
+                query_terms,
             )
-        sections.append("未回收伏笔：\n" + "\n".join(lines))
+            + _recency_score(item.get("latest_chapter_no"), chapter.chapter_no)
+        )
+        ranked_foreshadows.append((score, line))
 
-    if not sections:
-        return "暂无已确认的跨章事实、状态变化或伏笔记录。"
+    ranked_foreshadows.sort(key=lambda item: item[0], reverse=True)
+    foreshadow_lines = [line for _, line in ranked_foreshadows]
 
-    return "\n\n".join(sections)
+    fixed_chars = len(previous_tail or "") + 220
+    remaining_budget = max(500, max_chars - fixed_chars)
+    entity_budget = int(remaining_budget * 0.55)
+    foreshadow_budget = remaining_budget - entity_budget
+
+    entity_text, entity_included, entity_omitted = _fit_lines(
+        entity_lines, entity_budget, item_max_chars=520
+    )
+    foreshadow_text, foreshadow_included, foreshadow_omitted = _fit_lines(
+        foreshadow_lines, foreshadow_budget, item_max_chars=360
+    )
+
+    sections: list[str] = []
+    if previous_tail:
+        sections.append(previous_tail)
+    if entity_text:
+        sections.append("实体状态卡：\n" + entity_text)
+    if foreshadow_text:
+        sections.append("未回收伏笔：\n" + foreshadow_text)
+
+    context = "\n\n".join(sections) if sections else "暂无已确认的跨章事实、状态变化或伏笔记录。"
+    if len(context) > max_chars:
+        context = context[: max_chars - 1] + "…"
+
+    stats = {
+        "max_chars": max_chars,
+        "total_chars": len(context),
+        "previous_tail_included": bool(previous_tail),
+        "entity_candidates": len(entity_lines),
+        "entity_included": entity_included,
+        "entity_omitted": entity_omitted,
+        "foreshadow_candidates": len(foreshadow_lines),
+        "foreshadow_included": foreshadow_included,
+        "foreshadow_omitted": foreshadow_omitted,
+        "truncated": entity_omitted > 0 or foreshadow_omitted > 0 or len(context) >= max_chars,
+    }
+    return {"context": context, "stats": stats}
+
+
+def build_continuity_context(
+    session: Session,
+    project_id: str,
+    chapter: Chapter,
+) -> str:
+    """组装当前章节生成所需的最小连续性上下文。"""
+    return build_continuity_bundle(session, project_id, chapter)["context"]

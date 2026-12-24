@@ -332,6 +332,7 @@ async function selectChapter(chapterId) {
     ? `正文版本 v${content.version_no} · ${content.word_count} 字`
     : "尚无正文版本";
   renderReview();
+  refreshOverviewIfOpen();
 }
 
 async function createChapter(event) {
@@ -1282,6 +1283,21 @@ async function loadContinuityOverview() {
       `/api/projects/${state.currentProject.id}/continuity/overview`
     );
     renderContinuityOverview();
+
+    const budgetEl = $("contextBudgetInfo");
+    if (state.currentChapter) {
+      const context = await request(
+        `/api/chapters/${state.currentChapter.id}/context`
+      );
+      const stats = context.context_stats || {};
+      budgetEl.textContent =
+        `本章注入约 ${stats.total_chars || 0}/${stats.max_chars || 6000} 字 · ` +
+        `实体 ${stats.entity_included || 0}/${stats.entity_candidates || 0} · ` +
+        `伏笔 ${stats.foreshadow_included || 0}/${stats.foreshadow_candidates || 0}` +
+        `${stats.truncated ? " · 已按预算裁剪" : ""}`;
+    } else {
+      budgetEl.textContent = "选择章节后可查看本章实际注入上下文的预算和裁剪情况。";
+    }
   } catch (error) {
     window.alert(error.message);
   }

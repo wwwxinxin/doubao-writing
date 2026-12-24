@@ -337,10 +337,14 @@ def get_chapter_context(
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
 
-    context = fact_service.build_continuity_context(
+    bundle = fact_service.build_continuity_bundle(
         session, chapter.project_id, chapter
     )
-    return {"chapter_id": chapter_id, "continuity_context": context}
+    return {
+        "chapter_id": chapter_id,
+        "continuity_context": bundle["context"],
+        "context_stats": bundle["stats"],
+    }
 
 
 @router.post("/{chapter_id}/draft/stream")
