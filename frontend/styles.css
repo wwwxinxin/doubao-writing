@@ -428,6 +428,58 @@ button:disabled {
   font-size: 12px;
 }
 
+.job-history-panel {
+  margin: 8px 0 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fafafa;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.job-history-item {
+  padding: 9px 0;
+  border-bottom: 1px solid #e5e7eb;
+  font-size: 13px;
+}
+
+.job-history-item:last-child {
+  border-bottom: 0;
+}
+
+.job-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job-history-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.job-history-message {
+  margin: 5px 0;
+  color: #374151;
+}
+
+.job-history-message.error {
+  color: var(--danger);
+}
+
+.job-history-actions {
+  margin-top: 6px;
+  display: flex;
+  gap: 6px;
+}
+
+.job-history-actions button {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+
 .blueprint-actions {
   display: flex;
   gap: 8px;

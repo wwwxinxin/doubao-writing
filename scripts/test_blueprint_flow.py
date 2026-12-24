@@ -550,6 +550,23 @@ def main() -> None:
         restored_chapter = client.get(f"/api/chapters/{retry_chapter_id}").json()
         assert restored_chapter["status"] == "blueprint_waiting_user"
 
+        history_response = client.get(
+            "/api/jobs",
+            params={"chapter_id": retry_chapter_id, "limit": 20},
+        )
+        assert history_response.status_code == 200, history_response.text
+        history = history_response.json()
+        assert len(history) == 2
+        assert {item["status"] for item in history} == {"succeeded", "cancelled"}
+        assert all(item["max_attempts"] >= 1 for item in history)
+
+        project_history = client.get(
+            "/api/jobs",
+            params={"project_id": project_id, "limit": 100},
+        )
+        assert project_history.status_code == 200
+        assert any(item["id"] == retry_job_id for item in project_history.json())
+
     print("BLUEPRINT_FLOW_OK")
 
 

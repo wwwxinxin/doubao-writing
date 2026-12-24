@@ -35,6 +35,8 @@ const state = {
   blueprintFailedJobId: null,
   blueprintEditing: false,
   blueprintNotice: "",
+  jobHistoryOpen: false,
+  jobs: [],
   draftStreaming: false,
   review: null,
   reviewLoading: false,
@@ -415,6 +417,9 @@ function resetBlueprintUI() {
   $("cancelBlueprintJobBtn").classList.add("hidden");
   $("editBlueprintBtn").disabled = true;
   $("approveBlueprintBtn").disabled = true;
+  $("jobHistoryBtn").disabled = true;
+  $("jobHistoryPanel").classList.add("hidden");
+  $("jobHistoryPanel").innerHTML = "";
   $("generateDraftBtn").disabled = true;
   $("generateDraftBtn").textContent = "AI 写正文";
   $("blueprintPanel").classList.add("hidden");
@@ -446,6 +451,8 @@ function renderBlueprint() {
   $("editBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
   $("approveBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
   $("approveBlueprintBtn").textContent = approved ? "蓝图已锁定" : "批准蓝图";
+  $("jobHistoryBtn").disabled = false;
+  $("jobHistoryBtn").textContent = state.jobHistoryOpen ? "收起任务历史" : "任务历史";
 
   const draftButton = $("generateDraftBtn");
   draftButton.disabled = !approved || activeJob || state.draftStreaming;
@@ -486,18 +493,21 @@ async function pollBlueprintJob(jobId, chapterId) {
         state.blueprintNotice = "蓝图已生成，可编辑或批准";
         await loadBlueprint(chapterId);
         await loadChapters();
+        if (state.jobHistoryOpen) await loadJobHistory();
       } else if (job.status === "cancelled") {
         stopBlueprintPolling();
         state.blueprintJobId = null;
         state.blueprintFailedJobId = null;
         state.blueprintNotice = job.stage_message || "任务已取消";
         renderBlueprint();
+        if (state.jobHistoryOpen) await loadJobHistory();
       } else if (job.status === "failed") {
         stopBlueprintPolling();
         state.blueprintJobId = null;
         state.blueprintFailedJobId = jobId;
         state.blueprintNotice = job.error_message || "蓝图生成失败";
         renderBlueprint();
+        if (state.jobHistoryOpen) await loadJobHistory();
         window.alert(state.blueprintNotice);
       }
     } catch (error) {
@@ -562,8 +572,139 @@ async function cancelBlueprintJob() {
     renderBlueprint();
     await loadBlueprint(state.currentChapter.id);
     await loadChapters();
+    if (state.jobHistoryOpen) await loadJobHistory();
   } catch (error) {
     window.alert(error.message);
+  }
+}
+
+const JOB_TYPE_TEXT = {
+  blueprint_generate: "蓝图生成",
+};
+
+const JOB_STATUS_TEXT = {
+  queued: "排队中",
+  running: "执行中",
+  succeeded: "已成功",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+function formatDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function renderJobHistory() {
+  const panel = $("jobHistoryPanel");
+  if (!state.jobHistoryOpen) {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
+
+  panel.classList.remove("hidden");
+  if (!state.jobs.length) {
+    panel.innerHTML = `<p class="hint">当前章节暂无后台任务记录。</p>`;
+    return;
+  }
+
+  panel.innerHTML = state.jobs.map((job) => {
+    const message = job.error_message || job.stage_message || "";
+    const timeText = job.finished_at
+      ? `完成于 ${formatDateTime(job.finished_at)}`
+      : `创建于 ${formatDateTime(job.created_at)}`;
+    const actions = [];
+    if (job.status === "failed") {
+      actions.push(
+        `<button class="secondary" type="button" data-job-action="retry" data-job-id="${job.id}">重试</button>`
+      );
+    }
+    if (job.status === "queued") {
+      actions.push(
+        `<button class="ghost" type="button" data-job-action="cancel" data-job-id="${job.id}">取消排队</button>`
+      );
+    }
+
+    return `
+      <div class="job-history-item">
+        <div class="job-history-head">
+          <strong>${escapeHtml(JOB_TYPE_TEXT[job.job_type] || job.job_type)}</strong>
+          <span class="job-history-meta">${escapeHtml(JOB_STATUS_TEXT[job.status] || job.status)} · ${job.progress || 0}%</span>
+        </div>
+        ${message ? `<p class="job-history-message ${job.error_message ? "error" : ""}">${escapeHtml(message)}</p>` : ""}
+        <div class="job-history-meta">
+          ${escapeHtml(timeText)} · 尝试 ${job.attempts || 0}/${job.max_attempts || 3}
+        </div>
+        ${actions.length ? `<div class="job-history-actions">${actions.join("")}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+async function loadJobHistory() {
+  if (!state.currentChapter) return;
+  state.jobHistoryOpen = true;
+  $("jobHistoryPanel").classList.remove("hidden");
+  $("jobHistoryPanel").innerHTML = `<p class="hint">任务记录加载中…</p>`;
+  $("jobHistoryBtn").textContent = "收起任务历史";
+
+  try {
+    state.jobs = await request(
+      `/api/jobs?chapter_id=${encodeURIComponent(state.currentChapter.id)}&limit=30`
+    );
+    renderJobHistory();
+  } catch (error) {
+    $("jobHistoryPanel").innerHTML =
+      `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+async function toggleJobHistory() {
+  if (state.jobHistoryOpen) {
+    state.jobHistoryOpen = false;
+    state.jobs = [];
+    renderBlueprint();
+    renderJobHistory();
+  } else {
+    await loadJobHistory();
+  }
+}
+
+async function handleJobHistoryAction(event) {
+  const button = event.target.closest("button[data-job-action]");
+  if (!button) return;
+
+  const { jobAction, jobId } = button.dataset;
+  button.disabled = true;
+  try {
+    if (jobAction === "retry") {
+      const job = await request(`/api/jobs/${jobId}/retry`, { method: "POST" });
+      if (job.job_type === "blueprint_generate" && state.currentChapter) {
+        state.blueprintJobId = job.id;
+        state.blueprintFailedJobId = null;
+        state.blueprintNotice = job.stage_message || "任务重新排队";
+        renderBlueprint();
+        pollBlueprintJob(job.id, state.currentChapter.id);
+      }
+    } else if (jobAction === "cancel") {
+      const job = await request(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+      if (state.blueprintJobId === job.id) {
+        stopBlueprintPolling();
+        state.blueprintJobId = null;
+        state.blueprintFailedJobId = null;
+        state.blueprintNotice = job.stage_message || "任务已取消";
+        renderBlueprint();
+        await loadBlueprint(state.currentChapter.id);
+        await loadChapters();
+      }
+    }
+    await loadJobHistory();
+  } catch (error) {
+    window.alert(error.message);
+    button.disabled = false;
   }
 }
 
@@ -1545,6 +1686,8 @@ $("continuityOverviewBtn").addEventListener("click", toggleContinuityOverview);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
 $("retryBlueprintJobBtn").addEventListener("click", retryBlueprintJob);
 $("cancelBlueprintJobBtn").addEventListener("click", cancelBlueprintJob);
+$("jobHistoryBtn").addEventListener("click", toggleJobHistory);
+$("jobHistoryPanel").addEventListener("click", handleJobHistoryAction);
 $("editBlueprintBtn").addEventListener("click", editBlueprint);
 $("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);
 $("saveBlueprintBtn").addEventListener("click", saveBlueprint);

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from sqlmodel import Session
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from sqlmodel import Session, desc, select
 
 from app.database import get_session
-from app.models import Chapter, Job
+from app.models import Chapter, Job, Project
 from app.schemas import JobRead
 from app.services import blueprint_service, job_service
 
@@ -17,6 +17,34 @@ JOB_RUNNERS = {
 }
 
 RETRYABLE_BLUEPRINT_STATUSES = {"empty", "generating"}
+
+
+@router.get("", response_model=list[JobRead])
+def list_jobs(
+    project_id: str | None = None,
+    chapter_id: str | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    session: Session = Depends(get_session),
+) -> list[Job]:
+    statement = select(Job)
+
+    if chapter_id:
+        chapter = session.get(Chapter, chapter_id)
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="章节不存在")
+        if project_id and chapter.project_id != project_id:
+            raise HTTPException(status_code=400, detail="章节与项目不匹配")
+        statement = statement.where(Job.chapter_id == chapter_id)
+        project_id = chapter.project_id
+
+    if project_id:
+        project = session.get(Project, project_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        statement = statement.where(Job.project_id == project_id)
+
+    statement = statement.order_by(desc(Job.created_at)).limit(limit)
+    return list(session.exec(statement).all())
 
 
 @router.get("/{job_id}", response_model=JobRead)

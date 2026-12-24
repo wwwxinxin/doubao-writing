@@ -140,6 +140,7 @@ class JobRead(BaseModel):
     error_code: str | None
     error_message: str | None
     attempts: int
+    max_attempts: int
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
