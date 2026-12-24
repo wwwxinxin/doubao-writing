@@ -106,7 +106,7 @@ def run_blueprint_job(job_id: str) -> None:
     """后台执行蓝图生成。每个任务使用独立数据库会话，便于后续接入独立 Worker。"""
     with Session(engine) as session:
         job = session.get(Job, job_id)
-        if job is None:
+        if job is None or job.status != "queued":
             return
 
         chapter = session.get(Chapter, job.chapter_id) if job.chapter_id else None

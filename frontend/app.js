@@ -32,6 +32,7 @@ const state = {
   activeTab: "outline",
   blueprint: null,
   blueprintJobId: null,
+  blueprintFailedJobId: null,
   blueprintEditing: false,
   blueprintNotice: "",
   draftStreaming: false,
@@ -210,6 +211,7 @@ async function selectProject(projectId) {
   state.outlineDirty = false;
   state.blueprint = null;
   state.blueprintJobId = null;
+  state.blueprintFailedJobId = null;
   state.blueprintEditing = false;
   state.blueprintNotice = "";
   state.draftStreaming = false;
@@ -295,6 +297,7 @@ async function selectChapter(chapterId) {
   state.chapterDirty = false;
   state.blueprint = null;
   state.blueprintJobId = null;
+  state.blueprintFailedJobId = null;
   state.blueprintEditing = false;
   state.blueprintNotice = "";
   state.draftStreaming = false;
@@ -393,6 +396,7 @@ function stopBlueprintPolling() {
 function resetBlueprintUI() {
   state.blueprint = null;
   state.blueprintJobId = null;
+  state.blueprintFailedJobId = null;
   state.blueprintEditing = false;
   state.blueprintNotice = "";
   state.draftStreaming = false;
@@ -406,6 +410,8 @@ function resetBlueprintUI() {
   $("blueprintStatus").textContent = "未生成";
   $("blueprintJobMessage").textContent = "";
   $("generateBlueprintBtn").disabled = true;
+  $("retryBlueprintJobBtn").classList.add("hidden");
+  $("cancelBlueprintJobBtn").classList.add("hidden");
   $("editBlueprintBtn").disabled = true;
   $("approveBlueprintBtn").disabled = true;
   $("generateDraftBtn").disabled = true;
@@ -429,6 +435,13 @@ function renderBlueprint() {
   $("blueprintStatus").textContent = BLUEPRINT_STATUS_TEXT[status] || status;
   $("blueprintJobMessage").textContent = state.blueprintNotice || "";
   $("generateBlueprintBtn").disabled = activeJob;
+  $("retryBlueprintJobBtn").classList.toggle(
+    "hidden",
+    activeJob || !state.blueprintFailedJobId
+  );
+  $("retryBlueprintJobBtn").disabled = activeJob;
+  $("cancelBlueprintJobBtn").classList.toggle("hidden", !activeJob);
+  $("cancelBlueprintJobBtn").disabled = !activeJob;
   $("editBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
   $("approveBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
   $("approveBlueprintBtn").textContent = approved ? "蓝图已锁定" : "批准蓝图";
@@ -468,12 +481,20 @@ async function pollBlueprintJob(jobId, chapterId) {
       if (job.status === "succeeded") {
         stopBlueprintPolling();
         state.blueprintJobId = null;
+        state.blueprintFailedJobId = null;
         state.blueprintNotice = "蓝图已生成，可编辑或批准";
         await loadBlueprint(chapterId);
         await loadChapters();
+      } else if (job.status === "cancelled") {
+        stopBlueprintPolling();
+        state.blueprintJobId = null;
+        state.blueprintFailedJobId = null;
+        state.blueprintNotice = job.stage_message || "任务已取消";
+        renderBlueprint();
       } else if (job.status === "failed") {
         stopBlueprintPolling();
         state.blueprintJobId = null;
+        state.blueprintFailedJobId = jobId;
         state.blueprintNotice = job.error_message || "蓝图生成失败";
         renderBlueprint();
         window.alert(state.blueprintNotice);
@@ -501,9 +522,45 @@ async function generateBlueprint() {
       { method: "POST" }
     );
     state.blueprintJobId = job.id;
+    state.blueprintFailedJobId = null;
     state.blueprintNotice = job.stage_message || "任务已创建";
     renderBlueprint();
     pollBlueprintJob(job.id, state.currentChapter.id);
+  } catch (error) {
+    window.alert(error.message);
+  }
+}
+
+async function retryBlueprintJob() {
+  if (!state.currentChapter || !state.blueprintFailedJobId || state.blueprintJobId) return;
+
+  const jobId = state.blueprintFailedJobId;
+  try {
+    const job = await request(`/api/jobs/${jobId}/retry`, { method: "POST" });
+    state.blueprintJobId = job.id;
+    state.blueprintFailedJobId = null;
+    state.blueprintNotice = job.stage_message || "任务重新排队";
+    renderBlueprint();
+    pollBlueprintJob(job.id, state.currentChapter.id);
+  } catch (error) {
+    window.alert(error.message);
+    await loadBlueprint(state.currentChapter.id);
+  }
+}
+
+async function cancelBlueprintJob() {
+  if (!state.blueprintJobId) return;
+
+  const jobId = state.blueprintJobId;
+  try {
+    const job = await request(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+    stopBlueprintPolling();
+    state.blueprintJobId = null;
+    state.blueprintFailedJobId = null;
+    state.blueprintNotice = job.stage_message || "任务已取消";
+    renderBlueprint();
+    await loadBlueprint(state.currentChapter.id);
+    await loadChapters();
   } catch (error) {
     window.alert(error.message);
   }
@@ -1357,6 +1414,8 @@ $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);
 $("extractFactsBtn").addEventListener("click", extractFacts);
 $("continuityOverviewBtn").addEventListener("click", toggleContinuityOverview);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
+$("retryBlueprintJobBtn").addEventListener("click", retryBlueprintJob);
+$("cancelBlueprintJobBtn").addEventListener("click", cancelBlueprintJob);
 $("editBlueprintBtn").addEventListener("click", editBlueprint);
 $("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);
 $("saveBlueprintBtn").addEventListener("click", saveBlueprint);

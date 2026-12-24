@@ -247,7 +247,11 @@ def generate_chapter_blueprint(
         project_id=chapter.project_id,
         chapter_id=chapter.id,
         job_type="blueprint_generate",
-        input_data={"chapter_no": chapter.chapter_no},
+        input_data={
+            "chapter_no": chapter.chapter_no,
+            "previous_blueprint_status": chapter.blueprint_status,
+            "previous_chapter_status": chapter.status,
+        },
     )
 
     chapter.blueprint_status = "generating"

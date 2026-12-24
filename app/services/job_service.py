@@ -93,3 +93,38 @@ def mark_failed(session: Session, job: Job, error: Exception | str, code: str = 
     job.finished_at = datetime.now(timezone.utc)
     session.add(job)
     session.commit()
+
+
+def reset_for_retry(session: Session, job: Job) -> Job:
+    if job.status != "failed":
+        raise ValueError("只有失败任务可以重试")
+
+    job.status = "queued"
+    job.progress = 0
+    job.stage_message = "失败后重新排队"
+    job.error_code = None
+    job.error_message = None
+    job.result_json = "{}"
+    job.started_at = None
+    job.finished_at = None
+    job.lease_owner = None
+    job.lease_until = None
+    session.add(job)
+    session.commit()
+    session.refresh(job)
+    return job
+
+
+def mark_cancelled(session: Session, job: Job, message: str = "任务已取消") -> Job:
+    if job.status != "queued":
+        raise ValueError("只有排队中的任务可以取消")
+
+    job.status = "cancelled"
+    job.stage_message = message
+    job.finished_at = datetime.now(timezone.utc)
+    job.lease_owner = None
+    job.lease_until = None
+    session.add(job)
+    session.commit()
+    session.refresh(job)
+    return job

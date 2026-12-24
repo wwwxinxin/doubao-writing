@@ -393,6 +393,89 @@ def main() -> None:
         assert len(auto_reviews) >= 3
         assert any(review["fix_version_id"] for review in auto_reviews)
 
+        retry_chapter = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"chapter_no": 2, "title": "重试章节"},
+        )
+        assert retry_chapter.status_code == 201, retry_chapter.text
+        retry_chapter_id = retry_chapter.json()["id"]
+
+        blueprint_calls = {"count": 0}
+
+        async def flaky_blueprint_chat(messages, **kwargs):
+            is_blueprint = "施工蓝图" in messages[0]["content"]
+            if is_blueprint and blueprint_calls["count"] == 0:
+                blueprint_calls["count"] += 1
+                raise RuntimeError("模拟模型临时不可用")
+            if is_blueprint:
+                blueprint_calls["count"] += 1
+            return await fake_chat(messages, **kwargs)
+
+        with patch("app.llm.gateway.llm_gateway.chat", flaky_blueprint_chat):
+            generate_response = client.post(
+                f"/api/chapters/{retry_chapter_id}/blueprint/generate"
+            )
+            assert generate_response.status_code == 202, generate_response.text
+            retry_job_id = generate_response.json()["id"]
+
+            job_status = None
+            for _ in range(40):
+                job_response = client.get(f"/api/jobs/{retry_job_id}")
+                job_status = job_response.json()["status"]
+                if job_status in {"failed", "succeeded"}:
+                    break
+                time.sleep(0.05)
+
+            assert job_status == "failed", job_response.text
+
+            retry_response = client.post(f"/api/jobs/{retry_job_id}/retry")
+            assert retry_response.status_code == 202, retry_response.text
+
+            for _ in range(40):
+                retried_job = client.get(f"/api/jobs/{retry_job_id}").json()
+                if retried_job["status"] in {"failed", "succeeded"}:
+                    break
+                time.sleep(0.05)
+
+            assert retried_job["status"] == "succeeded", retried_job
+            retry_blueprint = client.get(
+                f"/api/chapters/{retry_chapter_id}/blueprint"
+            ).json()
+            assert retry_blueprint["blueprint_status"] == "draft"
+
+        from app.database import Session as DbSession, engine
+        from app.models import Job as JobModel
+
+        with DbSession(engine) as db_session:
+            queued_job = JobModel(
+                project_id=project_id,
+                chapter_id=retry_chapter_id,
+                job_type="blueprint_generate",
+                status="queued",
+                input_json=json.dumps(
+                    {
+                        "previous_blueprint_status": "draft",
+                        "previous_chapter_status": "blueprint_waiting_user",
+                    }
+                ),
+            )
+            db_session.add(queued_job)
+            db_session.commit()
+            queued_job_id = queued_job.id
+
+        cancel_response = client.post(f"/api/jobs/{queued_job_id}/cancel")
+        assert cancel_response.status_code == 200, cancel_response.text
+        assert cancel_response.json()["status"] == "cancelled"
+
+        cancel_again = client.post(f"/api/jobs/{queued_job_id}/cancel")
+        assert cancel_again.status_code == 409
+
+        retry_cancelled = client.post(f"/api/jobs/{queued_job_id}/retry")
+        assert retry_cancelled.status_code == 409
+
+        restored_chapter = client.get(f"/api/chapters/{retry_chapter_id}").json()
+        assert restored_chapter["status"] == "blueprint_waiting_user"
+
     print("BLUEPRINT_FLOW_OK")
 
 
