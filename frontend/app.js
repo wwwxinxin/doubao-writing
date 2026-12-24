@@ -23,6 +23,8 @@ const state = {
   projects: [],
   currentProject: null,
   chapters: [],
+  contentSearchResults: [],
+  contentSearching: false,
   currentChapter: null,
   chapterDirty: false,
   outlineLevel: "L1",
@@ -309,6 +311,12 @@ async function selectProject(projectId) {
 }
 
 function resetChapterPanel() {
+  state.contentSearchResults = [];
+  state.contentSearching = false;
+  $("contentSearchInput").value = "";
+  $("contentSearchScope").value = "current";
+  $("contentSearchResults").classList.add("hidden");
+  $("contentSearchResults").innerHTML = "";
   $("chapterList").innerHTML = '<p class="empty">加载中…</p>';
   $("currentChapterTitle").textContent = "未选择章节";
   $("versionInfo").textContent = "";
@@ -351,6 +359,109 @@ function renderChapters() {
   list.querySelectorAll("[data-chapter-id]").forEach((button) => {
     button.addEventListener("click", () => selectChapter(button.dataset.chapterId));
   });
+}
+
+function highlightSearchText(text, query) {
+  const source = text || "";
+  const keyword = (query || "").trim();
+  if (!keyword) return escapeHtml(source);
+
+  const lowerSource = source.toLowerCase();
+  const lowerKeyword = keyword.toLowerCase();
+  let result = "";
+  let cursor = 0;
+
+  while (cursor < source.length) {
+    const position = lowerSource.indexOf(lowerKeyword, cursor);
+    if (position < 0) {
+      result += escapeHtml(source.slice(cursor));
+      break;
+    }
+    result += escapeHtml(source.slice(cursor, position));
+    result += `<mark>${escapeHtml(source.slice(position, position + keyword.length))}</mark>`;
+    cursor = position + keyword.length;
+  }
+  return result;
+}
+
+function formatSearchDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function renderContentSearchResults(query) {
+  const panel = $("contentSearchResults");
+  if (state.contentSearching) {
+    panel.innerHTML = '<p class="hint">搜索中…</p>';
+    panel.classList.remove("hidden");
+    return;
+  }
+
+  if (!state.contentSearchResults.length) {
+    panel.innerHTML = `<p class="hint">没有找到包含“${escapeHtml(query)}”的正文。</p>`;
+    panel.classList.remove("hidden");
+    return;
+  }
+
+  panel.innerHTML = state.contentSearchResults
+    .map((item) => {
+      const dateText = formatSearchDate(item.created_at);
+      const meta = [
+        `v${item.version_no}`,
+        item.version_kind_label,
+        dateText,
+        `${item.match_count} 处命中`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return `
+        <button class="search-result-item" data-chapter-id="${item.chapter_id}" type="button">
+          <span class="search-result-title">第 ${item.chapter_no} 章 · ${escapeHtml(item.chapter_title)}</span>
+          <span class="search-result-meta">${escapeHtml(meta)}</span>
+          <span class="search-result-snippet">${highlightSearchText(item.snippet, query)}</span>
+        </button>
+      `;
+    })
+    .join("");
+  panel.classList.remove("hidden");
+
+  panel.querySelectorAll("[data-chapter-id]").forEach((button) => {
+    button.addEventListener("click", () => selectChapter(button.dataset.chapterId));
+  });
+}
+
+async function searchProjectContent(event) {
+  event.preventDefault();
+  if (!state.currentProject || state.contentSearching) return;
+
+  const query = $("contentSearchInput").value.trim();
+  if (!query) {
+    state.contentSearchResults = [];
+    $("contentSearchResults").classList.add("hidden");
+    return;
+  }
+
+  const scope = $("contentSearchScope").value || "current";
+  state.contentSearching = true;
+  renderContentSearchResults(query);
+
+  try {
+    const params = new URLSearchParams({ q: query, scope, limit: "30" });
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/search?${params.toString()}`
+    );
+    state.contentSearchResults = data.items || [];
+    state.contentSearching = false;
+    renderContentSearchResults(query);
+  } catch (error) {
+    state.contentSearching = false;
+    state.contentSearchResults = [];
+    $("contentSearchResults").innerHTML =
+      `<p class="hint">搜索失败：${escapeHtml(error.message)}</p>`;
+    $("contentSearchResults").classList.remove("hidden");
+  }
 }
 
 async function selectChapter(chapterId) {
@@ -1885,6 +1996,7 @@ $("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("chapterForm").addEventListener("submit", createChapter);
+$("contentSearchForm").addEventListener("submit", searchProjectContent);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
 document.querySelectorAll(".stop-generation-btn").forEach((button) => {

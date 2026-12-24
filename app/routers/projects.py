@@ -21,6 +21,7 @@ from app.services import (
     export_service,
     import_service,
     review_config_service,
+    search_service,
 )
 
 router = APIRouter()
@@ -108,6 +109,26 @@ def update_review_config(
         "categories": review_config_service.REVIEW_CATEGORIES,
         "config": config,
     }
+
+
+@router.get("/{project_id}/search")
+def search_project_content(
+    project_id: str,
+    q: str = Query(..., min_length=1, max_length=200),
+    scope: str = Query("current", pattern="^(current|versions)$"),
+    limit: int = Query(20, ge=1, le=100),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return search_service.search_project_content(
+        session,
+        project_id,
+        q,
+        scope=scope,
+        limit=limit,
+    )
 
 
 @router.get("/{project_id}/export")

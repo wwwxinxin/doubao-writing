@@ -320,6 +320,34 @@ def main() -> None:
         reviews_after_fix = client.get(f"/api/chapters/{chapter_id}/reviews").json()
         assert reviews_after_fix[0]["fix_version_id"] is not None
 
+        search_response = client.get(
+            f"/api/projects/{project_id}/search",
+            params={"q": "废弃地铁站", "scope": "current"},
+        )
+        assert search_response.status_code == 200, search_response.text
+        search_data = search_response.json()
+        assert search_data["total"] >= 1
+        assert search_data["items"][0]["chapter_id"] == chapter_id
+        assert "废弃地铁站" in search_data["items"][0]["snippet"]
+
+        version_search_response = client.get(
+            f"/api/projects/{project_id}/search",
+            params={"q": "旧手机", "scope": "versions", "limit": 20},
+        )
+        assert version_search_response.status_code == 200, version_search_response.text
+        version_search_data = version_search_response.json()
+        assert version_search_data["total"] >= 2
+        assert {item["version_kind"] for item in version_search_data["items"]} >= {
+            "ai_generated",
+            "ai_fixed",
+        }
+
+        empty_search_response = client.get(
+            f"/api/projects/{project_id}/search",
+            params={"q": ""},
+        )
+        assert empty_search_response.status_code == 422
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             facts_response = client.post(f"/api/chapters/{chapter_id}/facts/extract")
             assert facts_response.status_code == 200, facts_response.text
