@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import chapters, projects
+from app.routers import chapters, model, outlines, projects
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -38,6 +38,8 @@ app.add_middleware(
 
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(chapters.router, prefix="/api/chapters", tags=["chapters"])
+app.include_router(outlines.router, prefix="/api/outlines", tags=["outlines"])
+app.include_router(model.router, prefix="/api/model", tags=["model"])
 
 
 @app.get("/api/health")
@@ -46,15 +48,6 @@ def health():
         "status": "ok",
         "app": settings.app_name,
         "version": "0.1.0",
-    }
-
-
-@app.get("/api/model/status")
-def model_status():
-    return {
-        "configured": bool(settings.openai_api_key and settings.default_model),
-        "base_url": settings.openai_base_url,
-        "model": settings.default_model or None,
     }
 
 

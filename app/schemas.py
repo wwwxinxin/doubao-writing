@@ -85,3 +85,30 @@ class ChapterVersionRead(BaseModel):
     source: str
     model_name: str | None
     created_at: datetime
+
+
+class OutlineGenerateRequest(BaseModel):
+    instruction: str | None = Field(default=None, max_length=4000)
+
+
+class OutlineUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    content_md: str | None = None
+
+
+class OutlineRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    level: str
+    version_no: int
+    title: str | None
+    content_md: str | None
+    structured_json: str
+    status: str
+    locked: bool
+    source: str
+    prompt_version: str | None
+    model_name: str | None
+    created_at: datetime

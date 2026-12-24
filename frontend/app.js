@@ -3,7 +3,11 @@ const state = {
   currentProject: null,
   chapters: [],
   currentChapter: null,
-  dirty: false,
+  chapterDirty: false,
+  outlines: [],
+  currentOutline: null,
+  outlineDirty: false,
+  activeTab: "outline",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -29,8 +33,16 @@ async function request(path, options = {}) {
 
 function setStatus(elementId, text, type = "") {
   const el = $(elementId);
+  if (!el) return;
   el.textContent = text;
   el.className = type ? `badge ${type}` : "badge";
+}
+
+function setInlineStatus(elementId, text, type = "") {
+  const el = $(elementId);
+  if (!el) return;
+  el.textContent = text;
+  el.className = type ? `save-status ${type}` : "save-status";
 }
 
 function escapeHtml(value) {
@@ -39,6 +51,10 @@ function escapeHtml(value) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function hasUnsavedChanges() {
+  return state.chapterDirty || state.outlineDirty;
 }
 
 async function checkHealth() {
@@ -54,10 +70,29 @@ async function checkHealth() {
     if (model.configured) {
       setStatus("modelStatus", `模型：${model.model}`, "");
     } else {
-      setStatus("modelStatus", "未配置模型，仅可手动写作", "muted");
+      setStatus("modelStatus", "未配置模型", "muted");
     }
   } catch (_) {
     setStatus("modelStatus", "模型状态未知", "error");
+  }
+}
+
+async function testModel() {
+  const button = $("testModelBtn");
+  button.disabled = true;
+  button.textContent = "测试中…";
+  setStatus("modelStatus", "正在测试模型连接", "muted");
+
+  try {
+    const result = await request("/api/model/test", { method: "POST" });
+    setStatus("modelStatus", `模型可用：${result.model}`, "");
+    window.alert(`模型连接成功。\n回复：${result.reply || "pong"}`);
+  } catch (error) {
+    setStatus("modelStatus", "模型不可用", "error");
+    window.alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "测试模型";
   }
 }
 
@@ -91,14 +126,25 @@ async function loadProjects() {
   renderProjects();
 }
 
+function switchTab(tab) {
+  state.activeTab = tab;
+  $("tabOutline").classList.toggle("active", tab === "outline");
+  $("tabWriting").classList.toggle("active", tab === "writing");
+  $("outlinePanel").classList.toggle("hidden", tab !== "outline");
+  $("writingPanel").classList.toggle("hidden", tab !== "writing");
+}
+
 async function selectProject(projectId) {
-  if (state.dirty && !window.confirm("当前章节有未保存修改，切换后将丢失，确定继续吗？")) {
+  if (hasUnsavedChanges() && !window.confirm("当前内容有未保存修改，切换项目后将丢失，确定继续吗？")) {
     return;
   }
 
   state.currentProject = state.projects.find((p) => p.id === projectId) || null;
   state.currentChapter = null;
-  state.dirty = false;
+  state.chapterDirty = false;
+  state.outlines = [];
+  state.currentOutline = null;
+  state.outlineDirty = false;
 
   if (!state.currentProject) return;
 
@@ -109,7 +155,21 @@ async function selectProject(projectId) {
     [state.currentProject.genre, state.currentProject.logline].filter(Boolean).join(" · ") ||
     "暂无题材和简介";
 
-  await loadChapters();
+  switchTab("outline");
+  resetOutlinePanel();
+  resetChapterPanel();
+
+  await Promise.all([loadOutlines(), loadChapters()]);
+}
+
+function resetChapterPanel() {
+  $("chapterList").innerHTML = '<p class="empty">加载中…</p>';
+  $("currentChapterTitle").textContent = "未选择章节";
+  $("versionInfo").textContent = "";
+  $("chapterEditor").value = "";
+  $("chapterEditor").disabled = true;
+  $("saveChapter").disabled = true;
+  $("saveStatus").textContent = "";
 }
 
 async function loadChapters() {
@@ -145,12 +205,12 @@ function renderChapters() {
 }
 
 async function selectChapter(chapterId) {
-  if (state.dirty && !window.confirm("当前章节有未保存修改，切换后将丢失，确定继续吗？")) {
+  if (state.chapterDirty && !window.confirm("当前章节有未保存修改，切换后将丢失，确定继续吗？")) {
     return;
   }
 
   state.currentChapter = state.chapters.find((c) => c.id === chapterId) || null;
-  state.dirty = false;
+  state.chapterDirty = false;
   if (!state.currentChapter) return;
 
   $("currentChapterTitle").textContent =
@@ -191,8 +251,7 @@ async function saveCurrentChapter() {
   if (!state.currentChapter) return;
 
   const content = $("chapterEditor").value;
-  $("saveStatus").className = "save-status";
-  $("saveStatus").textContent = "保存中…";
+  setInlineStatus("saveStatus", "保存中…");
   $("saveChapter").disabled = true;
 
   try {
@@ -200,23 +259,168 @@ async function saveCurrentChapter() {
       `/api/chapters/${state.currentChapter.id}/content`,
       {
         method: "PUT",
-        body: JSON.stringify({
-          content_md: content,
-          label: null,
-        }),
+        body: JSON.stringify({ content_md: content, label: null }),
       }
     );
 
-    state.dirty = false;
-    $("saveStatus").className = "save-status success";
-    $("saveStatus").textContent = `已保存为 v${version.version_no}`;
+    state.chapterDirty = false;
+    setInlineStatus("saveStatus", `已保存为 v${version.version_no}`, "success");
     $("versionInfo").textContent = `当前版本 v${version.version_no}`;
     await loadChapters();
   } catch (error) {
-    $("saveStatus").className = "save-status error";
-    $("saveStatus").textContent = error.message;
+    setInlineStatus("saveStatus", error.message, "error");
   } finally {
     $("saveChapter").disabled = false;
+  }
+}
+
+function resetOutlinePanel() {
+  $("outlineVersionSelect").innerHTML = '<option value="">暂无版本</option>';
+  $("outlineTitle").value = "";
+  $("outlineEditor").value = "";
+  $("outlineTitle").disabled = true;
+  $("outlineEditor").disabled = true;
+  $("saveOutlineBtn").disabled = true;
+  $("approveOutlineBtn").disabled = true;
+  $("generateOutlineBtn").disabled = false;
+  setInlineStatus("outlineStatus", "");
+}
+
+async function loadOutlines() {
+  if (!state.currentProject) return;
+  state.outlines = await request(
+    `/api/outlines/project/${state.currentProject.id}?level=L1`
+  );
+  const latest = state.outlines[0] || null;
+  selectOutline(latest?.id || "");
+}
+
+function renderOutlineVersionOptions() {
+  const select = $("outlineVersionSelect");
+  if (!state.outlines.length) {
+    select.innerHTML = '<option value="">暂无版本</option>';
+    return;
+  }
+
+  select.innerHTML = state.outlines
+    .map((outline) => {
+      const source = outline.source === "ai" ? "AI" : "手动";
+      const status = outline.locked ? "已锁定" : outline.status === "approved" ? "已批准" : "草稿";
+      return `<option value="${outline.id}">v${outline.version_no} · ${source} · ${status}</option>`;
+    })
+    .join("");
+
+  if (state.currentOutline) {
+    select.value = state.currentOutline.id;
+  }
+}
+
+function selectOutline(outlineId) {
+  if (state.outlineDirty && !window.confirm("大纲有未保存修改，切换版本后将丢失，确定继续吗？")) {
+    renderOutlineVersionOptions();
+    return;
+  }
+
+  state.currentOutline = state.outlines.find((o) => o.id === outlineId) || null;
+  state.outlineDirty = false;
+  renderOutlineVersionOptions();
+
+  const outline = state.currentOutline;
+  if (!outline) {
+    resetOutlinePanel();
+    return;
+  }
+
+  $("outlineTitle").value = outline.title || "";
+  $("outlineEditor").value = outline.content_md || "";
+  $("outlineTitle").disabled = outline.locked;
+  $("outlineEditor").disabled = outline.locked;
+  $("saveOutlineBtn").disabled = outline.locked;
+  $("approveOutlineBtn").disabled = outline.locked || outline.status === "approved";
+
+  if (outline.locked) {
+    setInlineStatus("outlineStatus", `v${outline.version_no} 已批准锁定`, "success");
+  } else {
+    setInlineStatus("outlineStatus", `v${outline.version_no} 草稿，可编辑保存`);
+  }
+}
+
+async function generateOutline() {
+  if (!state.currentProject) return;
+
+  const instruction = $("outlineInstruction").value.trim();
+  const button = $("generateOutlineBtn");
+  button.disabled = true;
+  button.textContent = "生成中，请稍候…";
+  setInlineStatus("outlineStatus", "正在调用模型生成 L1 总纲，可能需要数十秒…");
+
+  try {
+    const outline = await request(
+      `/api/outlines/project/${state.currentProject.id}/generate-l1`,
+      {
+        method: "POST",
+        body: JSON.stringify({ instruction: instruction || null }),
+      }
+    );
+
+    state.outlineDirty = false;
+    await loadOutlines();
+    selectOutline(outline.id);
+    setInlineStatus("outlineStatus", `已生成 v${outline.version_no}，可编辑后批准`, "success");
+  } catch (error) {
+    setInlineStatus("outlineStatus", error.message, "error");
+    window.alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "生成 L1 总纲";
+  }
+}
+
+async function saveOutline() {
+  if (!state.currentOutline) return;
+
+  setInlineStatus("outlineStatus", "保存中…");
+  $("saveOutlineBtn").disabled = true;
+
+  try {
+    const updated = await request(`/api/outlines/${state.currentOutline.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        title: $("outlineTitle").value.trim() || null,
+        content_md: $("outlineEditor").value,
+      }),
+    });
+
+    const index = state.outlines.findIndex((o) => o.id === updated.id);
+    if (index >= 0) state.outlines[index] = updated;
+    state.currentOutline = updated;
+    state.outlineDirty = false;
+    renderOutlineVersionOptions();
+    selectOutline(updated.id);
+    setInlineStatus("outlineStatus", "修改已保存", "success");
+  } catch (error) {
+    setInlineStatus("outlineStatus", error.message, "error");
+  } finally {
+    $("saveOutlineBtn").disabled = false;
+  }
+}
+
+async function approveOutline() {
+  if (!state.currentOutline) return;
+  if (!window.confirm("批准后该版本将锁定，后续生成章节规划时会以它为准。确定批准吗？")) return;
+
+  try {
+    const approved = await request(`/api/outlines/${state.currentOutline.id}/approve`, {
+      method: "POST",
+    });
+    const index = state.outlines.findIndex((o) => o.id === approved.id);
+    if (index >= 0) state.outlines[index] = approved;
+    state.currentOutline = approved;
+    state.outlineDirty = false;
+    renderOutlineVersionOptions();
+    selectOutline(approved.id);
+  } catch (error) {
+    window.alert(error.message);
   }
 }
 
@@ -243,9 +447,26 @@ $("refreshProjects").addEventListener("click", loadProjects);
 $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("chapterEditor").addEventListener("input", () => {
-  state.dirty = true;
-  $("saveStatus").className = "save-status";
-  $("saveStatus").textContent = "有未保存修改";
+  state.chapterDirty = true;
+  setInlineStatus("saveStatus", "有未保存修改");
+});
+
+$("tabOutline").addEventListener("click", () => switchTab("outline"));
+$("tabWriting").addEventListener("click", () => switchTab("writing"));
+$("testModelBtn").addEventListener("click", testModel);
+$("generateOutlineBtn").addEventListener("click", generateOutline);
+$("saveOutlineBtn").addEventListener("click", saveOutline);
+$("approveOutlineBtn").addEventListener("click", approveOutline);
+$("outlineVersionSelect").addEventListener("change", (event) => {
+  selectOutline(event.target.value);
+});
+$("outlineTitle").addEventListener("input", () => {
+  state.outlineDirty = true;
+  setInlineStatus("outlineStatus", "有未保存修改");
+});
+$("outlineEditor").addEventListener("input", () => {
+  state.outlineDirty = true;
+  setInlineStatus("outlineStatus", "有未保存修改");
 });
 
 checkHealth();
