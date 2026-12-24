@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ProjectCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    genre: str | None = None
+    sub_genre: str | None = None
+    logline: str | None = None
+    style_guide: str | None = None
+    target_words: int | None = Field(default=None, ge=1)
+
+
+class ProjectUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    genre: str | None = None
+    sub_genre: str | None = None
+    logline: str | None = None
+    style_guide: str | None = None
+    target_words: int | None = Field(default=None, ge=1)
+    current_stage: str | None = None
+
+
+class ProjectRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    title: str
+    genre: str | None
+    sub_genre: str | None
+    logline: str | None
+    style_guide: str | None
+    target_words: int | None
+    current_stage: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChapterCreate(BaseModel):
+    chapter_no: int | None = Field(default=None, ge=1)
+    title: str | None = None
+
+
+class ChapterRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    chapter_no: int
+    title: str | None
+    status: str
+    word_count: int
+    summary: str | None
+    current_version_id: str | None
+    blueprint_status: str
+    locked: bool
+    updated_at: datetime
+
+
+class ChapterContentRead(BaseModel):
+    chapter_id: str
+    content_md: str
+    version_id: str | None
+    version_no: int | None
+    word_count: int
+
+
+class ContentSave(BaseModel):
+    content_md: str = ""
+    label: str | None = None
+
+
+class ChapterVersionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    chapter_id: str
+    version_no: int
+    kind: str
+    label: str | None
+    content_md: str | None
+    source: str
+    model_name: str | None
+    created_at: datetime

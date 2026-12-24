@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>豆包写作</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">豆</span>
+        <div>
+          <h1>豆包写作</h1>
+          <p>AI Agent 长篇小说工作台 · 本地版</p>
+        </div>
+      </div>
+      <div class="status-group">
+        <span id="apiStatus" class="badge">检查服务中…</span>
+        <span id="modelStatus" class="badge muted">模型检查中…</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <section class="card">
+          <h2>新建小说</h2>
+          <form id="projectForm">
+            <label>
+              书名
+              <input id="projectTitle" required maxlength="200" placeholder="例如：长夜将明" />
+            </label>
+            <label>
+              题材
+              <input id="projectGenre" placeholder="玄幻 / 都市 / 悬疑" />
+            </label>
+            <label>
+              一句话故事
+              <textarea id="projectLogline" rows="3" placeholder="主角、目标、核心冲突"></textarea>
+            </label>
+            <button type="submit" class="primary">创建项目</button>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>我的小说</h2>
+            <button id="refreshProjects" class="ghost" type="button">刷新</button>
+          </div>
+          <div id="projectList" class="project-list">
+            <p class="empty">暂无项目</p>
+          </div>
+        </section>
+      </aside>
+
+      <section class="workspace">
+        <div id="emptyState" class="empty-state">
+          <h2>选择或创建一本小说</h2>
+          <p>当前版本已支持项目管理、章节创建、正文自动保存和版本记录。</p>
+          <p class="hint">下一步将接入大纲生成、章节蓝图和 AI 正文生成。</p>
+        </div>
+
+        <div id="chapterWorkspace" class="chapter-workspace hidden">
+          <div class="chapter-toolbar">
+            <div>
+              <h2 id="currentProjectName">项目名</h2>
+              <p id="currentProjectMeta" class="hint"></p>
+            </div>
+            <form id="chapterForm" class="chapter-create">
+              <input id="chapterTitle" placeholder="新章节标题，可留空" />
+              <button type="submit" class="secondary">新增章节</button>
+            </form>
+          </div>
+
+          <div class="chapter-body">
+            <aside class="chapter-list-card">
+              <h3>章节列表</h3>
+              <div id="chapterList" class="chapter-list"></div>
+            </aside>
+
+            <section class="editor-card">
+              <div class="editor-header">
+                <div>
+                  <h3 id="currentChapterTitle">未选择章节</h3>
+                  <span id="versionInfo" class="hint"></span>
+                </div>
+                <div class="editor-actions">
+                  <span id="saveStatus" class="save-status"></span>
+                  <button id="saveChapter" class="primary" type="button" disabled>保存版本</button>
+                </div>
+              </div>
+              <textarea
+                id="chapterEditor"
+                class="editor"
+                placeholder="选择左侧章节后开始写作。内容会在点击“保存版本”后写入本地数据库。"
+                disabled
+              ></textarea>
+            </section>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
