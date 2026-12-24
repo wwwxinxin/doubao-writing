@@ -106,6 +106,12 @@ async def fake_chat(messages, **kwargs):
     return json.dumps(data, ensure_ascii=False), {"prompt_tokens": 100, "completion_tokens": 200}
 
 
+async def fake_chat_stream(messages, **kwargs):
+    text = "林默走进废弃地铁站，站台的灯一盏盏亮起。\n\n他握紧妹妹留下的旧手机，知道自己已经没有退路。"
+    for chunk in [text[i : i + 12] for i in range(0, len(text), 12)]:
+        yield chunk
+
+
 def approve_latest(client: TestClient, project_id: str, level: str) -> dict:
     outlines = client.get(
         f"/api/outlines/project/{project_id}", params={"level": level}
@@ -220,6 +226,19 @@ def main() -> None:
         chapter_after_save = client.get(f"/api/chapters/{chapter_id}")
         assert chapter_after_save.status_code == 200
         assert chapter_after_save.json()["status"] == "draft_ready"
+
+        with patch("app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream):
+            stream_response = client.post(f"/api/chapters/{chapter_id}/draft/stream")
+            assert stream_response.status_code == 200, stream_response.text
+            assert "event: done" in stream_response.text
+            assert "林默走进废弃地铁站" in stream_response.text
+
+        draft_content = client.get(f"/api/chapters/{chapter_id}/content")
+        assert draft_content.status_code == 200
+        assert "旧手机" in draft_content.json()["content_md"]
+
+        draft_versions = client.get(f"/api/chapters/{chapter_id}/versions").json()
+        assert any(v["kind"] == "ai_generated" for v in draft_versions)
 
     print("BLUEPRINT_FLOW_OK")
 

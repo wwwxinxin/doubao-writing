@@ -5,12 +5,17 @@ import json
 import re
 from datetime import datetime, timezone
 
+import time
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
-from app.database import get_session
-from app.models import Chapter, ChapterVersion, Job
+from app.agents.draft_agent import DraftAgent
+from app.database import engine, get_session
+from app.llm.gateway import llm_gateway
+from app.models import Chapter, ChapterVersion, Job, Project
 from app.schemas import (
     BlueprintRead,
     BlueprintSaveRequest,
@@ -21,7 +26,8 @@ from app.schemas import (
     ContentSave,
     JobRead,
 )
-from app.services import blueprint_service, job_service
+from app.services import blueprint_service, draft_service, job_service
+from app.services.trace_service import record_model_trace
 
 router = APIRouter()
 
@@ -301,6 +307,117 @@ def approve_chapter_blueprint(
     session.refresh(chapter)
 
     return _blueprint_read(chapter, version)
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/{chapter_id}/draft/stream")
+async def stream_ai_draft(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    blueprint_version = _latest_blueprint_version(session, chapter_id)
+    blueprint_data = _blueprint_read(chapter, blueprint_version).blueprint
+    if chapter.blueprint_status != "approved" or not blueprint_data:
+        raise HTTPException(status_code=409, detail="请先生成并批准章节蓝图，再生成正文")
+
+    l1 = blueprint_service.get_approved_outline(session, chapter.project_id, "L1")
+    l2 = blueprint_service.get_approved_outline(session, chapter.project_id, "L2")
+    if l1 is None or l2 is None:
+        raise HTTPException(status_code=409, detail="请先批准 L1 总纲和 L2 卷纲")
+
+    project = session.get(Project, chapter.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    messages = DraftAgent.build_messages(
+        project=project,
+        chapter=chapter,
+        blueprint=blueprint_data,
+        l1_markdown=l1.content_md or "",
+        l2_markdown=l2.content_md or "",
+    )
+    blueprint_version_id = blueprint_version.id if blueprint_version else None
+
+    async def event_generator():
+        started = time.perf_counter()
+        chunks: list[str] = []
+
+        yield _sse("start", {"chapter_id": chapter_id})
+
+        try:
+            async for delta in llm_gateway.chat_stream(messages, temperature=0.85):
+                chunks.append(delta)
+                yield _sse("delta", {"text": delta})
+
+            content = "".join(chunks).strip()
+            if not content:
+                raise RuntimeError("模型未返回有效正文")
+
+            with Session(engine) as save_session:
+                db_chapter = save_session.get(Chapter, chapter_id)
+                if db_chapter is None:
+                    raise RuntimeError("章节不存在")
+                version = draft_service.save_ai_draft(
+                    save_session,
+                    db_chapter,
+                    content,
+                    model_name=llm_gateway.model,
+                    blueprint_version_id=blueprint_version_id,
+                )
+                version_id = version.id
+                version_no = version.version_no
+                word_count = db_chapter.word_count
+
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            record_model_trace(
+                project_id=chapter.project_id,
+                chapter_id=chapter_id,
+                agent_name=DraftAgent.name,
+                prompt_version=DraftAgent.prompt_version,
+                messages=messages,
+                response_content=content,
+                latency_ms=latency_ms,
+                status="success",
+            )
+
+            yield _sse(
+                "done",
+                {
+                    "version_id": version_id,
+                    "version_no": version_no,
+                    "word_count": word_count,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - SSE 需要把错误发送给前端
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            record_model_trace(
+                project_id=chapter.project_id,
+                chapter_id=chapter_id,
+                agent_name=DraftAgent.name,
+                prompt_version=DraftAgent.prompt_version,
+                messages=messages,
+                latency_ms=latency_ms,
+                status="failed",
+                error_message=str(exc),
+            )
+            yield _sse("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{chapter_id}/versions", response_model=list[ChapterVersionRead])

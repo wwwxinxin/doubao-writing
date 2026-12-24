@@ -34,6 +34,7 @@ const state = {
   blueprintJobId: null,
   blueprintEditing: false,
   blueprintNotice: "",
+  draftStreaming: false,
 };
 
 let blueprintPollTimer = null;
@@ -204,6 +205,7 @@ async function selectProject(projectId) {
   state.blueprintJobId = null;
   state.blueprintEditing = false;
   state.blueprintNotice = "";
+  state.draftStreaming = false;
   stopBlueprintPolling();
 
   if (!state.currentProject) return;
@@ -277,6 +279,7 @@ async function selectChapter(chapterId) {
   state.blueprintJobId = null;
   state.blueprintEditing = false;
   state.blueprintNotice = "";
+  state.draftStreaming = false;
   stopBlueprintPolling();
   if (!state.currentChapter) return;
 
@@ -364,6 +367,7 @@ function resetBlueprintUI() {
   state.blueprintJobId = null;
   state.blueprintEditing = false;
   state.blueprintNotice = "";
+  state.draftStreaming = false;
   stopBlueprintPolling();
 
   $("blueprintStatus").textContent = "未生成";
@@ -371,6 +375,8 @@ function resetBlueprintUI() {
   $("generateBlueprintBtn").disabled = true;
   $("editBlueprintBtn").disabled = true;
   $("approveBlueprintBtn").disabled = true;
+  $("generateDraftBtn").disabled = true;
+  $("generateDraftBtn").textContent = "AI 写正文";
   $("blueprintPanel").classList.add("hidden");
   $("blueprintEditor").value = "";
 }
@@ -393,6 +399,11 @@ function renderBlueprint() {
   $("editBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
   $("approveBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
   $("approveBlueprintBtn").textContent = approved ? "蓝图已锁定" : "批准蓝图";
+
+  const draftButton = $("generateDraftBtn");
+  draftButton.disabled = !approved || activeJob || state.draftStreaming;
+  draftButton.textContent = state.draftStreaming ? "正文生成中…" : "AI 写正文";
+
   $("blueprintPanel").classList.toggle("hidden", !state.blueprintEditing);
 }
 
@@ -524,6 +535,105 @@ async function approveBlueprint() {
     await loadChapters();
   } catch (error) {
     window.alert(error.message);
+  }
+}
+
+async function generateDraft() {
+  if (!state.currentChapter || state.draftStreaming) return;
+
+  const editor = $("chapterEditor");
+  const hasText = editor.value.trim().length > 0;
+  if (
+    (state.chapterDirty || hasText) &&
+    !window.confirm("AI 正文会流式替换当前编辑器内容，并在完成后自动保存为新版本。未保存内容建议先保存，确定继续吗？")
+  ) {
+    return;
+  }
+
+  state.draftStreaming = true;
+  state.chapterDirty = false;
+  editor.value = "";
+  editor.disabled = false;
+  $("saveChapter").disabled = true;
+  setInlineStatus("saveStatus", "正在根据批准蓝图生成正文…");
+  renderBlueprint();
+
+  let buffer = "";
+  let finished = false;
+
+  const handleSseBlock = (block) => {
+    const lines = block.split(/\r?\n/);
+    let event = "message";
+    const dataLines = [];
+
+    lines.forEach((line) => {
+      if (line.startsWith("event:")) {
+        event = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    });
+
+    if (!dataLines.length) return;
+    const data = JSON.parse(dataLines.join("\n"));
+
+    if (event === "delta" && data.text) {
+      editor.value += data.text;
+      editor.scrollTop = editor.scrollHeight;
+    } else if (event === "done") {
+      finished = true;
+      state.chapterDirty = false;
+      setInlineStatus(
+        "saveStatus",
+        `AI 正文已自动保存为 v${data.version_no} · ${data.word_count} 字`,
+        "success"
+      );
+      $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
+    } else if (event === "error") {
+      throw new Error(data.message || "正文生成失败");
+    }
+  };
+
+  try {
+    const response = await fetch(
+      `/api/chapters/${state.currentChapter.id}/draft/stream`,
+      { method: "POST" }
+    );
+
+    if (!response.ok) {
+      let message = `正文生成失败（${response.status}）`;
+      try {
+        const errorData = await response.json();
+        message = errorData.detail || message;
+      } catch (_) {}
+      throw new Error(message);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+      blocks.forEach(handleSseBlock);
+    }
+
+    if (buffer.trim()) handleSseBlock(buffer);
+    if (!finished) throw new Error("正文流提前结束，未收到保存完成事件");
+
+    await loadChapters();
+  } catch (error) {
+    state.chapterDirty = true;
+    setInlineStatus("saveStatus", error.message, "error");
+    window.alert(error.message);
+  } finally {
+    state.draftStreaming = false;
+    $("saveChapter").disabled = false;
+    renderBlueprint();
   }
 }
 
@@ -729,6 +839,7 @@ $("projectForm").addEventListener("submit", async (event) => {
 $("refreshProjects").addEventListener("click", loadProjects);
 $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
+$("generateDraftBtn").addEventListener("click", generateDraft);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
 $("editBlueprintBtn").addEventListener("click", editBlueprint);
 $("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);

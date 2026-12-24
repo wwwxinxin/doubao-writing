@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from app.models import Chapter, Project
+
+DRAFT_PROMPT_VERSION = "draft_v1"
+
+
+class DraftAgent:
+    name = "draft_agent"
+    prompt_version = DRAFT_PROMPT_VERSION
+
+    @staticmethod
+    def build_messages(
+        project: Project,
+        chapter: Chapter,
+        blueprint: dict[str, Any],
+        l1_markdown: str,
+        l2_markdown: str,
+    ) -> list[dict[str, str]]:
+        blueprint_text = json.dumps(blueprint, ensure_ascii=False, indent=2)
+
+        system = """你是长篇小说正文生成引擎。
+请严格依据已批准的章节施工蓝图生成可直接阅读的小说正文，不要输出大纲、解释、创作说明或 Markdown 代码块。
+要求：
+1. 按蓝图中的场景顺序推进，完成必须发生的事件；
+2. 用动作、对话、细节和人物心理呈现冲突，避免流水账；
+3. 保持人物动机、称谓、时间线和世界观一致；
+4. 不提前揭示蓝图禁止揭示的信息，不新增会破坏后续章节的重大设定；
+5. 结尾落实章末钩子；
+6. 输出 Markdown 正文，可使用自然段和场景分隔，但不要输出章节标题。"""
+
+        user = f"""作品信息：
+书名：{project.title}
+题材：{project.genre or '未指定'}
+风格：{project.style_guide or '未指定'}
+
+L1 总纲：
+{l1_markdown}
+
+L2 卷纲：
+{l2_markdown}
+
+当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+章节规划：
+{chapter.summary or '无'}
+
+已批准施工蓝图：
+{blueprint_text}
+
+请生成本章正文。"""
+
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
