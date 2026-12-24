@@ -40,6 +40,9 @@ const state = {
   draftStreaming: false,
   review: null,
   reviewLoading: false,
+  reviewConfig: null,
+  reviewConfigCategories: {},
+  reviewConfigOpen: false,
   fixStreaming: false,
   facts: [],
   factLoading: false,
@@ -393,6 +396,7 @@ async function selectChapter(chapterId) {
     : "尚无正文版本";
   renderReview();
   refreshOverviewIfOpen();
+  loadReviewConfig();
 }
 
 async function createChapter(event) {
@@ -945,6 +949,8 @@ function resetReviewUI() {
   $("reviewSummary").textContent = "尚未审稿";
   $("reviewPanel").classList.add("hidden");
   $("reviewIssues").innerHTML = "";
+  $("reviewConfigPanel").classList.add("hidden");
+  $("reviewConfigStatus").textContent = "";
   $("reviewDraftBtn").disabled = true;
   $("fixDraftBtn").disabled = true;
   $("autoFixDraftBtn").disabled = true;
@@ -1037,6 +1043,76 @@ async function loadReviews(chapterId) {
     state.review = null;
   }
   renderReview();
+}
+
+function renderReviewConfigForm() {
+  const config = state.reviewConfig || {};
+  const categories = state.reviewConfigCategories || {};
+  const options = Object.entries(categories)
+    .map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`)
+    .join("");
+
+  for (const id of ["reviewFocusCategories", "reviewIgnoredCategories"]) {
+    const select = $(id);
+    const selectedKey = id === "reviewFocusCategories" ? "focus_categories" : "ignored_categories";
+    const selected = new Set(config[selectedKey] || []);
+    select.innerHTML = options;
+    Array.from(select.options).forEach((option) => {
+      option.selected = selected.has(option.value);
+    });
+  }
+  $("reviewExtraInstruction").value = config.extra_instruction || "";
+}
+
+async function loadReviewConfig() {
+  if (!state.currentProject) return;
+  try {
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/review-config`
+    );
+    state.reviewConfig = data.config;
+    state.reviewConfigCategories = data.categories || {};
+    renderReviewConfigForm();
+  } catch (error) {
+    $("reviewConfigStatus").textContent = error.message;
+  }
+}
+
+async function toggleReviewConfig() {
+  const panel = $("reviewConfigPanel");
+  state.reviewConfigOpen = !state.reviewConfigOpen;
+  panel.classList.toggle("hidden", !state.reviewConfigOpen);
+  if (state.reviewConfigOpen && !state.reviewConfig) {
+    await loadReviewConfig();
+  }
+}
+
+async function saveReviewConfig() {
+  if (!state.currentProject) return;
+  const payload = {
+    focus_categories: Array.from($("reviewFocusCategories").selectedOptions).map(
+      (option) => option.value
+    ),
+    ignored_categories: Array.from($("reviewIgnoredCategories").selectedOptions).map(
+      (option) => option.value
+    ),
+    extra_instruction: $("reviewExtraInstruction").value.trim(),
+  };
+
+  $("reviewConfigStatus").textContent = "保存中…";
+  try {
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/review-config`,
+      { method: "PUT", body: JSON.stringify(payload) }
+    );
+    state.reviewConfig = data.config;
+    state.reviewConfigCategories = data.categories || {};
+    renderReviewConfigForm();
+    $("reviewConfigStatus").textContent = "已保存，后续审稿和修复会使用该规则。";
+  } catch (error) {
+    $("reviewConfigStatus").textContent = error.message;
+    window.alert(error.message);
+  }
 }
 
 async function runReview() {
@@ -1739,6 +1815,9 @@ $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
 $("reviewDraftBtn").addEventListener("click", runReview);
+$("reviewConfigBtn").addEventListener("click", toggleReviewConfig);
+$("saveReviewConfigBtn").addEventListener("click", saveReviewConfig);
+$("cancelReviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);
 $("extractFactsBtn").addEventListener("click", extractFacts);

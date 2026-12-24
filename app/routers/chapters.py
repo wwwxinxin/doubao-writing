@@ -35,6 +35,7 @@ from app.services import (
     draft_service,
     fact_service,
     job_service,
+    review_config_service,
     review_service,
 )
 from app.services.trace_service import record_model_trace
@@ -537,9 +538,13 @@ async def review_chapter(
         )
         raise HTTPException(status_code=502, detail=f"审稿模型调用失败：{exc}") from exc
 
+    review_config = review_config_service.get_review_config(project)
     try:
         parsed = OutlineAgent.parse_json(response_content)
-        normalized = review_service.normalize_review(parsed)
+        normalized = review_service.normalize_review(
+            parsed,
+            ignored_categories=review_config["ignored_categories"],
+        )
     except (OutlineParseError, ValueError) as exc:
         record_model_trace(
             project_id=chapter.project_id,

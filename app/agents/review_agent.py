@@ -4,9 +4,14 @@ import json
 from typing import Any
 
 from app.models import Chapter, Project
+from app.services.review_config_service import (
+    get_review_config,
+    render_fix_instructions,
+    render_review_instructions,
+)
 
-REVIEW_PROMPT_VERSION = "review_v1"
-FIX_PROMPT_VERSION = "fix_v1"
+REVIEW_PROMPT_VERSION = "review_v2"
+FIX_PROMPT_VERSION = "fix_v2"
 
 
 class ReviewAgent:
@@ -23,14 +28,19 @@ class ReviewAgent:
         l2_markdown: str,
         continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
+        review_config = get_review_config(project)
+        review_instructions = render_review_instructions(review_config)
         system = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
 只输出 JSON，不要输出 Markdown 代码块或正文改写。
 评分标准：90 分以上可直接进入下一环节；75-89 分建议修复；低于 75 分需要修复。
-只有不存在 blocker/major 问题且总分不低于 80 时，passed 才能为 true。"""
+只有不存在 blocker/major 问题且总分不低于 80 时，passed 才能为 true。
+如果作者明确要求忽略某个维度，不得输出该维度的问题。"""
 
         user = f"""作品：{project.title}
 题材：{project.genre or '未指定'}
 风格：{project.style_guide or '未指定'}
+
+{review_instructions or '无额外审稿偏好。'}
 
 L1 总纲：
 {l1_markdown}
@@ -82,6 +92,8 @@ L2 卷纲：
         review: dict[str, Any],
         continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
+        review_config = get_review_config(project)
+        fix_instructions = render_fix_instructions(review_config)
         system = """你是小说正文修复引擎。请根据审稿意见和施工蓝图修改当前章节，输出完整修订后的正文。
 不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
 保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。"""
@@ -91,6 +103,8 @@ L2 卷纲：
 
 连续性上下文：
 {continuity_context}
+
+{fix_instructions}
 
 施工蓝图：
 {json.dumps(blueprint, ensure_ascii=False, indent=2)}

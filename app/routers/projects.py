@@ -10,8 +10,18 @@ from sqlmodel import Session, select
 
 from app.database import get_session
 from app.models import Project
-from app.schemas import ProjectCreate, ProjectRead, ProjectUpdate
-from app.services import export_service, import_service
+from app.schemas import (
+    ProjectCreate,
+    ProjectRead,
+    ProjectUpdate,
+    ReviewConfigRead,
+    ReviewConfigUpdate,
+)
+from app.services import (
+    export_service,
+    import_service,
+    review_config_service,
+)
 
 router = APIRouter()
 
@@ -69,6 +79,35 @@ def get_project(project_id: str, session: Session = Depends(get_session)):
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     return project
+
+
+@router.get("/{project_id}/review-config", response_model=ReviewConfigRead)
+def get_review_config(project_id: str, session: Session = Depends(get_session)):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return {
+        "categories": review_config_service.REVIEW_CATEGORIES,
+        "config": review_config_service.get_review_config(project),
+    }
+
+
+@router.put("/{project_id}/review-config", response_model=ReviewConfigRead)
+def update_review_config(
+    project_id: str,
+    payload: ReviewConfigUpdate,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    config = review_config_service.update_project_review_config(
+        session, project, payload.model_dump()
+    )
+    return {
+        "categories": review_config_service.REVIEW_CATEGORIES,
+        "config": config,
+    }
 
 
 @router.get("/{project_id}/export")

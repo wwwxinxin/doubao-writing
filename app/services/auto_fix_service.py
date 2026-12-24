@@ -11,7 +11,12 @@ from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine
 from app.llm.gateway import llm_gateway
 from app.models import Chapter, Project
-from app.services import draft_service, fact_service, review_service
+from app.services import (
+    draft_service,
+    fact_service,
+    review_config_service,
+    review_service,
+)
 from app.services.trace_service import record_model_trace
 
 
@@ -70,9 +75,13 @@ async def _run_review(
         )
         raise AutoFixLoopError(f"审稿模型调用失败：{exc}") from exc
 
+    review_config = review_config_service.get_review_config(project)
     try:
         parsed = OutlineAgent.parse_json(response_content)
-        normalized = review_service.normalize_review(parsed)
+        normalized = review_service.normalize_review(
+            parsed,
+            ignored_categories=review_config["ignored_categories"],
+        )
     except (OutlineParseError, ValueError) as exc:
         record_model_trace(
             project_id=project_id,

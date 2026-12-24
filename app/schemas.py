@@ -25,6 +25,17 @@ class ProjectUpdate(BaseModel):
     current_stage: str | None = None
 
 
+class ReviewConfigUpdate(BaseModel):
+    focus_categories: list[str] = Field(default_factory=list)
+    ignored_categories: list[str] = Field(default_factory=list)
+    extra_instruction: str = Field(default="", max_length=2000)
+
+
+class ReviewConfigRead(BaseModel):
+    categories: dict[str, str]
+    config: dict[str, Any]
+
+
 class ProjectRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

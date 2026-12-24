@@ -196,6 +196,7 @@
                 </div>
                 <div class="blueprint-actions">
                   <button id="reviewDraftBtn" class="secondary" type="button" disabled>审稿当前正文</button>
+                  <button id="reviewConfigBtn" class="ghost" type="button">审稿规则</button>
                   <button id="fixDraftBtn" class="secondary" type="button" disabled>按意见修复</button>
                   <label class="auto-fix-scope">
                     自动修复范围
@@ -206,6 +207,28 @@
                     </select>
                   </label>
                   <button id="autoFixDraftBtn" class="primary" type="button" disabled>自动审稿修复（最多2轮）</button>
+                </div>
+              </div>
+
+              <div id="reviewConfigPanel" class="review-config-panel hidden">
+                <div class="review-config-grid">
+                  <label>
+                    优先检查维度（可多选）
+                    <select id="reviewFocusCategories" multiple size="5"></select>
+                  </label>
+                  <label>
+                    忽略维度（可多选）
+                    <select id="reviewIgnoredCategories" multiple size="5"></select>
+                  </label>
+                  <label class="review-config-extra">
+                    额外审稿/修复要求
+                    <textarea id="reviewExtraInstruction" rows="4" placeholder="例如：重点检查主角是否过早暴露能力；对话保持短句和方言质感。"></textarea>
+                  </label>
+                </div>
+                <div class="editor-actions">
+                  <button id="saveReviewConfigBtn" class="primary" type="button">保存审稿规则</button>
+                  <button id="cancelReviewConfigBtn" class="ghost" type="button">收起</button>
+                  <span id="reviewConfigStatus" class="hint"></span>
                 </div>
               </div>
 

@@ -530,6 +530,39 @@ def main() -> None:
         )
         assert invalid_scope_response.status_code == 422
 
+        review_config_response = client.put(
+            f"/api/projects/{project_id}/review-config",
+            json={
+                "focus_categories": ["character", "invalid_dimension"],
+                "ignored_categories": ["pacing", "character"],
+                "extra_instruction": "重点检查人物动机是否可信。",
+            },
+        )
+        assert review_config_response.status_code == 200, review_config_response.text
+        review_config = review_config_response.json()["config"]
+        assert review_config["focus_categories"] == ["character"]
+        assert review_config["ignored_categories"] == ["pacing"]
+        assert "人物动机" in review_config["extra_instruction"]
+
+        captured_review_messages = []
+
+        async def capturing_review_chat(messages, **kwargs):
+            captured_review_messages.extend(messages)
+            return await fake_chat(messages, **kwargs)
+
+        with patch("app.llm.gateway.llm_gateway.chat", capturing_review_chat):
+            filtered_review_response = client.post(
+                f"/api/chapters/{chapter_id}/review"
+            )
+            assert filtered_review_response.status_code == 200, filtered_review_response.text
+            filtered_review = filtered_review_response.json()
+            assert all(issue["category"] != "pacing" for issue in filtered_review["issues"])
+            assert any(issue["category"] == "character" for issue in filtered_review["issues"])
+            assert any(
+                "重点检查人物动机是否可信" in message["content"]
+                for message in captured_review_messages
+            )
+
         retry_chapter = client.post(
             f"/api/chapters/project/{project_id}",
             json={"chapter_no": 2, "title": "重试章节"},

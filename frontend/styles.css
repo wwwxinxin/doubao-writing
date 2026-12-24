@@ -758,6 +758,41 @@ button:disabled {
   max-height: 360px;
 }
 
+.review-config-panel {
+  margin: 8px 0 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fafafa;
+}
+
+.review-config-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.4fr;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.review-config-grid select,
+.review-config-grid textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px;
+  background: #fff;
+  font: inherit;
+}
+
+.review-config-extra {
+  margin-bottom: 0;
+}
+
+@media (max-width: 1100px) {
+  .review-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .context-budget-info {
   margin: 0 0 10px;
   padding: 7px 9px;
