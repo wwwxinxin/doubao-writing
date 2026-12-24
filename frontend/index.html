@@ -173,6 +173,21 @@
                 </div>
               </div>
 
+              <div class="review-bar">
+                <div class="blueprint-summary">
+                  <strong>AI 审稿</strong>
+                  <span id="reviewSummary" class="hint">尚未审稿</span>
+                </div>
+                <div class="blueprint-actions">
+                  <button id="reviewDraftBtn" class="secondary" type="button" disabled>审稿当前正文</button>
+                  <button id="fixDraftBtn" class="primary" type="button" disabled>按意见修复</button>
+                </div>
+              </div>
+
+              <div id="reviewPanel" class="review-panel hidden">
+                <div id="reviewIssues" class="review-issues"></div>
+              </div>
+
               <textarea
                 id="chapterEditor"
                 class="editor"

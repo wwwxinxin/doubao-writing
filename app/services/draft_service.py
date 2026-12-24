@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from sqlmodel import Session, desc, select
 
 from app.agents.draft_agent import DRAFT_PROMPT_VERSION
+from app.agents.review_agent import FIX_PROMPT_VERSION
 from app.models import Chapter, ChapterVersion
 
 _NON_WHITESPACE_RE = re.compile(r"\S+")
@@ -17,13 +18,17 @@ def count_words(text: str) -> int:
     return len(_NON_WHITESPACE_RE.findall(text or ""))
 
 
-def save_ai_draft(
+def save_generated_content(
     session: Session,
     chapter: Chapter,
     content: str,
     *,
+    kind: str,
+    label_prefix: str,
+    generator: str,
+    prompt_version: str,
     model_name: str | None,
-    blueprint_version_id: str | None = None,
+    metadata: dict | None = None,
 ) -> ChapterVersion:
     content = content.strip()
     if not content:
@@ -37,23 +42,21 @@ def save_ai_draft(
     version_no = (latest.version_no + 1) if latest else 1
     content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
+    structured = {"generator": generator}
+    if metadata:
+        structured.update(metadata)
+
     version = ChapterVersion(
         chapter_id=chapter.id,
         version_no=version_no,
         parent_version_id=latest.id if latest else None,
-        kind="ai_generated",
-        label=f"AI 正文 v{version_no}",
+        kind=kind,
+        label=f"{label_prefix} v{version_no}",
         content_md=content,
-        structured_json=json.dumps(
-            {
-                "generator": "draft_agent",
-                "blueprint_version_id": blueprint_version_id,
-            },
-            ensure_ascii=False,
-        ),
+        structured_json=json.dumps(structured, ensure_ascii=False),
         content_hash=content_hash,
         source="ai",
-        prompt_version=DRAFT_PROMPT_VERSION,
+        prompt_version=prompt_version,
         model_name=model_name,
         created_by="local",
     )
@@ -69,3 +72,49 @@ def save_ai_draft(
     session.refresh(version)
     session.refresh(chapter)
     return version
+
+
+def save_ai_draft(
+    session: Session,
+    chapter: Chapter,
+    content: str,
+    *,
+    model_name: str | None,
+    blueprint_version_id: str | None = None,
+) -> ChapterVersion:
+    return save_generated_content(
+        session,
+        chapter,
+        content,
+        kind="ai_generated",
+        label_prefix="AI 正文",
+        generator="draft_agent",
+        prompt_version=DRAFT_PROMPT_VERSION,
+        model_name=model_name,
+        metadata={"blueprint_version_id": blueprint_version_id},
+    )
+
+
+def save_ai_fix(
+    session: Session,
+    chapter: Chapter,
+    content: str,
+    *,
+    model_name: str | None,
+    review_id: str,
+    blueprint_version_id: str | None = None,
+) -> ChapterVersion:
+    return save_generated_content(
+        session,
+        chapter,
+        content,
+        kind="ai_fixed",
+        label_prefix="AI 修复稿",
+        generator="fix_agent",
+        prompt_version=FIX_PROMPT_VERSION,
+        model_name=model_name,
+        metadata={
+            "review_id": review_id,
+            "blueprint_version_id": blueprint_version_id,
+        },
+    )

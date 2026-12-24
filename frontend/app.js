@@ -35,6 +35,9 @@ const state = {
   blueprintEditing: false,
   blueprintNotice: "",
   draftStreaming: false,
+  review: null,
+  reviewLoading: false,
+  fixStreaming: false,
 };
 
 let blueprintPollTimer = null;
@@ -206,6 +209,9 @@ async function selectProject(projectId) {
   state.blueprintEditing = false;
   state.blueprintNotice = "";
   state.draftStreaming = false;
+  state.review = null;
+  state.reviewLoading = false;
+  state.fixStreaming = false;
   stopBlueprintPolling();
 
   if (!state.currentProject) return;
@@ -234,6 +240,7 @@ function resetChapterPanel() {
   $("saveChapter").disabled = true;
   $("saveStatus").textContent = "";
   resetBlueprintUI();
+  resetReviewUI();
 }
 
 async function loadChapters() {
@@ -280,6 +287,9 @@ async function selectChapter(chapterId) {
   state.blueprintEditing = false;
   state.blueprintNotice = "";
   state.draftStreaming = false;
+  state.review = null;
+  state.reviewLoading = false;
+  state.fixStreaming = false;
   stopBlueprintPolling();
   if (!state.currentChapter) return;
 
@@ -290,10 +300,12 @@ async function selectChapter(chapterId) {
   $("saveChapter").disabled = true;
   $("saveStatus").textContent = "";
   resetBlueprintUI();
+  resetReviewUI();
 
   const [content] = await Promise.all([
     request(`/api/chapters/${chapterId}/content`),
     loadBlueprint(chapterId),
+    loadReviews(chapterId),
   ]);
   $("chapterEditor").value = content.content_md || "";
   $("chapterEditor").disabled = false;
@@ -301,6 +313,7 @@ async function selectChapter(chapterId) {
   $("versionInfo").textContent = content.version_no
     ? `正文版本 v${content.version_no} · ${content.word_count} 字`
     : "尚无正文版本";
+  renderReview();
 }
 
 async function createChapter(event) {
@@ -368,6 +381,9 @@ function resetBlueprintUI() {
   state.blueprintEditing = false;
   state.blueprintNotice = "";
   state.draftStreaming = false;
+  state.review = null;
+  state.reviewLoading = false;
+  state.fixStreaming = false;
   stopBlueprintPolling();
 
   $("blueprintStatus").textContent = "未生成";
@@ -405,6 +421,7 @@ function renderBlueprint() {
   draftButton.textContent = state.draftStreaming ? "正文生成中…" : "AI 写正文";
 
   $("blueprintPanel").classList.toggle("hidden", !state.blueprintEditing);
+  updateReviewButtons();
 }
 
 async function loadBlueprint(chapterId) {
@@ -538,6 +555,58 @@ async function approveBlueprint() {
   }
 }
 
+async function consumeChapterStream(response, editor) {
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const errorData = await response.json();
+      message = errorData.detail || message;
+    } catch (_) {}
+    throw new Error(message);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let doneData = null;
+
+  const handleBlock = (block) => {
+    const lines = block.split(/\r?\n/);
+    let event = "message";
+    const dataLines = [];
+
+    lines.forEach((line) => {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    });
+
+    if (!dataLines.length) return;
+    const data = JSON.parse(dataLines.join("\n"));
+
+    if (event === "delta" && data.text) {
+      editor.value += data.text;
+      editor.scrollTop = editor.scrollHeight;
+    } else if (event === "done") {
+      doneData = data;
+    } else if (event === "error") {
+      throw new Error(data.message || "生成失败");
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split("\n\n");
+    buffer = blocks.pop() || "";
+    blocks.forEach(handleBlock);
+  }
+
+  if (buffer.trim()) handleBlock(buffer);
+  if (!doneData) throw new Error("正文流提前结束，未收到保存完成事件");
+  return doneData;
+}
+
 async function generateDraft() {
   if (!state.currentChapter || state.draftStreaming) return;
 
@@ -557,75 +626,24 @@ async function generateDraft() {
   $("saveChapter").disabled = true;
   setInlineStatus("saveStatus", "正在根据批准蓝图生成正文…");
   renderBlueprint();
-
-  let buffer = "";
-  let finished = false;
-
-  const handleSseBlock = (block) => {
-    const lines = block.split(/\r?\n/);
-    let event = "message";
-    const dataLines = [];
-
-    lines.forEach((line) => {
-      if (line.startsWith("event:")) {
-        event = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trim());
-      }
-    });
-
-    if (!dataLines.length) return;
-    const data = JSON.parse(dataLines.join("\n"));
-
-    if (event === "delta" && data.text) {
-      editor.value += data.text;
-      editor.scrollTop = editor.scrollHeight;
-    } else if (event === "done") {
-      finished = true;
-      state.chapterDirty = false;
-      setInlineStatus(
-        "saveStatus",
-        `AI 正文已自动保存为 v${data.version_no} · ${data.word_count} 字`,
-        "success"
-      );
-      $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
-    } else if (event === "error") {
-      throw new Error(data.message || "正文生成失败");
-    }
-  };
+  updateReviewButtons();
 
   try {
     const response = await fetch(
       `/api/chapters/${state.currentChapter.id}/draft/stream`,
       { method: "POST" }
     );
+    const data = await consumeChapterStream(response, editor);
 
-    if (!response.ok) {
-      let message = `正文生成失败（${response.status}）`;
-      try {
-        const errorData = await response.json();
-        message = errorData.detail || message;
-      } catch (_) {}
-      throw new Error(message);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split("\n\n");
-      buffer = blocks.pop() || "";
-      blocks.forEach(handleSseBlock);
-    }
-
-    if (buffer.trim()) handleSseBlock(buffer);
-    if (!finished) throw new Error("正文流提前结束，未收到保存完成事件");
-
+    state.chapterDirty = false;
+    setInlineStatus(
+      "saveStatus",
+      `AI 正文已自动保存为 v${data.version_no} · ${data.word_count} 字`,
+      "success"
+    );
+    $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
     await loadChapters();
+    await loadReviews(state.currentChapter.id);
   } catch (error) {
     state.chapterDirty = true;
     setInlineStatus("saveStatus", error.message, "error");
@@ -634,6 +652,167 @@ async function generateDraft() {
     state.draftStreaming = false;
     $("saveChapter").disabled = false;
     renderBlueprint();
+    updateReviewButtons();
+  }
+}
+
+const REVIEW_SEVERITY_TEXT = {
+  blocker: "阻断",
+  major: "重要",
+  minor: "建议",
+};
+
+function resetReviewUI() {
+  state.review = null;
+  state.reviewLoading = false;
+  state.fixStreaming = false;
+  $("reviewSummary").textContent = "尚未审稿";
+  $("reviewPanel").classList.add("hidden");
+  $("reviewIssues").innerHTML = "";
+  $("reviewDraftBtn").disabled = true;
+  $("fixDraftBtn").disabled = true;
+  $("reviewDraftBtn").textContent = "审稿当前正文";
+  $("fixDraftBtn").textContent = "按意见修复";
+}
+
+function updateReviewButtons() {
+  if (!state.currentChapter) return;
+
+  const hasDraft = $("chapterEditor").value.trim().length > 0;
+  const blueprintApproved = state.blueprint?.blueprint_status === "approved";
+  const busy = state.reviewLoading || state.fixStreaming || state.draftStreaming;
+  const hasFixableIssues = Boolean(
+    state.review && !state.review.passed && state.review.issues?.length
+  );
+
+  $("reviewDraftBtn").disabled = !hasDraft || !blueprintApproved || busy;
+  $("reviewDraftBtn").textContent = state.reviewLoading ? "审稿中…" : "审稿当前正文";
+  $("fixDraftBtn").disabled = !hasFixableIssues || busy;
+  $("fixDraftBtn").textContent = state.fixStreaming ? "修复生成中…" : "按意见修复";
+}
+
+function renderReview() {
+  if (!state.currentChapter) {
+    resetReviewUI();
+    return;
+  }
+
+  updateReviewButtons();
+
+  if (state.reviewLoading) {
+    $("reviewSummary").textContent = "正在检查蓝图符合度、连续性和文风…";
+    $("reviewPanel").classList.remove("hidden");
+    $("reviewIssues").innerHTML = '<p class="hint">审稿中，请稍候。</p>';
+    return;
+  }
+
+  const review = state.review;
+  if (!review) {
+    $("reviewSummary").textContent = "尚未审稿";
+    $("reviewPanel").classList.add("hidden");
+    $("reviewIssues").innerHTML = "";
+    return;
+  }
+
+  const resultClass = review.passed ? "pass" : "fail";
+  const resultText = review.passed ? "通过" : "建议修复";
+  $("reviewSummary").textContent =
+    `第 ${review.round_no} 轮 · ${review.score} 分 · ${resultText}`;
+  $("reviewPanel").classList.remove("hidden");
+
+  const issues = review.issues || [];
+  const issueHtml = issues.length
+    ? issues.map((issue) => `
+        <div class="review-issue ${escapeHtml(issue.severity || "minor")}">
+          <div class="review-issue-title">
+            [${escapeHtml(REVIEW_SEVERITY_TEXT[issue.severity] || issue.severity)}]
+            ${escapeHtml(issue.category || "other")}
+          </div>
+          <p><strong>问题：</strong>${escapeHtml(issue.description)}</p>
+          ${issue.evidence ? `<p><strong>依据：</strong>${escapeHtml(issue.evidence)}</p>` : ""}
+          ${issue.suggestion ? `<p><strong>建议：</strong>${escapeHtml(issue.suggestion)}</p>` : ""}
+        </div>
+      `).join("")
+    : '<p class="hint">未发现需要修复的问题。</p>';
+
+  $("reviewIssues").innerHTML = `
+    <div class="review-score ${resultClass}">
+      <strong>${review.score} 分 · ${resultText}</strong>
+      <span class="hint">第 ${review.round_no} 轮审稿</span>
+    </div>
+    <p>${escapeHtml(review.summary || "")}</p>
+    ${issueHtml}
+  `;
+}
+
+async function loadReviews(chapterId) {
+  try {
+    const reviews = await request(`/api/chapters/${chapterId}/reviews`);
+    state.review = reviews[0] || null;
+  } catch (error) {
+    state.review = null;
+  }
+  renderReview();
+}
+
+async function runReview() {
+  if (!state.currentChapter || state.reviewLoading) return;
+
+  state.reviewLoading = true;
+  renderReview();
+
+  try {
+    state.review = await request(
+      `/api/chapters/${state.currentChapter.id}/review`,
+      { method: "POST" }
+    );
+    renderReview();
+  } catch (error) {
+    state.reviewLoading = false;
+    renderReview();
+    window.alert(error.message);
+    return;
+  }
+
+  state.reviewLoading = false;
+  renderReview();
+}
+
+async function fixDraft() {
+  if (!state.currentChapter || state.fixStreaming || !state.review?.issues?.length) return;
+  if (!window.confirm("将根据最新审稿意见流式生成完整修复稿，并自动保存为新版本。确定继续吗？")) return;
+
+  const editor = $("chapterEditor");
+  state.fixStreaming = true;
+  state.chapterDirty = false;
+  editor.value = "";
+  $("saveChapter").disabled = true;
+  setInlineStatus("saveStatus", "正在根据审稿意见修复正文…");
+  updateReviewButtons();
+
+  try {
+    const response = await fetch(
+      `/api/chapters/${state.currentChapter.id}/fix/stream`,
+      { method: "POST" }
+    );
+    const data = await consumeChapterStream(response, editor);
+
+    setInlineStatus(
+      "saveStatus",
+      `AI 修复稿已保存为 v${data.version_no} · ${data.word_count} 字`,
+      "success"
+    );
+    $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
+    await loadChapters();
+    await loadReviews(state.currentChapter.id);
+  } catch (error) {
+    state.chapterDirty = true;
+    setInlineStatus("saveStatus", error.message, "error");
+    window.alert(error.message);
+  } finally {
+    state.fixStreaming = false;
+    $("saveChapter").disabled = false;
+    updateReviewButtons();
   }
 }
 
@@ -840,6 +1019,8 @@ $("refreshProjects").addEventListener("click", loadProjects);
 $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
+$("reviewDraftBtn").addEventListener("click", runReview);
+$("fixDraftBtn").addEventListener("click", fixDraft);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
 $("editBlueprintBtn").addEventListener("click", editBlueprint);
 $("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);
@@ -848,6 +1029,7 @@ $("approveBlueprintBtn").addEventListener("click", approveBlueprint);
 $("chapterEditor").addEventListener("input", () => {
   state.chapterDirty = true;
   setInlineStatus("saveStatus", "有未保存修改");
+  updateReviewButtons();
 });
 
 $("tabOutline").addEventListener("click", () => switchTab("outline"));

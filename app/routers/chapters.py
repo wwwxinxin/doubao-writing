@@ -13,9 +13,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
 from app.agents.draft_agent import DraftAgent
+from app.agents.outline_agent import OutlineAgent, OutlineParseError
+from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine, get_session
 from app.llm.gateway import llm_gateway
-from app.models import Chapter, ChapterVersion, Job, Project
+from app.models import Chapter, ChapterReview, ChapterVersion, Job, Project
 from app.schemas import (
     BlueprintRead,
     BlueprintSaveRequest,
@@ -25,8 +27,14 @@ from app.schemas import (
     ChapterVersionRead,
     ContentSave,
     JobRead,
+    ReviewRead,
 )
-from app.services import blueprint_service, draft_service, job_service
+from app.services import (
+    blueprint_service,
+    draft_service,
+    job_service,
+    review_service,
+)
 from app.services.trace_service import record_model_trace
 
 router = APIRouter()
@@ -404,6 +412,244 @@ async def stream_ai_draft(
                 prompt_version=DraftAgent.prompt_version,
                 messages=messages,
                 latency_ms=latency_ms,
+                status="failed",
+                error_message=str(exc),
+            )
+            yield _sse("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/{chapter_id}/reviews", response_model=list[ReviewRead])
+def list_chapter_reviews(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    reviews = session.exec(
+        select(ChapterReview)
+        .where(ChapterReview.chapter_id == chapter_id)
+        .order_by(desc(ChapterReview.round_no))
+    ).all()
+    return [review_service.review_to_dict(review) for review in reviews]
+
+
+@router.post("/{chapter_id}/review", response_model=ReviewRead)
+async def review_chapter(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    draft_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_text = (draft_version.content_md or "").strip() if draft_version else ""
+    if not draft_text:
+        raise HTTPException(status_code=400, detail="当前章节没有可审阅的正文")
+
+    blueprint_version = _latest_blueprint_version(session, chapter_id)
+    blueprint_data = _blueprint_read(chapter, blueprint_version).blueprint
+    if chapter.blueprint_status != "approved" or not blueprint_data:
+        raise HTTPException(status_code=409, detail="请先批准章节蓝图，再审稿")
+
+    l1 = blueprint_service.get_approved_outline(session, chapter.project_id, "L1")
+    l2 = blueprint_service.get_approved_outline(session, chapter.project_id, "L2")
+    if l1 is None or l2 is None:
+        raise HTTPException(status_code=409, detail="请先批准 L1 总纲和 L2 卷纲")
+
+    project = session.get(Project, chapter.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    messages = ReviewAgent.build_review_messages(
+        project=project,
+        chapter=chapter,
+        draft=draft_text,
+        blueprint=blueprint_data,
+        l1_markdown=l1.content_md or "",
+        l2_markdown=l2.content_md or "",
+    )
+
+    started = time.perf_counter()
+    try:
+        response_content, usage = await llm_gateway.chat(
+            messages,
+            temperature=0.25,
+            max_tokens=4000,
+            json_mode=True,
+        )
+    except Exception as exc:
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter.id,
+            agent_name=ReviewAgent.name,
+            prompt_version=ReviewAgent.prompt_version,
+            messages=messages,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="failed",
+            error_message=str(exc),
+        )
+        raise HTTPException(status_code=502, detail=f"审稿模型调用失败：{exc}") from exc
+
+    try:
+        parsed = OutlineAgent.parse_json(response_content)
+        normalized = review_service.normalize_review(parsed)
+    except (OutlineParseError, ValueError) as exc:
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter.id,
+            agent_name=ReviewAgent.name,
+            prompt_version=ReviewAgent.prompt_version,
+            messages=messages,
+            response_content=response_content,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="parse_error",
+            error_message=str(exc),
+        )
+        raise HTTPException(status_code=502, detail=f"审稿结果解析失败：{exc}") from exc
+
+    review = review_service.create_review(
+        session,
+        chapter=chapter,
+        draft_version=draft_version,
+        normalized=normalized,
+        model_name=llm_gateway.model,
+    )
+
+    record_model_trace(
+        project_id=chapter.project_id,
+        chapter_id=chapter.id,
+        agent_name=ReviewAgent.name,
+        prompt_version=ReviewAgent.prompt_version,
+        messages=messages,
+        response_content=response_content,
+        usage=usage,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+        status="success",
+    )
+
+    return review_service.review_to_dict(review)
+
+
+@router.post("/{chapter_id}/fix/stream")
+async def fix_chapter_stream(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    draft_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_text = (draft_version.content_md or "").strip() if draft_version else ""
+    if not draft_text:
+        raise HTTPException(status_code=400, detail="当前章节没有可修复的正文")
+
+    blueprint_version = _latest_blueprint_version(session, chapter_id)
+    blueprint_data = _blueprint_read(chapter, blueprint_version).blueprint
+    if chapter.blueprint_status != "approved" or not blueprint_data:
+        raise HTTPException(status_code=409, detail="请先批准章节蓝图，再进行修复")
+
+    review = review_service.get_latest_review(session, chapter_id)
+    if review is None:
+        raise HTTPException(status_code=409, detail="请先执行 AI 审稿")
+
+    review_data = review_service.review_to_dict(review)
+    if review.passed or not review_data["issues"]:
+        raise HTTPException(status_code=409, detail="最新审稿未发现需要修复的问题")
+
+    project = session.get(Project, chapter.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    messages = ReviewAgent.build_fix_messages(
+        project=project,
+        chapter=chapter,
+        draft=draft_text,
+        blueprint=blueprint_data,
+        review=review_data,
+    )
+    blueprint_version_id = blueprint_version.id if blueprint_version else None
+    review_id = review.id
+
+    async def event_generator():
+        started = time.perf_counter()
+        chunks: list[str] = []
+        yield _sse("start", {"chapter_id": chapter_id, "review_id": review_id})
+
+        try:
+            async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
+                chunks.append(delta)
+                yield _sse("delta", {"text": delta})
+
+            content = "".join(chunks).strip()
+            if not content:
+                raise RuntimeError("模型未返回有效修复稿")
+
+            with Session(engine) as save_session:
+                db_chapter = save_session.get(Chapter, chapter_id)
+                if db_chapter is None:
+                    raise RuntimeError("章节不存在")
+
+                version = draft_service.save_ai_fix(
+                    save_session,
+                    db_chapter,
+                    content,
+                    model_name=llm_gateway.model,
+                    review_id=review_id,
+                    blueprint_version_id=blueprint_version_id,
+                )
+
+                db_review = save_session.get(ChapterReview, review_id)
+                if db_review is not None:
+                    db_review.fix_version_id = version.id
+                    save_session.add(db_review)
+                    save_session.commit()
+
+                version_id = version.id
+                version_no = version.version_no
+                word_count = db_chapter.word_count
+
+            record_model_trace(
+                project_id=chapter.project_id,
+                chapter_id=chapter_id,
+                agent_name="fix_agent",
+                prompt_version=FIX_PROMPT_VERSION,
+                messages=messages,
+                response_content=content,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="success",
+            )
+
+            yield _sse(
+                "done",
+                {
+                    "version_id": version_id,
+                    "version_no": version_no,
+                    "word_count": word_count,
+                    "review_id": review_id,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - SSE 错误需要发送到前端
+            record_model_trace(
+                project_id=chapter.project_id,
+                chapter_id=chapter_id,
+                agent_name="fix_agent",
+                prompt_version=FIX_PROMPT_VERSION,
+                messages=messages,
+                latency_ms=int((time.perf_counter() - started) * 1000),
                 status="failed",
                 error_message=str(exc),
             )

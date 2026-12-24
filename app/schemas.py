@@ -155,3 +155,21 @@ class BlueprintRead(BaseModel):
     blueprint_status: str
     version_id: str | None
     version_no: int | None
+
+
+class ReviewRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    chapter_id: str
+    draft_version_id: str | None
+    fix_version_id: str | None
+    round_no: int
+    status: str
+    score: int | None
+    passed: bool
+    summary: str | None
+    issues: list[dict[str, Any]] = []
+    prompt_version: str | None
+    model_name: str | None
+    created_at: datetime

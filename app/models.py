@@ -98,6 +98,25 @@ class ChapterVersion(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class ChapterReview(SQLModel, table=True):
+    __tablename__ = "chapter_reviews"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    chapter_id: str = Field(index=True)
+    draft_version_id: str | None = Field(default=None, index=True)
+    fix_version_id: str | None = Field(default=None, index=True)
+    round_no: int = Field(default=1, index=True)
+    status: str = Field(default="completed", index=True)
+    score: int | None = None
+    passed: bool = Field(default=False, index=True)
+    summary: str | None = None
+    issues_json: str = Field(default="[]")
+    prompt_version: str | None = None
+    model_name: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class Job(SQLModel, table=True):
     __tablename__ = "jobs"
 

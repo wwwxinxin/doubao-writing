@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from app.models import Chapter, Project
+
+REVIEW_PROMPT_VERSION = "review_v1"
+FIX_PROMPT_VERSION = "fix_v1"
+
+
+class ReviewAgent:
+    name = "review_agent"
+    prompt_version = REVIEW_PROMPT_VERSION
+
+    @staticmethod
+    def build_review_messages(
+        project: Project,
+        chapter: Chapter,
+        draft: str,
+        blueprint: dict[str, Any],
+        l1_markdown: str,
+        l2_markdown: str,
+    ) -> list[dict[str, str]]:
+        system = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
+只输出 JSON，不要输出 Markdown 代码块或正文改写。
+评分标准：90 分以上可直接进入下一环节；75-89 分建议修复；低于 75 分需要修复。
+只有不存在 blocker/major 问题且总分不低于 80 时，passed 才能为 true。"""
+
+        user = f"""作品：{project.title}
+题材：{project.genre or '未指定'}
+风格：{project.style_guide or '未指定'}
+
+L1 总纲：
+{l1_markdown}
+
+L2 卷纲：
+{l2_markdown}
+
+当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+章节规划：
+{chapter.summary or '无'}
+
+已批准蓝图：
+{json.dumps(blueprint, ensure_ascii=False, indent=2)}
+
+待审正文：
+{draft}
+
+输出 JSON 结构：
+{{
+  "score": 0,
+  "passed": false,
+  "summary": "总体评价",
+  "issues": [
+    {{
+      "severity": "blocker/major/minor",
+      "category": "blueprint/continuity/character/pacing/foreshadow/dialogue/prose/other",
+      "description": "问题描述",
+      "evidence": "正文中的依据或相关片段",
+      "suggestion": "可执行的修改建议"
+    }}
+  ]
+}}
+如果没有问题，issues 返回空数组。"""
+
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+    @staticmethod
+    def build_fix_messages(
+        project: Project,
+        chapter: Chapter,
+        draft: str,
+        blueprint: dict[str, Any],
+        review: dict[str, Any],
+    ) -> list[dict[str, str]]:
+        system = """你是小说正文修复引擎。请根据审稿意见和施工蓝图修改当前章节，输出完整修订后的正文。
+不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
+保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。"""
+
+        user = f"""作品：{project.title}
+章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+
+施工蓝图：
+{json.dumps(blueprint, ensure_ascii=False, indent=2)}
+
+审稿报告：
+{json.dumps(review, ensure_ascii=False, indent=2, default=str)}
+
+待修复正文：
+{draft}
+
+请输出完整修订版正文。"""
+
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+    @staticmethod
+    def render_markdown(data: dict[str, Any]) -> str:
+        issues = data.get("issues") if isinstance(data.get("issues"), list) else []
+        lines = [
+            f"# 审稿报告：{data.get('score', '?')} 分",
+            "",
+            f"结论：{'通过' if data.get('passed') else '需要修复'}",
+            "",
+            "## 总评",
+            str(data.get("summary") or "无"),
+            "",
+            "## 问题清单",
+        ]
+
+        if not issues:
+            lines.append("- 未发现需要修复的问题。")
+        else:
+            for index, issue in enumerate(issues, start=1):
+                if not isinstance(issue, dict):
+                    continue
+                lines.extend(
+                    [
+                        f"### {index}. [{issue.get('severity', 'minor')}] {issue.get('category', 'other')}",
+                        f"- 问题：{issue.get('description', '')}",
+                        f"- 依据：{issue.get('evidence', '')}",
+                        f"- 建议：{issue.get('suggestion', '')}",
+                        "",
+                    ]
+                )
+
+        return "\n".join(lines)

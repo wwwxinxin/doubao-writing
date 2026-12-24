@@ -59,6 +59,30 @@ def l2_payload() -> dict:
     }
 
 
+def review_payload() -> dict:
+    return {
+        "score": 72,
+        "passed": False,
+        "summary": "主线事件完整，但主角动机呈现不足，结尾钩子可以更强。",
+        "issues": [
+            {
+                "severity": "major",
+                "category": "character",
+                "description": "林默决定进入地铁站前的心理转折不足。",
+                "evidence": "原文只有直接行动，缺少对妹妹线索的反应。",
+                "suggestion": "增加他看到旧手机短信后的犹豫和决定依据。",
+            },
+            {
+                "severity": "minor",
+                "category": "pacing",
+                "description": "环境描写可以更集中。",
+                "evidence": "站台灯光描写重复。",
+                "suggestion": "合并重复意象，保留结尾异常灯光。",
+            },
+        ],
+    }
+
+
 def blueprint_payload() -> dict:
     return {
         "chapter_no": 1,
@@ -97,7 +121,9 @@ def blueprint_payload() -> dict:
 
 async def fake_chat(messages, **kwargs):
     system = messages[0]["content"]
-    if "施工蓝图" in system:
+    if "审稿" in system:
+        data = review_payload()
+    elif "施工蓝图" in system:
         data = blueprint_payload()
     elif "L2" in system or "卷纲" in system:
         data = l2_payload()
@@ -239,6 +265,34 @@ def main() -> None:
 
         draft_versions = client.get(f"/api/chapters/{chapter_id}/versions").json()
         assert any(v["kind"] == "ai_generated" for v in draft_versions)
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
+            review_response = client.post(f"/api/chapters/{chapter_id}/review")
+            assert review_response.status_code == 200, review_response.text
+            review = review_response.json()
+            assert review["round_no"] == 1
+            assert review["score"] == 72
+            assert review["passed"] is False
+            assert len(review["issues"]) == 2
+
+        reviews_response = client.get(f"/api/chapters/{chapter_id}/reviews")
+        assert reviews_response.status_code == 200
+        assert len(reviews_response.json()) == 1
+
+        with patch("app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream):
+            fix_response = client.post(f"/api/chapters/{chapter_id}/fix/stream")
+            assert fix_response.status_code == 200, fix_response.text
+            assert "event: done" in fix_response.text
+
+        fixed_content = client.get(f"/api/chapters/{chapter_id}/content")
+        assert fixed_content.status_code == 200
+        assert "旧手机" in fixed_content.json()["content_md"]
+
+        fixed_versions = client.get(f"/api/chapters/{chapter_id}/versions").json()
+        assert any(v["kind"] == "ai_fixed" for v in fixed_versions)
+
+        reviews_after_fix = client.get(f"/api/chapters/{chapter_id}/reviews").json()
+        assert reviews_after_fix[0]["fix_version_id"] is not None
 
     print("BLUEPRINT_FLOW_OK")
 
