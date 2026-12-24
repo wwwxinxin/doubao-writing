@@ -45,6 +45,7 @@ const state = {
   reviewLoading: false,
   reviewConfig: null,
   reviewConfigCategories: {},
+  reviewConfigTemplates: [],
   reviewConfigOpen: false,
   fixStreaming: false,
   facts: [],
@@ -1207,15 +1208,33 @@ async function loadReviews(chapterId) {
 function renderReviewConfigForm() {
   const config = state.reviewConfig || {};
   const categories = state.reviewConfigCategories || {};
-  const options = Object.entries(categories)
+  const templates = state.reviewConfigTemplates || [];
+  const categoryOptions = Object.entries(categories)
     .map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`)
     .join("");
+
+  const templateSelect = $("reviewTemplateSelect");
+  const templateOptions = templates
+    .map(
+      (template) =>
+        `<option value="${template.id}" title="${escapeHtml(template.description || "")}">${escapeHtml(template.name)}</option>`
+    )
+    .join("");
+  const isBuiltInTemplate = templates.some(
+    (template) => template.id === config.template_id
+  );
+  const customOption =
+    config.template_id === "custom" || !isBuiltInTemplate
+      ? '<option value="custom">自定义规则</option>'
+      : "";
+  templateSelect.innerHTML = customOption + templateOptions;
+  templateSelect.value = isBuiltInTemplate ? config.template_id : "custom";
 
   for (const id of ["reviewFocusCategories", "reviewIgnoredCategories"]) {
     const select = $(id);
     const selectedKey = id === "reviewFocusCategories" ? "focus_categories" : "ignored_categories";
     const selected = new Set(config[selectedKey] || []);
-    select.innerHTML = options;
+    select.innerHTML = categoryOptions;
     Array.from(select.options).forEach((option) => {
       option.selected = selected.has(option.value);
     });
@@ -1231,6 +1250,7 @@ async function loadReviewConfig() {
     );
     state.reviewConfig = data.config;
     state.reviewConfigCategories = data.categories || {};
+    state.reviewConfigTemplates = data.templates || [];
     renderReviewConfigForm();
   } catch (error) {
     $("reviewConfigStatus").textContent = error.message;
@@ -1246,9 +1266,43 @@ async function toggleReviewConfig() {
   }
 }
 
+function markReviewConfigCustom() {
+  const select = $("reviewTemplateSelect");
+  if (!select) return;
+  if (!Array.from(select.options).some((option) => option.value === "custom")) {
+    const option = document.createElement("option");
+    option.value = "custom";
+    option.textContent = "自定义规则";
+    select.prepend(option);
+  }
+  select.value = "custom";
+}
+
+function applyReviewTemplate() {
+  const templateId = $("reviewTemplateSelect").value;
+  const template = (state.reviewConfigTemplates || []).find(
+    (item) => item.id === templateId
+  );
+  if (!template) return;
+
+  const selected = (id, values) => {
+    const set = new Set(values || []);
+    Array.from($(id).options).forEach((option) => {
+      option.selected = set.has(option.value);
+    });
+  };
+
+  selected("reviewFocusCategories", template.focus_categories);
+  selected("reviewIgnoredCategories", template.ignored_categories);
+  $("reviewExtraInstruction").value = template.extra_instruction || "";
+  $("reviewTemplateSelect").value = template.id;
+  $("reviewConfigStatus").textContent = `已填充“${template.name}”模板，保存后生效。`;
+}
+
 async function saveReviewConfig() {
   if (!state.currentProject) return;
   const payload = {
+    template_id: $("reviewTemplateSelect").value,
     focus_categories: Array.from($("reviewFocusCategories").selectedOptions).map(
       (option) => option.value
     ),
@@ -1266,6 +1320,7 @@ async function saveReviewConfig() {
     );
     state.reviewConfig = data.config;
     state.reviewConfigCategories = data.categories || {};
+    state.reviewConfigTemplates = data.templates || [];
     renderReviewConfigForm();
     $("reviewConfigStatus").textContent = "已保存，后续审稿和修复会使用该规则。";
   } catch (error) {
@@ -2005,6 +2060,10 @@ document.querySelectorAll(".stop-generation-btn").forEach((button) => {
 $("reviewDraftBtn").addEventListener("click", runReview);
 $("reviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("saveReviewConfigBtn").addEventListener("click", saveReviewConfig);
+$("applyReviewTemplateBtn").addEventListener("click", applyReviewTemplate);
+$("reviewFocusCategories").addEventListener("change", markReviewConfigCustom);
+$("reviewIgnoredCategories").addEventListener("change", markReviewConfigCustom);
+$("reviewExtraInstruction").addEventListener("input", markReviewConfigCustom);
 $("cancelReviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);

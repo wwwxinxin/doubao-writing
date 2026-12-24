@@ -588,6 +588,7 @@ def main() -> None:
         )
         assert review_config_response.status_code == 200, review_config_response.text
         review_config = review_config_response.json()["config"]
+        assert review_config["template_id"] == "custom"
         assert review_config["focus_categories"] == ["character"]
         assert review_config["ignored_categories"] == ["pacing"]
         assert "人物动机" in review_config["extra_instruction"]
@@ -610,6 +611,36 @@ def main() -> None:
                 "重点检查人物动机是否可信" in message["content"]
                 for message in captured_review_messages
             )
+
+        template_list_response = client.get(
+            f"/api/projects/{project_id}/review-config"
+        )
+        assert template_list_response.status_code == 200
+        template_payload = template_list_response.json()
+        assert any(item["id"] == "continuity_guard" for item in template_payload["templates"])
+        continuity_template = next(
+            item
+            for item in template_payload["templates"]
+            if item["id"] == "continuity_guard"
+        )
+
+        template_apply_response = client.put(
+            f"/api/projects/{project_id}/review-config",
+            json={
+                "template_id": continuity_template["id"],
+                "focus_categories": continuity_template["focus_categories"],
+                "ignored_categories": continuity_template["ignored_categories"],
+                "extra_instruction": continuity_template["extra_instruction"],
+            },
+        )
+        assert template_apply_response.status_code == 200, template_apply_response.text
+        applied_config = template_apply_response.json()["config"]
+        assert applied_config["template_id"] == "continuity_guard"
+        assert applied_config["focus_categories"] == [
+            "continuity",
+            "foreshadow",
+            "character",
+        ]
 
         retry_chapter = client.post(
             f"/api/chapters/project/{project_id}",

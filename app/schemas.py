@@ -26,6 +26,7 @@ class ProjectUpdate(BaseModel):
 
 
 class ReviewConfigUpdate(BaseModel):
+    template_id: str | None = Field(default=None, max_length=50)
     focus_categories: list[str] = Field(default_factory=list)
     ignored_categories: list[str] = Field(default_factory=list)
     extra_instruction: str = Field(default="", max_length=2000)
@@ -33,6 +34,7 @@ class ReviewConfigUpdate(BaseModel):
 
 class ReviewConfigRead(BaseModel):
     categories: dict[str, str]
+    templates: list[dict[str, Any]]
     config: dict[str, Any]
 
 

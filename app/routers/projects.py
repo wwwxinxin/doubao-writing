@@ -89,6 +89,7 @@ def get_review_config(project_id: str, session: Session = Depends(get_session)):
         raise HTTPException(status_code=404, detail="项目不存在")
     return {
         "categories": review_config_service.REVIEW_CATEGORIES,
+        "templates": review_config_service.list_templates(),
         "config": review_config_service.get_review_config(project),
     }
 
@@ -107,6 +108,7 @@ def update_review_config(
     )
     return {
         "categories": review_config_service.REVIEW_CATEGORIES,
+        "templates": review_config_service.list_templates(),
         "config": config,
     }
 
