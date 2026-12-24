@@ -19,6 +19,7 @@ class DraftAgent:
         blueprint: dict[str, Any],
         l1_markdown: str,
         l2_markdown: str,
+        continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
         blueprint_text = json.dumps(blueprint, ensure_ascii=False, indent=2)
 
@@ -42,6 +43,9 @@ L1 总纲：
 
 L2 卷纲：
 {l2_markdown}
+
+连续性上下文：
+{continuity_context}
 
 当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
 章节规划：

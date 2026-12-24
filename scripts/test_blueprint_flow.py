@@ -59,6 +59,28 @@ def l2_payload() -> dict:
     }
 
 
+def fact_payload() -> dict:
+    return {
+        "events": [
+            {
+                "event_type": "state_change",
+                "entity_type": "goal",
+                "entity_name": "林默",
+                "content": "林默决定进入废弃地铁站寻找妹妹线索。",
+                "confidence": 0.95,
+            },
+            {
+                "event_type": "foreshadow",
+                "operation": "plant",
+                "entity_type": "item",
+                "entity_name": "旧手机",
+                "content": "旧手机中保存着妹妹发来的地铁站规则短信。",
+                "confidence": 0.9,
+            },
+        ]
+    }
+
+
 def review_payload() -> dict:
     return {
         "score": 72,
@@ -121,7 +143,9 @@ def blueprint_payload() -> dict:
 
 async def fake_chat(messages, **kwargs):
     system = messages[0]["content"]
-    if "审稿" in system:
+    if "事实抽取" in system:
+        data = fact_payload()
+    elif "审稿" in system:
         data = review_payload()
     elif "施工蓝图" in system:
         data = blueprint_payload()
@@ -293,6 +317,38 @@ def main() -> None:
 
         reviews_after_fix = client.get(f"/api/chapters/{chapter_id}/reviews").json()
         assert reviews_after_fix[0]["fix_version_id"] is not None
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
+            facts_response = client.post(f"/api/chapters/{chapter_id}/facts/extract")
+            assert facts_response.status_code == 200, facts_response.text
+            facts = facts_response.json()
+            assert len(facts) == 2
+            assert {item["event_type"] for item in facts} == {
+                "state_change",
+                "foreshadow_plant",
+            }
+
+        fact_id = facts[0]["id"]
+        confirm_response = client.post(f"/api/facts/{fact_id}/confirm")
+        assert confirm_response.status_code == 200, confirm_response.text
+        assert confirm_response.json()["status"] == "confirmed"
+
+        confirmed_response = client.get(
+            f"/api/projects/{project_id}/facts",
+            params={"status": "confirmed"},
+        )
+        assert confirmed_response.status_code == 200
+        assert len(confirmed_response.json()) == 1
+
+        from app.database import Session as DbSession, engine
+        from app.models import Chapter as ChapterModel
+        from app.services.fact_service import build_continuity_context
+
+        with DbSession(engine) as db_session:
+            db_chapter = db_session.get(ChapterModel, chapter_id)
+            context = build_continuity_context(db_session, project_id, db_chapter)
+            assert "废弃地铁站" in context
+            assert "已确认事实" in context
 
     print("BLUEPRINT_FLOW_OK")
 

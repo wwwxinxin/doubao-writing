@@ -21,6 +21,7 @@ class ReviewAgent:
         blueprint: dict[str, Any],
         l1_markdown: str,
         l2_markdown: str,
+        continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
         system = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
 只输出 JSON，不要输出 Markdown 代码块或正文改写。
@@ -36,6 +37,9 @@ L1 总纲：
 
 L2 卷纲：
 {l2_markdown}
+
+连续性上下文：
+{continuity_context}
 
 当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
 章节规划：
@@ -76,6 +80,7 @@ L2 卷纲：
         draft: str,
         blueprint: dict[str, Any],
         review: dict[str, Any],
+        continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
         system = """你是小说正文修复引擎。请根据审稿意见和施工蓝图修改当前章节，输出完整修订后的正文。
 不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
@@ -83,6 +88,9 @@ L2 卷纲：
 
         user = f"""作品：{project.title}
 章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+
+连续性上下文：
+{continuity_context}
 
 施工蓝图：
 {json.dumps(blueprint, ensure_ascii=False, indent=2)}

@@ -188,6 +188,20 @@
                 <div id="reviewIssues" class="review-issues"></div>
               </div>
 
+              <div class="review-bar fact-bar">
+                <div class="blueprint-summary">
+                  <strong>事实账本</strong>
+                  <span id="factSummary" class="hint">确认后的事实会注入后续生成</span>
+                </div>
+                <div class="blueprint-actions">
+                  <button id="extractFactsBtn" class="secondary" type="button" disabled>提取本章事实</button>
+                </div>
+              </div>
+
+              <div id="factPanel" class="review-panel fact-panel hidden">
+                <div id="factList" class="fact-list"></div>
+              </div>
+
               <textarea
                 id="chapterEditor"
                 class="editor"

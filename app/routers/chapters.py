@@ -32,6 +32,7 @@ from app.schemas import (
 from app.services import (
     blueprint_service,
     draft_service,
+    fact_service,
     job_service,
     review_service,
 )
@@ -321,6 +322,21 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+@router.get("/{chapter_id}/context")
+def get_chapter_context(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    context = fact_service.build_continuity_context(
+        session, chapter.project_id, chapter
+    )
+    return {"chapter_id": chapter_id, "continuity_context": context}
+
+
 @router.post("/{chapter_id}/draft/stream")
 async def stream_ai_draft(
     chapter_id: str,
@@ -344,12 +360,16 @@ async def stream_ai_draft(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
+    continuity_context = fact_service.build_continuity_context(
+        session, chapter.project_id, chapter
+    )
     messages = DraftAgent.build_messages(
         project=project,
         chapter=chapter,
         blueprint=blueprint_data,
         l1_markdown=l1.content_md or "",
         l2_markdown=l2.content_md or "",
+        continuity_context=continuity_context,
     )
     blueprint_version_id = blueprint_version.id if blueprint_version else None
 
@@ -473,6 +493,9 @@ async def review_chapter(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
+    continuity_context = fact_service.build_continuity_context(
+        session, chapter.project_id, chapter
+    )
     messages = ReviewAgent.build_review_messages(
         project=project,
         chapter=chapter,
@@ -480,6 +503,7 @@ async def review_chapter(
         blueprint=blueprint_data,
         l1_markdown=l1.content_md or "",
         l2_markdown=l2.content_md or "",
+        continuity_context=continuity_context,
     )
 
     started = time.perf_counter()
@@ -574,12 +598,16 @@ async def fix_chapter_stream(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
+    continuity_context = fact_service.build_continuity_context(
+        session, chapter.project_id, chapter
+    )
     messages = ReviewAgent.build_fix_messages(
         project=project,
         chapter=chapter,
         draft=draft_text,
         blueprint=blueprint_data,
         review=review_data,
+        continuity_context=continuity_context,
     )
     blueprint_version_id = blueprint_version.id if blueprint_version else None
     review_id = review.id

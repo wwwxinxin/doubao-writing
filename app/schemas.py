@@ -173,3 +173,22 @@ class ReviewRead(BaseModel):
     prompt_version: str | None
     model_name: str | None
     created_at: datetime
+
+
+class FactRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    chapter_id: str | None
+    chapter_version_id: str | None
+    event_type: str
+    entity_type: str | None
+    entity_name: str | None
+    content: str
+    payload: dict[str, Any] = {}
+    source: str
+    status: str
+    confidence: float | None
+    created_at: datetime
+    confirmed_at: datetime | None

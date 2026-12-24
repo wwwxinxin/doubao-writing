@@ -550,3 +550,53 @@ button:disabled {
   font-size: 13px;
   line-height: 1.6;
 }
+
+.fact-bar {
+  border-color: #c7d2fe;
+  background: #f8faff;
+}
+
+.fact-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  margin: 8px 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.fact-item.confirmed {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+
+.fact-item.rejected {
+  opacity: 0.55;
+}
+
+.fact-content {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.fact-meta {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 3px;
+}
+
+.fact-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fact-actions button {
+  padding: 6px 9px;
+  font-size: 12px;
+}

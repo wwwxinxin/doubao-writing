@@ -38,6 +38,8 @@ const state = {
   review: null,
   reviewLoading: false,
   fixStreaming: false,
+  facts: [],
+  factLoading: false,
 };
 
 let blueprintPollTimer = null;
@@ -212,6 +214,8 @@ async function selectProject(projectId) {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.facts = [];
+  state.factLoading = false;
   stopBlueprintPolling();
 
   if (!state.currentProject) return;
@@ -241,6 +245,7 @@ function resetChapterPanel() {
   $("saveStatus").textContent = "";
   resetBlueprintUI();
   resetReviewUI();
+  resetFactUI();
 }
 
 async function loadChapters() {
@@ -290,6 +295,8 @@ async function selectChapter(chapterId) {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.facts = [];
+  state.factLoading = false;
   stopBlueprintPolling();
   if (!state.currentChapter) return;
 
@@ -301,11 +308,13 @@ async function selectChapter(chapterId) {
   $("saveStatus").textContent = "";
   resetBlueprintUI();
   resetReviewUI();
+  resetFactUI();
 
   const [content] = await Promise.all([
     request(`/api/chapters/${chapterId}/content`),
     loadBlueprint(chapterId),
     loadReviews(chapterId),
+    loadFacts(chapterId),
   ]);
   $("chapterEditor").value = content.content_md || "";
   $("chapterEditor").disabled = false;
@@ -384,6 +393,8 @@ function resetBlueprintUI() {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.facts = [];
+  state.factLoading = false;
   stopBlueprintPolling();
 
   $("blueprintStatus").textContent = "未生成";
@@ -689,6 +700,7 @@ function updateReviewButtons() {
   $("reviewDraftBtn").textContent = state.reviewLoading ? "审稿中…" : "审稿当前正文";
   $("fixDraftBtn").disabled = !hasFixableIssues || busy;
   $("fixDraftBtn").textContent = state.fixStreaming ? "修复生成中…" : "按意见修复";
+  updateFactButton();
 }
 
 function renderReview() {
@@ -813,6 +825,131 @@ async function fixDraft() {
     state.fixStreaming = false;
     $("saveChapter").disabled = false;
     updateReviewButtons();
+  }
+}
+
+const FACT_TYPE_TEXT = {
+  fact: "事实",
+  state_change: "状态变化",
+  foreshadow_plant: "伏笔·埋",
+  foreshadow_advance: "伏笔·推进",
+  foreshadow_recover: "伏笔·回收",
+};
+
+function resetFactUI() {
+  state.facts = [];
+  state.factLoading = false;
+  $("factSummary").textContent = "确认后的事实会注入后续生成";
+  $("factPanel").classList.add("hidden");
+  $("factList").innerHTML = "";
+  $("extractFactsBtn").disabled = true;
+  $("extractFactsBtn").textContent = "提取本章事实";
+}
+
+function updateFactButton() {
+  if (!state.currentChapter) return;
+  const hasDraft = $("chapterEditor").value.trim().length > 0;
+  const busy = state.factLoading || state.draftStreaming || state.fixStreaming;
+  $("extractFactsBtn").disabled = !hasDraft || busy;
+  $("extractFactsBtn").textContent = state.factLoading ? "抽取中…" : "提取本章事实";
+}
+
+function renderFacts() {
+  updateFactButton();
+
+  if (state.factLoading) {
+    $("factSummary").textContent = "正在抽取事实、状态变化和伏笔…";
+    $("factPanel").classList.remove("hidden");
+    $("factList").innerHTML = '<p class="hint">抽取中，请稍候。</p>';
+    return;
+  }
+
+  const facts = state.facts || [];
+  const proposedCount = facts.filter((item) => item.status === "proposed").length;
+  const confirmedCount = facts.filter((item) => item.status === "confirmed").length;
+  $("factSummary").textContent = facts.length
+    ? `共 ${facts.length} 条 · 待确认 ${proposedCount} · 已确认 ${confirmedCount}`
+    : "确认后的事实会注入后续生成";
+
+  if (!facts.length) {
+    $("factPanel").classList.add("hidden");
+    $("factList").innerHTML = "";
+    return;
+  }
+
+  $("factPanel").classList.remove("hidden");
+  $("factList").innerHTML = facts
+    .map((fact) => {
+      const meta = [
+        FACT_TYPE_TEXT[fact.event_type] || fact.event_type,
+        fact.entity_name,
+        fact.status === "confirmed" ? "已确认" : fact.status === "rejected" ? "已忽略" : "待确认",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const actions = fact.status === "proposed"
+        ? `
+          <div class="fact-actions">
+            <button class="secondary" data-fact-confirm="${fact.id}" type="button">确认</button>
+            <button class="ghost" data-fact-reject="${fact.id}" type="button">忽略</button>
+          </div>`
+        : "";
+
+      return `
+        <div class="fact-item ${escapeHtml(fact.status)}">
+          <div class="fact-content">
+            <span class="fact-meta">${escapeHtml(meta)}</span>
+            ${escapeHtml(fact.content)}
+          </div>
+          ${actions}
+        </div>
+      `;
+    })
+    .join("");
+
+  $("factList").querySelectorAll("[data-fact-confirm]").forEach((button) => {
+    button.addEventListener("click", () => updateFactStatus(button.dataset.factConfirm, "confirm"));
+  });
+  $("factList").querySelectorAll("[data-fact-reject]").forEach((button) => {
+    button.addEventListener("click", () => updateFactStatus(button.dataset.factReject, "reject"));
+  });
+}
+
+async function loadFacts(chapterId) {
+  try {
+    state.facts = await request(`/api/chapters/${chapterId}/facts`);
+  } catch (error) {
+    state.facts = [];
+  }
+  renderFacts();
+}
+
+async function extractFacts() {
+  if (!state.currentChapter || state.factLoading) return;
+  state.factLoading = true;
+  renderFacts();
+
+  try {
+    state.facts = await request(
+      `/api/chapters/${state.currentChapter.id}/facts/extract`,
+      { method: "POST" }
+    );
+  } catch (error) {
+    window.alert(error.message);
+  } finally {
+    state.factLoading = false;
+    renderFacts();
+  }
+}
+
+async function updateFactStatus(factId, action) {
+  try {
+    const updated = await request(`/api/facts/${factId}/${action}`, { method: "POST" });
+    state.facts = state.facts.map((item) => (item.id === factId ? updated : item));
+    renderFacts();
+  } catch (error) {
+    window.alert(error.message);
   }
 }
 
@@ -1021,6 +1158,7 @@ $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
 $("reviewDraftBtn").addEventListener("click", runReview);
 $("fixDraftBtn").addEventListener("click", fixDraft);
+$("extractFactsBtn").addEventListener("click", extractFacts);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
 $("editBlueprintBtn").addEventListener("click", editBlueprint);
 $("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);

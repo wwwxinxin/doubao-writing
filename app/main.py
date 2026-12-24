@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import chapters, jobs, model, outlines, projects
+from app.routers import chapters, facts, jobs, model, outlines, projects
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -38,6 +38,7 @@ app.add_middleware(
 
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(chapters.router, prefix="/api/chapters", tags=["chapters"])
+app.include_router(facts.router, prefix="/api", tags=["facts"])
 app.include_router(outlines.router, prefix="/api/outlines", tags=["outlines"])
 app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
 app.include_router(model.router, prefix="/api/model", tags=["model"])

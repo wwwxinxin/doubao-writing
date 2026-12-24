@@ -117,6 +117,27 @@ class ChapterReview(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class FactEvent(SQLModel, table=True):
+    __tablename__ = "fact_events"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    chapter_id: str | None = Field(default=None, index=True)
+    chapter_version_id: str | None = Field(default=None, index=True)
+    event_type: str = Field(default="fact", index=True)
+    # fact / state_change / foreshadow_plant / foreshadow_advance / foreshadow_recover
+    entity_type: str | None = Field(default=None, index=True)
+    entity_name: str | None = Field(default=None, index=True)
+    content: str
+    payload_json: str = Field(default="{}")
+    source: str = Field(default="ai", index=True)
+    status: str = Field(default="proposed", index=True)
+    # proposed / confirmed / rejected
+    confidence: float | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    confirmed_at: datetime | None = None
+
+
 class Job(SQLModel, table=True):
     __tablename__ = "jobs"
 
