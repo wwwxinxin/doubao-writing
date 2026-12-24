@@ -40,6 +40,8 @@ const state = {
   fixStreaming: false,
   facts: [],
   factLoading: false,
+  continuityOverview: null,
+  overviewOpen: false,
 };
 
 let blueprintPollTimer = null;
@@ -216,6 +218,8 @@ async function selectProject(projectId) {
   state.fixStreaming = false;
   state.facts = [];
   state.factLoading = false;
+  state.continuityOverview = null;
+  state.overviewOpen = false;
   stopBlueprintPolling();
 
   if (!state.currentProject) return;
@@ -231,6 +235,8 @@ async function selectProject(projectId) {
   updateOutlineLevelUI();
   resetOutlinePanel();
   resetChapterPanel();
+  $("continuityPanel").classList.add("hidden");
+  $("continuityOverviewBtn").textContent = "状态/伏笔总览";
 
   await Promise.all([loadOutlines(), loadChapters()]);
 }
@@ -940,6 +946,7 @@ async function extractFacts() {
   } finally {
     state.factLoading = false;
     renderFacts();
+    refreshOverviewIfOpen();
   }
 }
 
@@ -948,8 +955,106 @@ async function updateFactStatus(factId, action) {
     const updated = await request(`/api/facts/${factId}/${action}`, { method: "POST" });
     state.facts = state.facts.map((item) => (item.id === factId ? updated : item));
     renderFacts();
+    refreshOverviewIfOpen();
   } catch (error) {
     window.alert(error.message);
+  }
+}
+
+const FORESHADOW_STATUS_TEXT = {
+  open: "待推进",
+  advanced: "待回收",
+  recovered: "已回收",
+};
+
+function renderContinuityOverview() {
+  const panel = $("continuityPanel");
+  if (!state.overviewOpen || !state.continuityOverview) {
+    panel.classList.add("hidden");
+    return;
+  }
+
+  const data = state.continuityOverview;
+  panel.classList.remove("hidden");
+  $("continuityOverviewBtn").textContent = "收起总览";
+
+  const entities = data.entities || [];
+  $("entityStateList").innerHTML = entities.length
+    ? entities.map((entity) => {
+        const detail = entity.current_state
+          || entity.static_facts?.[0]?.content
+          || "暂无状态描述";
+        const chapterRange = entity.first_chapter_no
+          ? `第 ${entity.first_chapter_no}${
+              entity.last_chapter_no && entity.last_chapter_no !== entity.first_chapter_no
+                ? `–${entity.last_chapter_no}`
+                : ""
+            } 章`
+          : "章节未知";
+        return `
+          <div class="continuity-card">
+            <div class="continuity-card-title">${escapeHtml(entity.entity_name)}</div>
+            <div class="continuity-meta">
+              ${escapeHtml(entity.entity_type)} · ${chapterRange} · ${entity.mention_count} 条记录
+            </div>
+            <div>${escapeHtml(detail)}</div>
+          </div>
+        `;
+      }).join("")
+    : '<p class="hint">确认事实后，这里会归约实体当前状态。</p>';
+
+  const foreshadows = data.foreshadows || [];
+  $("foreshadowList").innerHTML = foreshadows.length
+    ? foreshadows.map((item) => {
+        const classes = [
+          "continuity-card",
+          item.needs_reminder ? "warning" : "",
+          item.status === "recovered" ? "recovered" : "",
+        ].filter(Boolean).join(" ");
+        const meta = [
+          FORESHADOW_STATUS_TEXT[item.status] || item.status,
+          item.planted_chapter_no ? `埋于第 ${item.planted_chapter_no} 章` : "",
+          item.chapter_gap != null && item.status !== "recovered"
+            ? `间隔 ${item.chapter_gap} 章`
+            : "",
+        ].filter(Boolean).join(" · ");
+
+        return `
+          <div class="${classes}">
+            <div class="continuity-card-title">${escapeHtml(item.title)}</div>
+            <div class="continuity-meta">${escapeHtml(meta)}</div>
+            <div>${escapeHtml(item.latest_content || "")}</div>
+            ${item.reminder_reason ? `<div class="continuity-meta">⚠ ${escapeHtml(item.reminder_reason)}</div>` : ""}
+          </div>
+        `;
+      }).join("")
+    : '<p class="hint">确认伏笔事件后，这里会显示埋设、推进、回收和长期未回收提醒。</p>';
+}
+
+async function loadContinuityOverview() {
+  if (!state.currentProject) return;
+  try {
+    state.continuityOverview = await request(
+      `/api/projects/${state.currentProject.id}/continuity/overview`
+    );
+    renderContinuityOverview();
+  } catch (error) {
+    window.alert(error.message);
+  }
+}
+
+function refreshOverviewIfOpen() {
+  if (state.overviewOpen) loadContinuityOverview();
+}
+
+async function toggleContinuityOverview() {
+  state.overviewOpen = !state.overviewOpen;
+  if (state.overviewOpen) {
+    $("continuityOverviewBtn").textContent = "加载中…";
+    await loadContinuityOverview();
+  } else {
+    $("continuityOverviewBtn").textContent = "状态/伏笔总览";
+    $("continuityPanel").classList.add("hidden");
   }
 }
 
@@ -1159,6 +1264,7 @@ $("generateDraftBtn").addEventListener("click", generateDraft);
 $("reviewDraftBtn").addEventListener("click", runReview);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("extractFactsBtn").addEventListener("click", extractFacts);
+$("continuityOverviewBtn").addEventListener("click", toggleContinuityOverview);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
 $("editBlueprintBtn").addEventListener("click", editBlueprint);
 $("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);

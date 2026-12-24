@@ -10,7 +10,7 @@ from app.agents.outline_agent import OutlineAgent, OutlineParseError
 from app.database import get_session
 from app.llm.gateway import llm_gateway
 from app.models import Chapter, FactEvent
-from app.schemas import FactRead
+from app.schemas import ContinuityOverviewRead, FactRead
 from app.services import fact_service, review_service
 from app.services.trace_service import record_model_trace
 
@@ -29,6 +29,17 @@ def list_project_facts(
     statement = statement.order_by(desc(FactEvent.created_at)).limit(300)
     facts = session.exec(statement).all()
     return [fact_service.fact_to_dict(item) for item in facts]
+
+
+@router.get(
+    "/projects/{project_id}/continuity/overview",
+    response_model=ContinuityOverviewRead,
+)
+def get_continuity_overview(
+    project_id: str,
+    session: Session = Depends(get_session),
+):
+    return fact_service.build_continuity_overview(session, project_id)
 
 
 @router.get("/chapters/{chapter_id}/facts", response_model=list[FactRead])

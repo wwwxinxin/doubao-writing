@@ -192,3 +192,13 @@ class FactRead(BaseModel):
     confidence: float | None
     created_at: datetime
     confirmed_at: datetime | None
+
+
+class ContinuityOverviewRead(BaseModel):
+    progress_chapter_no: int
+    entity_count: int
+    foreshadow_count: int
+    open_foreshadow_count: int
+    stale_foreshadow_count: int
+    entities: list[dict[str, Any]]
+    foreshadows: list[dict[str, Any]]

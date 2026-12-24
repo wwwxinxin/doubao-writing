@@ -89,6 +89,9 @@ def normalize_events(raw_events: Any) -> list[dict[str, Any]]:
         if confidence is not None:
             confidence = max(0.0, min(1.0, confidence))
 
+        foreshadow_key = str(item.get("foreshadow_key") or "").strip()[:100] or None
+        foreshadow_title = str(item.get("foreshadow_title") or "").strip()[:200] or None
+
         result.append(
             {
                 "event_type": event_type,
@@ -98,6 +101,8 @@ def normalize_events(raw_events: Any) -> list[dict[str, Any]]:
                 "confidence": confidence,
                 "payload": {
                     "operation": operation or None,
+                    "foreshadow_key": foreshadow_key,
+                    "foreshadow_title": foreshadow_title,
                 },
             }
         )
@@ -190,6 +195,206 @@ def _previous_chapter_tail(session: Session, chapter: Chapter, tail_chars: int =
     return f"第 {previous.chapter_no} 章《{previous.title or '未命名'}》结尾：{text}"
 
 
+def _chapter_number_map(session: Session, project_id: str) -> dict[str, tuple[int, str | None]]:
+    rows = session.exec(
+        select(Chapter.id, Chapter.chapter_no, Chapter.title).where(
+            Chapter.project_id == project_id
+        )
+    ).all()
+    return {chapter_id: (chapter_no, title) for chapter_id, chapter_no, title in rows}
+
+
+def _foreshadow_group_key(fact: FactEvent, payload: dict[str, Any]) -> str:
+    explicit_key = payload.get("foreshadow_key")
+    if explicit_key:
+        return f"key:{explicit_key}"
+
+    if fact.entity_name:
+        return f"entity:{fact.entity_type or 'other'}:{fact.entity_name}"
+
+    normalized = re.sub(r"\s+", "", fact.content)[:24]
+    return f"content:{normalized}"
+
+
+def build_continuity_overview(
+    session: Session,
+    project_id: str,
+    *,
+    current_chapter_no: int | None = None,
+    stale_chapter_gap: int = 8,
+) -> dict[str, Any]:
+    """把已确认事件归约为实体状态卡和伏笔生命周期。"""
+    chapter_map = _chapter_number_map(session, project_id)
+
+    def chapter_no_of(fact: FactEvent) -> int | None:
+        if not fact.chapter_id:
+            return None
+        mapped = chapter_map.get(fact.chapter_id)
+        return mapped[0] if mapped else None
+
+    facts = session.exec(
+        select(FactEvent)
+        .where(
+            FactEvent.project_id == project_id,
+            FactEvent.status == "confirmed",
+        )
+        .order_by(FactEvent.created_at.asc())
+    ).all()
+
+    entity_groups: dict[tuple[str, str], dict[str, Any]] = {}
+    foreshadow_groups: dict[str, dict[str, Any]] = {}
+    fact_chapter_numbers: list[int] = []
+
+    for fact in facts:
+        chapter_no = chapter_no_of(fact)
+        if chapter_no is not None:
+            fact_chapter_numbers.append(chapter_no)
+
+        if fact.event_type in {"fact", "state_change"}:
+            entity_type = fact.entity_type or "other"
+            entity_name = fact.entity_name or "未命名实体"
+            key = (entity_type, entity_name)
+            group = entity_groups.setdefault(
+                key,
+                {
+                    "entity_type": entity_type,
+                    "entity_name": entity_name,
+                    "mention_count": 0,
+                    "first_chapter_no": chapter_no,
+                    "last_chapter_no": chapter_no,
+                    "static_facts": [],
+                    "state_changes": [],
+                    "current_state": None,
+                },
+            )
+
+            group["mention_count"] += 1
+            if chapter_no is not None:
+                if group["first_chapter_no"] is None or chapter_no < group["first_chapter_no"]:
+                    group["first_chapter_no"] = chapter_no
+                if group["last_chapter_no"] is None or chapter_no > group["last_chapter_no"]:
+                    group["last_chapter_no"] = chapter_no
+
+            item = {
+                "content": fact.content,
+                "chapter_no": chapter_no,
+                "event_id": fact.id,
+            }
+            if fact.event_type == "state_change":
+                group["state_changes"].append(item)
+                group["current_state"] = fact.content
+            else:
+                group["static_facts"].append(item)
+
+        elif fact.event_type.startswith("foreshadow_"):
+            payload = fact_to_dict(fact)["payload"]
+            group_key = _foreshadow_group_key(fact, payload)
+            operation = {
+                "foreshadow_plant": "plant",
+                "foreshadow_advance": "advance",
+                "foreshadow_recover": "recover",
+            }.get(fact.event_type, payload.get("operation") or "plant")
+
+            group = foreshadow_groups.setdefault(
+                group_key,
+                {
+                    "key": group_key,
+                    "title": payload.get("foreshadow_title") or fact.entity_name or fact.content[:40],
+                    "status": "open",
+                    "planted_chapter_no": None,
+                    "latest_chapter_no": None,
+                    "plant_content": None,
+                    "latest_content": fact.content,
+                    "event_count": 0,
+                    "events": [],
+                },
+            )
+
+            group["event_count"] += 1
+            group["latest_content"] = fact.content
+            if payload.get("foreshadow_title"):
+                group["title"] = payload["foreshadow_title"]
+
+            if chapter_no is not None:
+                if group["latest_chapter_no"] is None or chapter_no > group["latest_chapter_no"]:
+                    group["latest_chapter_no"] = chapter_no
+                if operation == "plant" and (
+                    group["planted_chapter_no"] is None
+                    or chapter_no < group["planted_chapter_no"]
+                ):
+                    group["planted_chapter_no"] = chapter_no
+                    group["plant_content"] = fact.content
+
+            if operation == "recover":
+                group["status"] = "recovered"
+            elif operation == "advance" and group["status"] != "recovered":
+                group["status"] = "advanced"
+            elif operation == "plant" and group["status"] not in {"advanced", "recovered"}:
+                group["status"] = "open"
+
+    progress_chapter_no = (
+        current_chapter_no - 1
+        if current_chapter_no is not None
+        else max(fact_chapter_numbers, default=0)
+    )
+
+    entities: list[dict[str, Any]] = []
+    for group in entity_groups.values():
+        group["static_facts"] = list(reversed(group["static_facts"][-5:]))
+        group["state_changes"] = list(reversed(group["state_changes"][-5:]))
+        entities.append(group)
+    entities.sort(
+        key=lambda item: (item["last_chapter_no"] or 0, item["mention_count"]),
+        reverse=True,
+    )
+
+    foreshadows: list[dict[str, Any]] = []
+    stale_count = 0
+    for group in foreshadow_groups.values():
+        planted = group["planted_chapter_no"]
+        latest = group["latest_chapter_no"] or planted
+        gap = None
+        needs_reminder = False
+        reminder_reason = None
+
+        if planted is not None and group["status"] != "recovered":
+            reference = progress_chapter_no or latest or planted
+            gap = max(0, reference - (latest or planted))
+            if group["status"] == "open" and gap >= stale_chapter_gap:
+                needs_reminder = True
+                reminder_reason = f"已埋设约 {gap} 章未推进"
+            elif group["status"] == "advanced" and gap >= stale_chapter_gap:
+                needs_reminder = True
+                reminder_reason = f"最近推进后约 {gap} 章未回收"
+
+        group["chapter_gap"] = gap
+        group["needs_reminder"] = needs_reminder
+        group["reminder_reason"] = reminder_reason
+        if needs_reminder:
+            stale_count += 1
+        foreshadows.append(group)
+
+    foreshadows.sort(
+        key=lambda item: (
+            item["status"] == "recovered",
+            0 if item["needs_reminder"] else 1,
+            -(item["latest_chapter_no"] or 0),
+        )
+    )
+
+    open_count = sum(item["status"] != "recovered" for item in foreshadows)
+
+    return {
+        "progress_chapter_no": progress_chapter_no,
+        "entity_count": len(entities),
+        "foreshadow_count": len(foreshadows),
+        "open_foreshadow_count": open_count,
+        "stale_foreshadow_count": stale_count,
+        "entities": entities[:30],
+        "foreshadows": foreshadows[:50],
+    }
+
+
 def build_continuity_context(
     session: Session,
     project_id: str,
@@ -197,7 +402,7 @@ def build_continuity_context(
 ) -> str:
     """组装当前章节生成所需的最小连续性上下文。
 
-    当前版本只使用已确认事实和伏笔，避免未经人工确认的抽取噪声直接污染生成。
+    只使用已确认事实，并通过状态归约避免把全部历史事件直接塞入 Prompt。
     """
     sections: list[str] = []
 
@@ -205,47 +410,40 @@ def build_continuity_context(
     if previous_tail:
         sections.append(previous_tail)
 
-    facts = session.exec(
-        select(FactEvent)
-        .where(
-            FactEvent.project_id == project_id,
-            FactEvent.status == "confirmed",
-            FactEvent.event_type.in_(["fact", "state_change"]),
-        )
-        .order_by(desc(FactEvent.confirmed_at), desc(FactEvent.created_at))
-        .limit(40)
-    ).all()
+    overview = build_continuity_overview(
+        session,
+        project_id,
+        current_chapter_no=chapter.chapter_no,
+    )
 
-    if facts:
+    entity_lines: list[str] = []
+    for entity in overview["entities"][:12]:
+        parts = []
+        if entity.get("current_state"):
+            parts.append(f"当前状态：{entity['current_state']}")
+        facts = [item["content"] for item in entity.get("static_facts", [])[:3]]
+        if facts:
+            parts.append("既定信息：" + "；".join(facts))
+        if parts:
+            name = entity["entity_name"]
+            entity_lines.append(f"- [{entity['entity_type']}·{name}] " + " | ".join(parts))
+
+    if entity_lines:
+        sections.append("实体状态卡：\n" + "\n".join(entity_lines))
+
+    active_foreshadows = [
+        item for item in overview["foreshadows"] if item["status"] != "recovered"
+    ][:20]
+    if active_foreshadows:
+        status_names = {"open": "待推进", "advanced": "已推进待回收"}
         lines = []
-        for fact in reversed(facts):
-            entity = f"（{fact.entity_name}）" if fact.entity_name else ""
-            kind = "状态变化" if fact.event_type == "state_change" else "既定事实"
-            lines.append(f"- [{kind}]{entity} {fact.content}")
-        sections.append("已确认事实与最新状态：\n" + "\n".join(lines))
-
-    foreshadows = session.exec(
-        select(FactEvent)
-        .where(
-            FactEvent.project_id == project_id,
-            FactEvent.status == "confirmed",
-            FactEvent.event_type.like("foreshadow_%"),
-        )
-        .order_by(desc(FactEvent.created_at))
-        .limit(30)
-    ).all()
-
-    if foreshadows:
-        operation_names = {
-            "foreshadow_plant": "埋设",
-            "foreshadow_advance": "推进",
-            "foreshadow_recover": "回收",
-        }
-        lines = []
-        for item in reversed(foreshadows):
-            label = operation_names.get(item.event_type, "伏笔")
-            lines.append(f"- [{label}] {item.content}")
-        sections.append("伏笔台账：\n" + "\n".join(lines))
+        for item in active_foreshadows:
+            reminder = f"（提醒：{item['reminder_reason']}）" if item.get("needs_reminder") else ""
+            lines.append(
+                f"- [{status_names.get(item['status'], item['status'])}] "
+                f"{item['title']}：{item['latest_content']}{reminder}"
+            )
+        sections.append("未回收伏笔：\n" + "\n".join(lines))
 
     if not sections:
         return "暂无已确认的跨章事实、状态变化或伏笔记录。"

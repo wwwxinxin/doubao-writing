@@ -194,7 +194,21 @@
                   <span id="factSummary" class="hint">确认后的事实会注入后续生成</span>
                 </div>
                 <div class="blueprint-actions">
+                  <button id="continuityOverviewBtn" class="ghost" type="button">状态/伏笔总览</button>
                   <button id="extractFactsBtn" class="secondary" type="button" disabled>提取本章事实</button>
+                </div>
+              </div>
+
+              <div id="continuityPanel" class="review-panel continuity-panel hidden">
+                <div class="continuity-grid">
+                  <section>
+                    <h4>实体当前状态</h4>
+                    <div id="entityStateList" class="continuity-list"></div>
+                  </section>
+                  <section>
+                    <h4>伏笔生命周期</h4>
+                    <div id="foreshadowList" class="continuity-list"></div>
+                  </section>
                 </div>
               </div>
 

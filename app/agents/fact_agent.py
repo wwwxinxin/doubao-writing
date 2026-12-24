@@ -28,6 +28,8 @@ class FactAgent:
       "operation": "plant/advance/recover",
       "entity_type": "character/location/item/relationship/goal/power/world/other",
       "entity_name": "相关实体名称；没有明确实体可留空",
+      "foreshadow_key": "同一伏笔跨章节复用的稳定英文/拼音标识，例如 missing_sister_phone；非伏笔可留空",
+      "foreshadow_title": "伏笔短标题；非伏笔可留空",
       "content": "一句话描述可复用的连续性事实",
       "confidence": 0.0
     }}
@@ -37,7 +39,8 @@ class FactAgent:
 规则：
 - event_type=fact：人物身份、关系、物品归属、地点规则、已确认信息等静态事实；
 - event_type=state_change：位置、伤势、情绪、目标、关系、持有物、能力等发生变化；
-- event_type=foreshadow：伏笔的埋设、推进或回收，operation 必填；
+- event_type=foreshadow：伏笔的埋设、推进或回收，operation 必填；同一伏笔在后续章节必须复用相同 foreshadow_key；
+- foreshadow_title 只用于伏笔卡片展示，例如“妹妹的异常短信”；
 - 每条 content 应能脱离上下文理解，但不要摘抄过长段落；
 - 没有可靠事实时返回空数组。"""
 

@@ -74,6 +74,8 @@ def fact_payload() -> dict:
                 "operation": "plant",
                 "entity_type": "item",
                 "entity_name": "旧手机",
+                "foreshadow_key": "missing_sister_phone",
+                "foreshadow_title": "妹妹的异常短信",
                 "content": "旧手机中保存着妹妹发来的地铁站规则短信。",
                 "confidence": 0.9,
             },
@@ -328,27 +330,51 @@ def main() -> None:
                 "foreshadow_plant",
             }
 
-        fact_id = facts[0]["id"]
-        confirm_response = client.post(f"/api/facts/{fact_id}/confirm")
-        assert confirm_response.status_code == 200, confirm_response.text
-        assert confirm_response.json()["status"] == "confirmed"
+        for fact in facts:
+            confirm_response = client.post(f"/api/facts/{fact['id']}/confirm")
+            assert confirm_response.status_code == 200, confirm_response.text
+            assert confirm_response.json()["status"] == "confirmed"
 
         confirmed_response = client.get(
             f"/api/projects/{project_id}/facts",
             params={"status": "confirmed"},
         )
         assert confirmed_response.status_code == 200
-        assert len(confirmed_response.json()) == 1
+        assert len(confirmed_response.json()) == 2
+
+        overview_response = client.get(
+            f"/api/projects/{project_id}/continuity/overview"
+        )
+        assert overview_response.status_code == 200, overview_response.text
+        overview = overview_response.json()
+        assert overview["entity_count"] == 1
+        assert overview["open_foreshadow_count"] == 1
+        assert overview["foreshadows"][0]["title"] == "妹妹的异常短信"
+        assert overview["foreshadows"][0]["status"] == "open"
 
         from app.database import Session as DbSession, engine
         from app.models import Chapter as ChapterModel
-        from app.services.fact_service import build_continuity_context
+        from app.services.fact_service import (
+            build_continuity_context,
+            build_continuity_overview,
+        )
 
         with DbSession(engine) as db_session:
             db_chapter = db_session.get(ChapterModel, chapter_id)
             context = build_continuity_context(db_session, project_id, db_chapter)
             assert "废弃地铁站" in context
-            assert "已确认事实" in context
+            assert "实体状态卡" in context
+            assert "未回收伏笔" in context
+            assert "妹妹的异常短信" in context
+
+            stale_overview = build_continuity_overview(
+                db_session,
+                project_id,
+                current_chapter_no=10,
+                stale_chapter_gap=8,
+            )
+            assert stale_overview["stale_foreshadow_count"] == 1
+            assert stale_overview["foreshadows"][0]["needs_reminder"] is True
 
     print("BLUEPRINT_FLOW_OK")
 
