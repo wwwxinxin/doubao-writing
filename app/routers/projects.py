@@ -6,10 +6,10 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from app.database import get_session
-from app.models import Project
+from app.models import Chapter, Project
 from app.schemas import (
     ProjectCreate,
     ProjectRead,
@@ -75,6 +75,41 @@ async def import_project(
     }
 
 
+def _validate_manuscript_upload(filename: str, raw: bytes) -> str:
+    safe_filename = filename or "稿件.txt"
+    if not safe_filename.lower().endswith((".md", ".markdown", ".txt")):
+        raise HTTPException(status_code=400, detail="请选择 Markdown 或 TXT 稿件文件")
+    if not raw:
+        raise HTTPException(status_code=400, detail="稿件文件为空")
+    if len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="稿件文件不能超过 50MB")
+    return safe_filename
+
+
+@router.post("/{project_id}/manuscript/preview")
+async def preview_manuscript(
+    project_id: str,
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    raw = await file.read()
+    filename = _validate_manuscript_upload(file.filename or "稿件.txt", raw)
+    try:
+        preview = manuscript_import_service.build_preview(raw, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    max_no = session.exec(
+        select(func.max(Chapter.chapter_no)).where(Chapter.project_id == project_id)
+    ).first()
+    preview["start_chapter_no"] = (max_no or 0) + 1
+    return preview
+
+
 @router.post("/{project_id}/manuscript/import", status_code=201)
 async def import_manuscript(
     project_id: str,
@@ -85,13 +120,8 @@ async def import_manuscript(
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    filename = file.filename or "稿件.txt"
-    if not filename.lower().endswith((".md", ".markdown", ".txt")):
-        raise HTTPException(status_code=400, detail="请选择 Markdown 或 TXT 稿件文件")
-
     raw = await file.read()
-    if len(raw) > 50 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="稿件文件不能超过 50MB")
+    filename = _validate_manuscript_upload(file.filename or "稿件.txt", raw)
 
     try:
         result = manuscript_import_service.import_manuscript(

@@ -220,34 +220,95 @@ async function handleBackupImport(event) {
   }
 }
 
+let pendingManuscriptFile = null;
+
+function resetManuscriptPreview() {
+  pendingManuscriptFile = null;
+  $("importManuscriptPreview").classList.add("hidden");
+  $("manuscriptPreviewList").innerHTML = "";
+  $("manuscriptPreviewSummary").textContent = "";
+  $("confirmManuscriptImportBtn").disabled = false;
+}
+
 function triggerManuscriptImport() {
   if (!state.currentProject) {
     window.alert("请先选择或创建一个小说项目。");
     return;
   }
+  resetManuscriptPreview();
+  $("importManuscriptMessage").className = "hint";
+  $("importManuscriptMessage").textContent = "";
   $("importManuscriptInput").click();
 }
 
-async function handleManuscriptImport(event) {
+function renderManuscriptPreview(data, fileName) {
+  const previewEl = $("importManuscriptPreview");
+  const listEl = $("manuscriptPreviewList");
+  const chapters = data.chapters || [];
+
+  $("manuscriptPreviewSummary").textContent =
+    `“${fileName}”识别到 ${data.detected_count || chapters.length} 章，` +
+    `约 ${data.total_words || 0} 字；将从第 ${data.start_chapter_no || 1} 章开始追加。`;
+
+  listEl.innerHTML = chapters
+    .map((chapter) => `
+      <div class="manuscript-preview-item">
+        <div class="manuscript-preview-title">
+          <span>${chapter.order}. ${escapeHtml(chapter.title || "未命名章节")}</span>
+          <span class="manuscript-preview-words">${chapter.word_count || 0} 字</span>
+        </div>
+        <p>${escapeHtml(chapter.excerpt || "")}</p>
+      </div>
+    `)
+    .join("");
+
+  previewEl.classList.remove("hidden");
+}
+
+async function handleManuscriptSelected(event) {
   const file = event.target.files?.[0];
   const messageEl = $("importManuscriptMessage");
   if (!file) return;
 
-  if (!state.currentProject) {
-    event.target.value = "";
-    return;
-  }
+  event.target.value = "";
+  if (!state.currentProject) return;
 
-  if (!window.confirm(
-    `将把“${file.name}”按章节标题切分，并追加到当前项目。\n` +
-    "已有章节不会被覆盖，导入的稿件会成为各章的初始版本。确定继续吗？"
-  )) {
-    event.target.value = "";
-    return;
-  }
-
+  resetManuscriptPreview();
   messageEl.className = "hint";
-  messageEl.textContent = "正在切分并导入稿件…";
+  messageEl.textContent = "正在解析稿件章节…";
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  try {
+    const response = await fetch(
+      `/api/projects/${state.currentProject.id}/manuscript/preview`,
+      { method: "POST", body: formData }
+    );
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.detail || "稿件解析失败");
+    }
+
+    pendingManuscriptFile = file;
+    messageEl.textContent = "请确认下方切分结果，确认后才会写入章节。";
+    renderManuscriptPreview(data, file.name);
+  } catch (error) {
+    messageEl.className = "hint error-text";
+    messageEl.textContent = error.message;
+    window.alert(error.message);
+  }
+}
+
+async function confirmManuscriptImport() {
+  const messageEl = $("importManuscriptMessage");
+  const confirmBtn = $("confirmManuscriptImportBtn");
+  const file = pendingManuscriptFile;
+  if (!file || !state.currentProject) return;
+
+  confirmBtn.disabled = true;
+  messageEl.className = "hint";
+  messageEl.textContent = "正在写入章节和初始版本…";
 
   const formData = new FormData();
   formData.append("file", file);
@@ -262,19 +323,29 @@ async function handleManuscriptImport(event) {
       throw new Error(data.detail || "稿件导入失败");
     }
 
-    const totalWords = (data.chapters || []).reduce((sum, chapter) => sum + (chapter.word_count || 0), 0);
+    const totalWords = (data.chapters || []).reduce(
+      (sum, chapter) => sum + (chapter.word_count || 0),
+      0
+    );
+    resetManuscriptPreview();
     messageEl.textContent = `导入成功：${data.imported_count} 章，约 ${totalWords} 字。`;
     await loadChapters();
     if (data.chapters?.[0]?.chapter_id) {
       await selectChapter(data.chapters[0].chapter_id);
     }
   } catch (error) {
+    confirmBtn.disabled = false;
     messageEl.className = "hint error-text";
     messageEl.textContent = error.message;
     window.alert(error.message);
-  } finally {
-    event.target.value = "";
   }
+}
+
+function cancelManuscriptImport() {
+  resetManuscriptPreview();
+  const messageEl = $("importManuscriptMessage");
+  messageEl.className = "hint";
+  messageEl.textContent = "已取消导入，未写入章节。";
 }
 
 function switchTab(tab) {
@@ -349,6 +420,7 @@ async function selectProject(projectId) {
   state.continuityOverview = null;
   state.overviewOpen = false;
   stopBlueprintPolling();
+  resetManuscriptPreview();
 
   if (!state.currentProject) return;
 
@@ -2230,7 +2302,9 @@ $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json")
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("chapterForm").addEventListener("submit", createChapter);
 $("importManuscriptBtn").addEventListener("click", triggerManuscriptImport);
-$("importManuscriptInput").addEventListener("change", handleManuscriptImport);
+$("importManuscriptInput").addEventListener("change", handleManuscriptSelected);
+$("confirmManuscriptImportBtn").addEventListener("click", confirmManuscriptImport);
+$("cancelManuscriptImportBtn").addEventListener("click", cancelManuscriptImport);
 $("contentSearchForm").addEventListener("submit", searchProjectContent);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);

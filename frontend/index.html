@@ -147,6 +147,17 @@
                 <button id="importManuscriptBtn" class="ghost" type="button">导入小说稿件（MD/TXT）</button>
                 <input id="importManuscriptInput" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
                 <div id="importManuscriptMessage" class="hint"></div>
+                <div id="importManuscriptPreview" class="manuscript-preview hidden">
+                  <div class="manuscript-preview-head">
+                    <strong>解析预览</strong>
+                    <span id="manuscriptPreviewSummary" class="hint"></span>
+                  </div>
+                  <div id="manuscriptPreviewList" class="manuscript-preview-list"></div>
+                  <div class="manuscript-preview-actions">
+                    <button id="confirmManuscriptImportBtn" class="secondary" type="button">确认导入</button>
+                    <button id="cancelManuscriptImportBtn" class="ghost" type="button">取消</button>
+                  </div>
+                </div>
               </div>
 
               <form id="contentSearchForm" class="content-search-form">

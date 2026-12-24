@@ -94,6 +94,54 @@ def decode_manuscript(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def fallback_title_from_filename(filename: str) -> str:
+    title = re.sub(r"\.(md|markdown|txt)$", "", filename or "", flags=re.IGNORECASE).strip()
+    title = re.sub(r"[\\/:*?\"<>|]", "_", title)
+    return title[:120] or "导入稿件"
+
+
+def parse_manuscript_file(raw: bytes, filename: str) -> dict[str, Any]:
+    if not raw or not raw.strip():
+        raise ValueError("稿件文件为空")
+
+    text = decode_manuscript(raw)
+    fallback_title = fallback_title_from_filename(filename)
+    segments = split_manuscript(text, fallback_title=fallback_title)
+    if not segments:
+        raise ValueError("未从稿件中解析出有效正文")
+    return {
+        "fallback_title": fallback_title,
+        "segments": segments,
+    }
+
+
+def build_preview(raw: bytes, filename: str, *, excerpt_length: int = 140) -> dict[str, Any]:
+    parsed = parse_manuscript_file(raw, filename)
+    chapters = []
+    total_words = 0
+
+    for order, segment in enumerate(parsed["segments"], start=1):
+        content = segment["content"]
+        word_count = count_words(content)
+        total_words += word_count
+        excerpt = re.sub(r"\s+", " ", content).strip()[:excerpt_length]
+        chapters.append(
+            {
+                "order": order,
+                "title": segment["title"] or parsed["fallback_title"],
+                "word_count": word_count,
+                "excerpt": excerpt,
+            }
+        )
+
+    return {
+        "detected_count": len(chapters),
+        "total_words": total_words,
+        "fallback_title": parsed["fallback_title"],
+        "chapters": chapters,
+    }
+
+
 def import_manuscript(
     session: Session,
     *,
@@ -101,16 +149,9 @@ def import_manuscript(
     raw: bytes,
     filename: str,
 ) -> dict[str, Any]:
-    if not raw or not raw.strip():
-        raise ValueError("稿件文件为空")
-
-    text = decode_manuscript(raw)
-    fallback_title = re.sub(r"\.(md|markdown|txt)$", "", filename, flags=re.IGNORECASE).strip()
-    fallback_title = re.sub(r"[\\/:*?\"<>|]", "_", fallback_title)[:120] or "导入稿件"
-    segments = split_manuscript(text, fallback_title=fallback_title)
-
-    if not segments:
-        raise ValueError("未从稿件中解析出有效正文")
+    parsed = parse_manuscript_file(raw, filename)
+    fallback_title = parsed["fallback_title"]
+    segments = parsed["segments"]
 
     max_no = session.exec(
         select(func.max(Chapter.chapter_no)).where(Chapter.project_id == project_id)

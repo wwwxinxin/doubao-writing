@@ -930,6 +930,22 @@ def main() -> None:
         before_chapters = client.get(f"/api/chapters/project/{project_id}").json()
         next_chapter_no = max(item["chapter_no"] for item in before_chapters) + 1
 
+        manuscript_preview = client.post(
+            f"/api/projects/{project_id}/manuscript/preview",
+            files={
+                "file": (
+                    "测试小说.md",
+                    manuscript_text.encode("utf-8"),
+                    "text/markdown",
+                )
+            },
+        )
+        assert manuscript_preview.status_code == 200, manuscript_preview.text
+        preview_data = manuscript_preview.json()
+        assert preview_data["detected_count"] == 2, preview_data
+        assert preview_data["start_chapter_no"] == next_chapter_no
+        assert all(item["excerpt"] for item in preview_data["chapters"])
+
         manuscript_import = client.post(
             f"/api/projects/{project_id}/manuscript/import",
             files={
