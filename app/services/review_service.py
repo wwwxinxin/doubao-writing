@@ -10,6 +10,11 @@ from app.models import Chapter, ChapterReview, ChapterVersion
 
 CONTENT_VERSION_KINDS = {"manual_save", "ai_generated", "ai_fixed"}
 SEVERITIES = {"blocker", "major", "minor"}
+FIX_SCOPE_LEVELS: dict[str, set[str]] = {
+    "blocker_only": {"blocker"},
+    "blocker_major": {"blocker", "major"},
+    "all": {"blocker", "major", "minor"},
+}
 CATEGORIES = {
     "blueprint",
     "continuity",
@@ -93,6 +98,21 @@ def normalize_review(data: dict[str, Any]) -> dict[str, Any]:
         "summary": str(data.get("summary") or "").strip(),
         "issues": issues,
     }
+
+
+def select_actionable_issues(
+    review_data: dict[str, Any],
+    fix_scope: str = "blocker_major",
+) -> tuple[list[dict[str, str]], int]:
+    """按自动修复策略筛选允许送入修复模型的问题。"""
+    allowed = FIX_SCOPE_LEVELS.get(fix_scope, FIX_SCOPE_LEVELS["blocker_major"])
+    issues = review_data.get("issues") if isinstance(review_data.get("issues"), list) else []
+    actionable = [
+        issue
+        for issue in issues
+        if isinstance(issue, dict) and issue.get("severity") in allowed
+    ]
+    return actionable, len(issues) - len(actionable)
 
 
 def create_review(

@@ -708,6 +708,10 @@ async def fix_chapter_stream(
 async def auto_fix_stream(
     chapter_id: str,
     max_fix_rounds: int = Query(2, ge=1, le=5),
+    fix_scope: str = Query(
+        "blocker_major",
+        pattern="^(blocker_only|blocker_major|all)$",
+    ),
     session: Session = Depends(get_session),
 ):
     chapter = session.get(Chapter, chapter_id)
@@ -744,6 +748,7 @@ async def auto_fix_stream(
             l1_markdown=l1.content_md or "",
             l2_markdown=l2.content_md or "",
             max_fix_rounds=max_fix_rounds,
+            fix_scope=fix_scope,
         ):
             yield _sse(event, data)
 

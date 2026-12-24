@@ -769,6 +769,7 @@ function updateReviewButtons() {
   $("fixDraftBtn").disabled = !hasFixableIssues || busy;
   $("fixDraftBtn").textContent = state.fixStreaming ? "修复生成中…" : "按意见修复";
   $("autoFixDraftBtn").disabled = !hasDraft || !blueprintApproved || busy;
+  $("autoFixScope").disabled = busy;
   $("autoFixDraftBtn").textContent = state.fixStreaming
     ? "自动审稿修复中…"
     : "自动审稿修复（最多2轮）";
@@ -902,6 +903,7 @@ async function fixDraft() {
 
 async function runAutoFixLoop() {
   if (!state.currentChapter || state.fixStreaming) return;
+  const fixScope = $("autoFixScope").value || "blocker_major";
   if (!window.confirm("将自动执行“审稿 → 修复 → 复审”，最多修复 2 轮；每轮都会保存独立版本。确定继续吗？")) {
     return;
   }
@@ -918,7 +920,7 @@ async function runAutoFixLoop() {
 
   try {
     const response = await fetch(
-      `/api/chapters/${state.currentChapter.id}/auto-fix/stream?max_fix_rounds=2`,
+      `/api/chapters/${state.currentChapter.id}/auto-fix/stream?max_fix_rounds=2&fix_scope=${encodeURIComponent(fixScope)}`,
       { method: "POST" }
     );
 
@@ -937,7 +939,12 @@ async function runAutoFixLoop() {
         editor.value = "";
         setInlineStatus(
           "saveStatus",
-          `第 ${data.round_no} 轮审稿未通过，正在生成第 ${data.fix_round} 轮修复稿…`
+          `第 ${data.round_no} 轮审稿发现 ${data.actionable_issue_count || 0} 个可自动修复问题，正在生成第 ${data.fix_round} 轮修复稿…`
+        );
+      } else if (event === "fix_skipped") {
+        setInlineStatus(
+          "saveStatus",
+          data.message || "当前问题不在自动修复范围内，已保留给人工处理。"
         );
       } else if (event === "fix_saved") {
         setInlineStatus(
@@ -952,6 +959,8 @@ async function runAutoFixLoop() {
     const reasonText = {
       passed: `自动闭环完成：第 ${finalData.round_no} 轮审稿通过，共修复 ${finalData.fix_count} 轮。`,
       no_actionable_issues: `自动闭环结束：第 ${finalData.round_no} 轮未发现需要修复的问题。`,
+      fix_policy_skip:
+        `自动闭环结束：剩余 ${finalData.skipped_issue_count || 0} 个问题不在所选修复范围内，已保留给人工处理。`,
       max_fix_rounds_reached:
         finalData.message || `已达到最大修复轮数，仍需人工查看剩余问题。`,
     };
@@ -959,7 +968,11 @@ async function runAutoFixLoop() {
     setInlineStatus(
       "saveStatus",
       reasonText[finalData.reason] || "自动审稿修复结束。",
-      finalData.reason === "max_fix_rounds_reached" ? "error" : "success"
+      finalData.reason === "max_fix_rounds_reached"
+        ? "error"
+        : finalData.reason === "fix_policy_skip"
+          ? "warning"
+          : "success"
     );
     if (finalData.review) {
       state.review = finalData.review;

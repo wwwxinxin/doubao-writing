@@ -449,6 +449,24 @@ def main() -> None:
         assert len(auto_reviews) >= 3
         assert any(review["fix_version_id"] for review in auto_reviews)
 
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
+            policy_response = client.post(
+                f"/api/chapters/{chapter_id}/auto-fix/stream",
+                params={"max_fix_rounds": 2, "fix_scope": "blocker_only"},
+            )
+            assert policy_response.status_code == 200, policy_response.text
+            policy_stream = policy_response.text
+            assert "event: fix_skipped" in policy_stream
+            assert "fix_policy_skip" in policy_stream
+            assert "event: fix_start" not in policy_stream
+            assert '"skipped_issue_count": 2' in policy_stream
+
+        invalid_scope_response = client.post(
+            f"/api/chapters/{chapter_id}/auto-fix/stream",
+            params={"fix_scope": "invalid"},
+        )
+        assert invalid_scope_response.status_code == 422
+
         retry_chapter = client.post(
             f"/api/chapters/project/{project_id}",
             json={"chapter_no": 2, "title": "重试章节"},

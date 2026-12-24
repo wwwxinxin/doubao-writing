@@ -119,6 +119,7 @@ async def run_auto_fix_loop(
     l1_markdown: str,
     l2_markdown: str,
     max_fix_rounds: int = 2,
+    fix_scope: str = "blocker_major",
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """运行“审稿 → 流式修复 → 复审”循环。
 
@@ -126,11 +127,14 @@ async def run_auto_fix_loop(
     每轮修复都会保存独立的 ``ai_fixed`` 版本，并关联当轮审稿记录。
     """
     max_fix_rounds = max(1, min(5, int(max_fix_rounds)))
+    if fix_scope not in review_service.FIX_SCOPE_LEVELS:
+        fix_scope = "blocker_major"
     fix_count = 0
 
     yield "start", {
         "chapter_id": chapter_id,
         "max_fix_rounds": max_fix_rounds,
+        "fix_scope": fix_scope,
     }
 
     try:
@@ -156,31 +160,62 @@ async def run_auto_fix_loop(
                 )
                 yield "review", review_data
 
+                actionable_issues, skipped_issue_count = (
+                    review_service.select_actionable_issues(review_data, fix_scope)
+                )
+                actionable_review_data = {
+                    **review_data,
+                    "issues": actionable_issues,
+                }
+                latest_version = review_service.get_latest_content_version(
+                    session, chapter_id
+                )
+                version_payload = {
+                    "version_id": latest_version.id if latest_version else None,
+                    "version_no": latest_version.version_no if latest_version else None,
+                }
+
                 if review.passed or not review_data["issues"]:
-                    latest_version = review_service.get_latest_content_version(
-                        session, chapter_id
-                    )
                     yield "done", {
                         "reason": "passed" if review.passed else "no_actionable_issues",
                         "review": review_data,
                         "round_no": review.round_no,
                         "fix_count": fix_count,
-                        "version_id": latest_version.id if latest_version else None,
-                        "version_no": latest_version.version_no if latest_version else None,
+                        "actionable_issue_count": len(actionable_issues),
+                        "skipped_issue_count": skipped_issue_count,
+                        **version_payload,
+                    }
+                    return
+
+                if not actionable_issues:
+                    yield "fix_skipped", {
+                        "chapter_id": chapter_id,
+                        "review_id": review.id,
+                        "round_no": review.round_no,
+                        "fix_scope": fix_scope,
+                        "skipped_issue_count": skipped_issue_count,
+                        "message": "当前问题级别不在自动修复范围内，已保留给人工处理。",
+                    }
+                    yield "done", {
+                        "reason": "fix_policy_skip",
+                        "review": review_data,
+                        "round_no": review.round_no,
+                        "fix_count": fix_count,
+                        "actionable_issue_count": 0,
+                        "skipped_issue_count": skipped_issue_count,
+                        **version_payload,
                     }
                     return
 
                 if fix_round >= max_fix_rounds:
-                    latest_version = review_service.get_latest_content_version(
-                        session, chapter_id
-                    )
                     yield "done", {
                         "reason": "max_fix_rounds_reached",
                         "review": review_data,
                         "round_no": review.round_no,
                         "fix_count": fix_count,
-                        "version_id": latest_version.id if latest_version else None,
-                        "version_no": latest_version.version_no if latest_version else None,
+                        "actionable_issue_count": len(actionable_issues),
+                        "skipped_issue_count": skipped_issue_count,
+                        **version_payload,
                         "message": f"已达到最大修复轮数 {max_fix_rounds}，仍有问题待处理。",
                     }
                     return
@@ -199,7 +234,7 @@ async def run_auto_fix_loop(
                     chapter=chapter,
                     draft=draft_text,
                     blueprint=blueprint,
-                    review=review_data,
+                    review=actionable_review_data,
                     continuity_context=continuity_context,
                 )
 
@@ -208,6 +243,8 @@ async def run_auto_fix_loop(
                     "review_id": review.id,
                     "round_no": review.round_no,
                     "fix_round": fix_count + 1,
+                    "actionable_issue_count": len(actionable_issues),
+                    "skipped_issue_count": skipped_issue_count,
                 }
 
                 started = time.perf_counter()

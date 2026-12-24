@@ -183,6 +183,14 @@
                 <div class="blueprint-actions">
                   <button id="reviewDraftBtn" class="secondary" type="button" disabled>审稿当前正文</button>
                   <button id="fixDraftBtn" class="secondary" type="button" disabled>按意见修复</button>
+                  <label class="auto-fix-scope">
+                    自动修复范围
+                    <select id="autoFixScope">
+                      <option value="blocker_only">仅阻断问题</option>
+                      <option value="blocker_major" selected>阻断 + 重要</option>
+                      <option value="all">全部问题（含轻微）</option>
+                    </select>
+                  </label>
                   <button id="autoFixDraftBtn" class="primary" type="button" disabled>自动审稿修复（最多2轮）</button>
                 </div>
               </div>

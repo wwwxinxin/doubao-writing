@@ -370,6 +370,10 @@ button:disabled {
   color: var(--danger);
 }
 
+.save-status.warning {
+  color: #b45309;
+}
+
 .editor {
   flex: 1;
   min-height: 520px;
@@ -432,6 +436,22 @@ button:disabled {
 
 .blueprint-actions button {
   padding: 8px 12px;
+  font-size: 13px;
+}
+
+.auto-fix-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #4b5563;
+  font-size: 13px;
+}
+
+.auto-fix-scope select {
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #fff;
   font-size: 13px;
 }
 
