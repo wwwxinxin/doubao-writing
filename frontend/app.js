@@ -572,7 +572,7 @@ async function approveBlueprint() {
   }
 }
 
-async function consumeChapterStream(response, editor) {
+async function consumeChapterStream(response, editor, onEvent = null) {
   if (!response.ok) {
     let message = `请求失败（${response.status}）`;
     try {
@@ -608,6 +608,8 @@ async function consumeChapterStream(response, editor) {
     } else if (event === "error") {
       throw new Error(data.message || "生成失败");
     }
+
+    if (onEvent) onEvent(event, data);
   };
 
   while (true) {
@@ -688,8 +690,10 @@ function resetReviewUI() {
   $("reviewIssues").innerHTML = "";
   $("reviewDraftBtn").disabled = true;
   $("fixDraftBtn").disabled = true;
+  $("autoFixDraftBtn").disabled = true;
   $("reviewDraftBtn").textContent = "审稿当前正文";
   $("fixDraftBtn").textContent = "按意见修复";
+  $("autoFixDraftBtn").textContent = "自动审稿修复（最多2轮）";
 }
 
 function updateReviewButtons() {
@@ -706,6 +710,10 @@ function updateReviewButtons() {
   $("reviewDraftBtn").textContent = state.reviewLoading ? "审稿中…" : "审稿当前正文";
   $("fixDraftBtn").disabled = !hasFixableIssues || busy;
   $("fixDraftBtn").textContent = state.fixStreaming ? "修复生成中…" : "按意见修复";
+  $("autoFixDraftBtn").disabled = !hasDraft || !blueprintApproved || busy;
+  $("autoFixDraftBtn").textContent = state.fixStreaming
+    ? "自动审稿修复中…"
+    : "自动审稿修复（最多2轮）";
   updateFactButton();
 }
 
@@ -821,6 +829,88 @@ async function fixDraft() {
       "success"
     );
     $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
+    await loadChapters();
+    await loadReviews(state.currentChapter.id);
+  } catch (error) {
+    state.chapterDirty = true;
+    setInlineStatus("saveStatus", error.message, "error");
+    window.alert(error.message);
+  } finally {
+    state.fixStreaming = false;
+    $("saveChapter").disabled = false;
+    updateReviewButtons();
+  }
+}
+
+async function runAutoFixLoop() {
+  if (!state.currentChapter || state.fixStreaming) return;
+  if (!window.confirm("将自动执行“审稿 → 修复 → 复审”，最多修复 2 轮；每轮都会保存独立版本。确定继续吗？")) {
+    return;
+  }
+
+  const editor = $("chapterEditor");
+  state.fixStreaming = true;
+  state.chapterDirty = false;
+  editor.value = "";
+  $("saveChapter").disabled = true;
+  setInlineStatus("saveStatus", "正在启动自动审稿修复闭环…");
+  updateReviewButtons();
+
+  let finalData = null;
+
+  try {
+    const response = await fetch(
+      `/api/chapters/${state.currentChapter.id}/auto-fix/stream?max_fix_rounds=2`,
+      { method: "POST" }
+    );
+
+    finalData = await consumeChapterStream(response, editor, (event, data) => {
+      if (event === "review_start") {
+        setInlineStatus(
+          "saveStatus",
+          data.fix_count > 0
+            ? `正在进行第 ${data.fix_count + 1} 轮复审…`
+            : "正在进行第 1 轮审稿…"
+        );
+      } else if (event === "review") {
+        state.review = data;
+        renderReview();
+      } else if (event === "fix_start") {
+        editor.value = "";
+        setInlineStatus(
+          "saveStatus",
+          `第 ${data.round_no} 轮审稿未通过，正在生成第 ${data.fix_round} 轮修复稿…`
+        );
+      } else if (event === "fix_saved") {
+        setInlineStatus(
+          "saveStatus",
+          `第 ${data.fix_round} 轮修复稿已保存为 v${data.version_no}，准备复审…`,
+          "success"
+        );
+        $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
+      }
+    });
+
+    const reasonText = {
+      passed: `自动闭环完成：第 ${finalData.round_no} 轮审稿通过，共修复 ${finalData.fix_count} 轮。`,
+      no_actionable_issues: `自动闭环结束：第 ${finalData.round_no} 轮未发现需要修复的问题。`,
+      max_fix_rounds_reached:
+        finalData.message || `已达到最大修复轮数，仍需人工查看剩余问题。`,
+    };
+
+    setInlineStatus(
+      "saveStatus",
+      reasonText[finalData.reason] || "自动审稿修复结束。",
+      finalData.reason === "max_fix_rounds_reached" ? "error" : "success"
+    );
+    if (finalData.review) {
+      state.review = finalData.review;
+      renderReview();
+    }
+    if (finalData.version_no) {
+      $("versionInfo").textContent = `正文版本 v${finalData.version_no}`;
+    }
+
     await loadChapters();
     await loadReviews(state.currentChapter.id);
   } catch (error) {
@@ -1263,6 +1353,7 @@ $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
 $("reviewDraftBtn").addEventListener("click", runReview);
 $("fixDraftBtn").addEventListener("click", fixDraft);
+$("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);
 $("extractFactsBtn").addEventListener("click", extractFacts);
 $("continuityOverviewBtn").addEventListener("click", toggleContinuityOverview);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);

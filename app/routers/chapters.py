@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import time
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
@@ -30,6 +30,7 @@ from app.schemas import (
     ReviewRead,
 )
 from app.services import (
+    auto_fix_service,
     blueprint_service,
     draft_service,
     fact_service,
@@ -319,7 +320,8 @@ def approve_chapter_blueprint(
 
 
 def _sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    payload = json.dumps(data, ensure_ascii=False, default=str)
+    return f"event: {event}\ndata: {payload}\n\n"
 
 
 @router.get("/{chapter_id}/context")
@@ -682,6 +684,60 @@ async def fix_chapter_stream(
                 error_message=str(exc),
             )
             yield _sse("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/{chapter_id}/auto-fix/stream")
+async def auto_fix_stream(
+    chapter_id: str,
+    max_fix_rounds: int = Query(2, ge=1, le=5),
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    draft_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_text = (draft_version.content_md or "").strip() if draft_version else ""
+    if not draft_text:
+        raise HTTPException(status_code=400, detail="当前章节没有可审阅和修复的正文")
+
+    blueprint_version = _latest_blueprint_version(session, chapter_id)
+    blueprint_data = _blueprint_read(chapter, blueprint_version).blueprint
+    if chapter.blueprint_status != "approved" or not blueprint_data:
+        raise HTTPException(status_code=409, detail="请先批准章节蓝图，再执行自动审稿修复")
+
+    l1 = blueprint_service.get_approved_outline(session, chapter.project_id, "L1")
+    l2 = blueprint_service.get_approved_outline(session, chapter.project_id, "L2")
+    if l1 is None or l2 is None:
+        raise HTTPException(status_code=409, detail="请先批准 L1 总纲和 L2 卷纲")
+
+    project = session.get(Project, chapter.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    blueprint_version_id = blueprint_version.id if blueprint_version else None
+
+    async def event_generator():
+        async for event, data in auto_fix_service.run_auto_fix_loop(
+            chapter_id=chapter_id,
+            project_id=chapter.project_id,
+            blueprint=blueprint_data,
+            blueprint_version_id=blueprint_version_id,
+            l1_markdown=l1.content_md or "",
+            l2_markdown=l2.content_md or "",
+            max_fix_rounds=max_fix_rounds,
+        ):
+            yield _sse(event, data)
 
     return StreamingResponse(
         event_generator(),

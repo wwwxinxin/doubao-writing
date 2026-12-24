@@ -376,6 +376,23 @@ def main() -> None:
             assert stale_overview["stale_foreshadow_count"] == 1
             assert stale_overview["foreshadows"][0]["needs_reminder"] is True
 
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat), patch(
+            "app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream
+        ):
+            auto_response = client.post(
+                f"/api/chapters/{chapter_id}/auto-fix/stream",
+                params={"max_fix_rounds": 1},
+            )
+            assert auto_response.status_code == 200, auto_response.text
+            stream_text = auto_response.text
+            assert "event: review" in stream_text
+            assert "event: fix_saved" in stream_text
+            assert "max_fix_rounds_reached" in stream_text
+
+        auto_reviews = client.get(f"/api/chapters/{chapter_id}/reviews").json()
+        assert len(auto_reviews) >= 3
+        assert any(review["fix_version_id"] for review in auto_reviews)
+
     print("BLUEPRINT_FLOW_OK")
 
 
