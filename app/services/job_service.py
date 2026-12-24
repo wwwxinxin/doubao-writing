@@ -16,6 +16,7 @@ def create_job(
     job_type: str,
     chapter_id: str | None = None,
     input_data: dict[str, Any] | None = None,
+    max_attempts: int = 3,
 ) -> Job:
     job = Job(
         project_id=project_id,
@@ -24,7 +25,8 @@ def create_job(
         status="queued",
         progress=0,
         stage_message="任务已创建，等待执行",
-        input_json=json.dumps(input_data or {}, ensure_ascii=False),
+        input_json=json.dumps(input_data or {}, ensure_ascii=False, default=str),
+        max_attempts=max_attempts,
     )
     session.add(job)
     session.commit()
@@ -75,7 +77,7 @@ def mark_succeeded(
     job.status = "succeeded"
     job.progress = 100
     job.stage_message = message
-    job.result_json = json.dumps(result, ensure_ascii=False)
+    job.result_json = json.dumps(result, ensure_ascii=False, default=str)
     job.finished_at = datetime.now(timezone.utc)
     job.error_code = None
     job.error_message = None
@@ -116,10 +118,11 @@ def reset_for_retry(session: Session, job: Job) -> Job:
 
 
 def mark_cancelled(session: Session, job: Job, message: str = "任务已取消") -> Job:
-    if job.status != "queued":
-        raise ValueError("只有排队中的任务可以取消")
+    if job.status not in {"queued", "running"}:
+        raise ValueError("只有排队中或执行中的任务可以取消")
 
     job.status = "cancelled"
+    job.progress = 100
     job.stage_message = message
     job.finished_at = datetime.now(timezone.utc)
     job.lease_owner = None
@@ -128,3 +131,25 @@ def mark_cancelled(session: Session, job: Job, message: str = "任务已取消")
     session.commit()
     session.refresh(job)
     return job
+
+
+def mark_interrupted_jobs(session: Session) -> int:
+    """将上一进程遗留的未完成任务标记为失败，避免任务永久停在执行中。"""
+    statement = select(Job).where(Job.status.in_(["queued", "running"]))
+    jobs = list(session.exec(statement).all())
+    finished_at = datetime.now(timezone.utc)
+
+    for job in jobs:
+        job.status = "failed"
+        job.progress = 100
+        job.stage_message = "服务重启，任务中断"
+        job.error_code = "SERVER_RESTARTED"
+        job.error_message = "服务重启或进程退出，未完成的生成任务不会自动续跑。"
+        job.finished_at = finished_at
+        job.lease_owner = None
+        job.lease_until = None
+        session.add(job)
+
+    if jobs:
+        session.commit()
+    return len(jobs)

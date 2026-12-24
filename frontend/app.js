@@ -758,6 +758,9 @@ async function cancelBlueprintJob() {
 
 const JOB_TYPE_TEXT = {
   blueprint_generate: "蓝图生成",
+  draft_generate: "正文生成",
+  fix_generate: "审稿修复",
+  auto_fix_generate: "自动审稿修复",
 };
 
 const JOB_STATUS_TEXT = {
@@ -795,12 +798,12 @@ function renderJobHistory() {
       ? `完成于 ${formatDateTime(job.finished_at)}`
       : `创建于 ${formatDateTime(job.created_at)}`;
     const actions = [];
-    if (job.status === "failed") {
+    if (job.status === "failed" && job.job_type === "blueprint_generate") {
       actions.push(
         `<button class="secondary" type="button" data-job-action="retry" data-job-id="${job.id}">重试</button>`
       );
     }
-    if (job.status === "queued") {
+    if (job.status === "queued" && job.job_type === "blueprint_generate") {
       actions.push(
         `<button class="ghost" type="button" data-job-action="cancel" data-job-id="${job.id}">取消排队</button>`
       );
@@ -831,12 +834,24 @@ async function loadJobHistory() {
 
   try {
     state.jobs = await request(
-      `/api/jobs?chapter_id=${encodeURIComponent(state.currentChapter.id)}&limit=30`
+      `/api/jobs?chapter_id=${encodeURIComponent(state.currentChapter.id)}&limit=50`
     );
     renderJobHistory();
   } catch (error) {
     $("jobHistoryPanel").innerHTML =
       `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+async function refreshOpenJobHistory() {
+  if (!state.jobHistoryOpen || !state.currentChapter) return;
+  try {
+    state.jobs = await request(
+      `/api/jobs?chapter_id=${encodeURIComponent(state.currentChapter.id)}&limit=50`
+    );
+    renderJobHistory();
+  } catch {
+    // 后台记录刷新失败不影响正文生成主流程。
   }
 }
 
@@ -1084,6 +1099,7 @@ async function generateDraft() {
     $("saveChapter").disabled = false;
     renderBlueprint();
     updateReviewButtons();
+    void refreshOpenJobHistory();
   }
 }
 
@@ -1395,9 +1411,10 @@ async function fixDraft() {
     window.alert(error.message);
   } finally {
     state.fixStreaming = false;
-  state.generationStopping = false;
+    state.generationStopping = false;
     $("saveChapter").disabled = false;
     updateReviewButtons();
+    void refreshOpenJobHistory();
   }
 }
 
@@ -1503,9 +1520,10 @@ async function runAutoFixLoop() {
     window.alert(error.message);
   } finally {
     state.fixStreaming = false;
-  state.generationStopping = false;
+    state.generationStopping = false;
     $("saveChapter").disabled = false;
     updateReviewButtons();
+    void refreshOpenJobHistory();
   }
 }
 

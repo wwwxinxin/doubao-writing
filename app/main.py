@@ -6,10 +6,12 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlmodel import Session
 
 from app.config import settings
-from app.database import init_db
+from app.database import engine, init_db
 from app.routers import chapters, facts, jobs, model, outlines, projects
+from app.services import job_service
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -18,6 +20,8 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    with Session(engine) as session:
+        job_service.mark_interrupted_jobs(session)
     yield
 
 

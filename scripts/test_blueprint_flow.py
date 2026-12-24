@@ -292,6 +292,18 @@ def main() -> None:
         draft_versions = client.get(f"/api/chapters/{chapter_id}/versions").json()
         assert any(v["kind"] == "ai_generated" for v in draft_versions)
 
+        draft_jobs = client.get(
+            "/api/jobs",
+            params={"chapter_id": chapter_id, "limit": 100},
+        ).json()
+        draft_generation_job = next(
+            job for job in draft_jobs if job["job_type"] == "draft_generate"
+        )
+        assert draft_generation_job["status"] == "succeeded", draft_generation_job
+        assert draft_generation_job["max_attempts"] == 1
+        assert draft_generation_job["result_json"]
+        assert "version_id" in draft_generation_job["result_json"]
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             review_response = client.post(f"/api/chapters/{chapter_id}/review")
             assert review_response.status_code == 200, review_response.text
@@ -316,6 +328,16 @@ def main() -> None:
 
         fixed_versions = client.get(f"/api/chapters/{chapter_id}/versions").json()
         assert any(v["kind"] == "ai_fixed" for v in fixed_versions)
+
+        fix_jobs = client.get(
+            "/api/jobs",
+            params={"chapter_id": chapter_id, "limit": 100},
+        ).json()
+        fix_generation_job = next(
+            job for job in fix_jobs if job["job_type"] == "fix_generate"
+        )
+        assert fix_generation_job["status"] == "succeeded", fix_generation_job
+        assert "version_id" in fix_generation_job["result_json"]
 
         reviews_after_fix = client.get(f"/api/chapters/{chapter_id}/reviews").json()
         assert reviews_after_fix[0]["fix_version_id"] is not None
@@ -540,6 +562,17 @@ def main() -> None:
         assert len(auto_reviews) >= 3
         assert any(review["fix_version_id"] for review in auto_reviews)
 
+        auto_jobs = client.get(
+            "/api/jobs",
+            params={"chapter_id": chapter_id, "limit": 100},
+        ).json()
+        auto_generation_jobs = [
+            job for job in auto_jobs if job["job_type"] == "auto_fix_generate"
+        ]
+        assert auto_generation_jobs
+        assert auto_generation_jobs[0]["status"] == "succeeded", auto_generation_jobs[0]
+        assert "max_fix_rounds_reached" in auto_generation_jobs[0]["result_json"]
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             policy_response = client.post(
                 f"/api/chapters/{chapter_id}/auto-fix/stream",
@@ -577,6 +610,31 @@ def main() -> None:
             pass
         finally:
             generation_control.unregister("cancel-smoke", cancel_token)
+
+        from app.database import Session as DbSession, engine
+        from app.models import Job as PersistedJob
+        from app.services import job_service as persisted_job_service
+
+        with DbSession(engine) as db_session:
+            interrupted_job = PersistedJob(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="draft_generate",
+                status="running",
+                progress=35,
+                stage_message="正在生成正文",
+                max_attempts=1,
+            )
+            db_session.add(interrupted_job)
+            db_session.commit()
+            interrupted_job_id = interrupted_job.id
+
+            interrupted_count = persisted_job_service.mark_interrupted_jobs(db_session)
+            assert interrupted_count >= 1
+            db_session.refresh(interrupted_job)
+            assert interrupted_job.status == "failed"
+            assert interrupted_job.error_code == "SERVER_RESTARTED"
+            assert interrupted_job.finished_at is not None
 
         review_config_response = client.put(
             f"/api/projects/{project_id}/review-config",

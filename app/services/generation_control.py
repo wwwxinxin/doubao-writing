@@ -14,6 +14,7 @@ class CancelToken:
     chapter_id: str
     operation: str
     created_at: datetime
+    job_id: str | None = None
 
     def __post_init__(self) -> None:
         self._event = asyncio.Event()
@@ -33,7 +34,11 @@ class CancelToken:
 _tokens: dict[str, CancelToken] = {}
 
 
-def register(chapter_id: str, operation: str) -> CancelToken | None:
+def register(
+    chapter_id: str,
+    operation: str,
+    job_id: str | None = None,
+) -> CancelToken | None:
     """注册章节级生成令牌；同一章节同时只允许一个流式写操作。"""
     if chapter_id in _tokens:
         return None
@@ -41,6 +46,7 @@ def register(chapter_id: str, operation: str) -> CancelToken | None:
         chapter_id=chapter_id,
         operation=operation,
         created_at=datetime.now(timezone.utc),
+        job_id=job_id,
     )
     _tokens[chapter_id] = token
     return token

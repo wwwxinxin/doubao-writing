@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -49,6 +50,54 @@ def count_words(text: str) -> int:
     if not text:
         return 0
     return len(re.sub(r"\s+", "", text))
+
+
+def _start_generation_job(
+    session: Session,
+    *,
+    project_id: str,
+    chapter_id: str,
+    job_type: str,
+    message: str,
+    input_data: dict | None = None,
+) -> Job:
+    job = job_service.create_job(
+        session,
+        project_id=project_id,
+        chapter_id=chapter_id,
+        job_type=job_type,
+        input_data=input_data,
+        max_attempts=1,
+    )
+    job_service.mark_running(session, job, message)
+    return job
+
+
+def _finish_generation_job(
+    job_id: str | None,
+    status: str,
+    *,
+    result: dict | None = None,
+    message: str | None = None,
+    error: str | None = None,
+) -> None:
+    if not job_id:
+        return
+    with Session(engine) as session:
+        job = session.get(Job, job_id)
+        if job is None or job.status in {"succeeded", "cancelled", "failed"}:
+            return
+
+        if status == "succeeded":
+            job_service.mark_succeeded(
+                session, job, result or {}, message or "生成完成"
+            )
+        elif status == "cancelled":
+            job_service.mark_cancelled(session, job, message or "生成已取消")
+        else:
+            job_service.mark_failed(
+                session, job, error or message or "生成失败", code="GENERATION_FAILED"
+            )
 
 
 @router.get("/project/{project_id}", response_model=list[ChapterRead])
@@ -388,11 +437,28 @@ async def stream_ai_draft(
     if cancel_token is None:
         raise HTTPException(status_code=409, detail="该章节已有正在进行的生成任务")
 
+    try:
+        generation_job = _start_generation_job(
+            session,
+            project_id=chapter.project_id,
+            chapter_id=chapter_id,
+            job_type="draft_generate",
+            message="正在流式生成正文",
+            input_data={"blueprint_version_id": blueprint_version_id},
+        )
+        cancel_token.job_id = generation_job.id
+    except Exception:
+        generation_control.unregister(chapter_id, cancel_token)
+        raise
+
     async def event_generator():
         started = time.perf_counter()
         chunks: list[str] = []
 
-        yield _sse("start", {"chapter_id": chapter_id})
+        yield _sse(
+            "start",
+            {"chapter_id": chapter_id, "job_id": generation_job.id},
+        )
 
         try:
             async for delta in llm_gateway.chat_stream(messages, temperature=0.85):
@@ -432,17 +498,41 @@ async def stream_ai_draft(
                 status="success",
             )
 
+            _finish_generation_job(
+                generation_job.id,
+                "succeeded",
+                result={
+                    "version_id": version_id,
+                    "version_no": version_no,
+                    "word_count": word_count,
+                },
+                message=f"正文已生成并保存为 v{version_no}",
+            )
             yield _sse(
                 "done",
                 {
                     "version_id": version_id,
                     "version_no": version_no,
                     "word_count": word_count,
+                    "job_id": generation_job.id,
                 },
             )
         except generation_control.GenerationCancelled:
+            _finish_generation_job(
+                generation_job.id,
+                "cancelled",
+                message="正文生成已取消，未保存完整版本",
+            )
             yield _sse("cancelled", {"message": "正文生成已取消，未保存完整版本。"})
+        except asyncio.CancelledError:
+            _finish_generation_job(
+                generation_job.id,
+                "cancelled",
+                message="客户端连接中断，正文生成停止",
+            )
+            raise
         except Exception as exc:  # noqa: BLE001 - SSE 需要把错误发送给前端
+            _finish_generation_job(generation_job.id, "failed", error=str(exc))
             latency_ms = int((time.perf_counter() - started) * 1000)
             record_model_trace(
                 project_id=chapter.project_id,
@@ -640,10 +730,34 @@ async def fix_chapter_stream(
     if cancel_token is None:
         raise HTTPException(status_code=409, detail="该章节已有正在进行的生成任务")
 
+    try:
+        generation_job = _start_generation_job(
+            session,
+            project_id=chapter.project_id,
+            chapter_id=chapter_id,
+            job_type="fix_generate",
+            message="正在根据审稿意见流式修复",
+            input_data={
+                "review_id": review_id,
+                "blueprint_version_id": blueprint_version_id,
+            },
+        )
+        cancel_token.job_id = generation_job.id
+    except Exception:
+        generation_control.unregister(chapter_id, cancel_token)
+        raise
+
     async def event_generator():
         started = time.perf_counter()
         chunks: list[str] = []
-        yield _sse("start", {"chapter_id": chapter_id, "review_id": review_id})
+        yield _sse(
+            "start",
+            {
+                "chapter_id": chapter_id,
+                "review_id": review_id,
+                "job_id": generation_job.id,
+            },
+        )
 
         try:
             async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
@@ -691,6 +805,17 @@ async def fix_chapter_stream(
                 status="success",
             )
 
+            _finish_generation_job(
+                generation_job.id,
+                "succeeded",
+                result={
+                    "version_id": version_id,
+                    "version_no": version_no,
+                    "word_count": word_count,
+                    "review_id": review_id,
+                },
+                message=f"修复稿已保存为 v{version_no}",
+            )
             yield _sse(
                 "done",
                 {
@@ -698,11 +823,25 @@ async def fix_chapter_stream(
                     "version_no": version_no,
                     "word_count": word_count,
                     "review_id": review_id,
+                    "job_id": generation_job.id,
                 },
             )
         except generation_control.GenerationCancelled:
+            _finish_generation_job(
+                generation_job.id,
+                "cancelled",
+                message="修复生成已取消，未保存新的修复版本",
+            )
             yield _sse("cancelled", {"message": "修复生成已取消，未保存新的修复版本。"})
+        except asyncio.CancelledError:
+            _finish_generation_job(
+                generation_job.id,
+                "cancelled",
+                message="客户端连接中断，修复生成停止",
+            )
+            raise
         except Exception as exc:  # noqa: BLE001 - SSE 错误需要发送到前端
+            _finish_generation_job(generation_job.id, "failed", error=str(exc))
             record_model_trace(
                 project_id=chapter.project_id,
                 chapter_id=chapter_id,
@@ -766,7 +905,27 @@ async def auto_fix_stream(
     if cancel_token is None:
         raise HTTPException(status_code=409, detail="该章节已有正在进行的生成任务")
 
+    try:
+        generation_job = _start_generation_job(
+            session,
+            project_id=chapter.project_id,
+            chapter_id=chapter_id,
+            job_type="auto_fix_generate",
+            message="正在执行自动审稿修复循环",
+            input_data={
+                "max_fix_rounds": max_fix_rounds,
+                "fix_scope": fix_scope,
+                "blueprint_version_id": blueprint_version_id,
+            },
+        )
+        cancel_token.job_id = generation_job.id
+    except Exception:
+        generation_control.unregister(chapter_id, cancel_token)
+        raise
+
     async def event_generator():
+        terminal_error: str | None = None
+        done_data: dict | None = None
         try:
             async for event, data in auto_fix_service.run_auto_fix_loop(
                 chapter_id=chapter_id,
@@ -779,12 +938,42 @@ async def auto_fix_stream(
                 fix_scope=fix_scope,
                 cancel_token=cancel_token,
             ):
+                if event == "error":
+                    terminal_error = data.get("message") if isinstance(data, dict) else str(data)
+                if event == "done" and isinstance(data, dict):
+                    done_data = data
                 yield _sse(event, data)
+
+            if terminal_error:
+                _finish_generation_job(
+                    generation_job.id,
+                    "failed",
+                    error=terminal_error,
+                )
+            else:
+                _finish_generation_job(
+                    generation_job.id,
+                    "succeeded",
+                    result=done_data or {},
+                    message="自动审稿修复循环结束",
+                )
         except generation_control.GenerationCancelled:
+            _finish_generation_job(
+                generation_job.id,
+                "cancelled",
+                message="自动审稿修复已取消；已完成的修复版本会保留",
+            )
             yield _sse(
                 "cancelled",
                 {"message": "自动审稿修复已取消；已完成的修复版本会保留。"},
             )
+        except asyncio.CancelledError:
+            _finish_generation_job(
+                generation_job.id,
+                "cancelled",
+                message="客户端连接中断，自动修复停止",
+            )
+            raise
         finally:
             generation_control.unregister(chapter_id, cancel_token)
 
@@ -810,7 +999,23 @@ async def cancel_generation(
     token = generation_control.request_cancel(chapter_id)
     if token is None:
         return {"cancelled": False, "message": "当前没有进行中的生成任务"}
-    return {"cancelled": True, "operation": token.operation}
+
+    if token.job_id:
+        with Session(engine) as job_session:
+            generation_job = job_session.get(Job, token.job_id)
+            if generation_job is not None and generation_job.status == "running":
+                job_service.mark_progress(
+                    job_session,
+                    generation_job,
+                    generation_job.progress,
+                    "收到取消请求，等待当前生成阶段停止",
+                )
+
+    return {
+        "cancelled": True,
+        "operation": token.operation,
+        "job_id": token.job_id,
+    }
 
 
 @router.get("/{chapter_id}/versions", response_model=list[ChapterVersionRead])
