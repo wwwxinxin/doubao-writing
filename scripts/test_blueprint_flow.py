@@ -630,6 +630,38 @@ def main() -> None:
         assert project_history.status_code == 200
         assert any(item["id"] == retry_job_id for item in project_history.json())
 
+        json_export = client.get(
+            f"/api/projects/{project_id}/export",
+            params={"format": "json"},
+        )
+        assert json_export.status_code == 200, json_export.text
+        assert "attachment" in json_export.headers["content-disposition"]
+        backup = json_export.json()
+        assert backup["export_format"] == "doubao_writing_full_backup"
+        assert backup["project"]["id"] == project_id
+        assert len(backup["chapters"]) >= 2
+        assert backup["chapter_versions"]
+        assert backup["fact_events"]
+        assert backup["chapter_reviews"]
+        assert backup["jobs"]
+
+        markdown_export = client.get(
+            f"/api/projects/{project_id}/export",
+            params={"format": "markdown"},
+        )
+        assert markdown_export.status_code == 200, markdown_export.text
+        markdown_text = markdown_export.text
+        assert "# 蓝图闭环测试" in markdown_text
+        assert "## L1 总纲" in markdown_text
+        assert "### 第 1 章 深夜通知" in markdown_text
+        assert "废弃地铁站" in markdown_text
+
+        invalid_export = client.get(
+            f"/api/projects/{project_id}/export",
+            params={"format": "pdf"},
+        )
+        assert invalid_export.status_code == 422
+
     print("BLUEPRINT_FLOW_OK")
 
 

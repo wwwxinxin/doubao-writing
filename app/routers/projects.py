@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlmodel import Session, select
 
 from app.database import get_session
 from app.models import Project
 from app.schemas import ProjectCreate, ProjectRead, ProjectUpdate
+from app.services import export_service
 
 router = APIRouter()
 
@@ -36,6 +39,36 @@ def get_project(project_id: str, session: Session = Depends(get_session)):
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     return project
+
+
+@router.get("/{project_id}/export")
+def export_project(
+    project_id: str,
+    format: str = Query("json", pattern="^(json|markdown|md)$"),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    if format == "json":
+        content = export_service.encode_json_export(
+            export_service.build_full_export(session, project)
+        )
+        media_type = "application/json; charset=utf-8"
+        extension = "json"
+    else:
+        content = export_service.build_markdown_export(session, project)
+        media_type = "text/markdown; charset=utf-8"
+        extension = "md"
+
+    filename = export_service.safe_export_filename(project.title, extension)
+    disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": disposition},
+    )
 
 
 @router.patch("/{project_id}", response_model=ProjectRead)

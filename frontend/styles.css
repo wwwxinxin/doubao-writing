@@ -314,6 +314,25 @@ button:disabled {
   font-size: 18px;
 }
 
+.project-toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.export-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.export-actions button {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
 .chapter-create {
   display: flex;
   gap: 8px;

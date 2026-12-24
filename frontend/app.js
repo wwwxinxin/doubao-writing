@@ -199,6 +199,17 @@ async function switchOutlineLevel(level) {
   await loadOutlines();
 }
 
+function downloadProjectExport(format) {
+  if (!state.currentProject) return;
+  const url = `/api/projects/${state.currentProject.id}/export?format=${encodeURIComponent(format)}`;
+  const link = document.createElement("a");
+  link.href = url;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 async function selectProject(projectId) {
   if (hasUnsavedChanges() && !window.confirm("当前内容有未保存修改，切换项目后将丢失，确定继续吗？")) {
     return;
@@ -1673,6 +1684,8 @@ $("projectForm").addEventListener("submit", async (event) => {
 });
 
 $("refreshProjects").addEventListener("click", loadProjects);
+$("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
+$("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
