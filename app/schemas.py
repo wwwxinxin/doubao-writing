@@ -194,6 +194,24 @@ class FactRead(BaseModel):
     confirmed_at: datetime | None
 
 
+class FactManualCreateRequest(BaseModel):
+    event_type: str = "fact"
+    entity_type: str | None = "other"
+    entity_name: str | None = None
+    content: str
+    chapter_id: str | None = None
+    foreshadow_title: str | None = None
+
+
+class FactUpdateRequest(BaseModel):
+    event_type: str | None = None
+    entity_type: str | None = None
+    entity_name: str | None = None
+    content: str | None = None
+    status: str | None = None
+    foreshadow_title: str | None = None
+
+
 class ContinuityOverviewRead(BaseModel):
     progress_chapter_no: int
     entity_count: int

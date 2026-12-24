@@ -165,8 +165,126 @@ def set_fact_status(
     fact: FactEvent,
     status: str,
 ) -> FactEvent:
+    if status not in {"proposed", "confirmed", "rejected"}:
+        raise ValueError("无效的事实状态")
+
     fact.status = status
     fact.confirmed_at = datetime.now(timezone.utc) if status == "confirmed" else None
+    session.add(fact)
+    session.commit()
+    session.refresh(fact)
+    return fact
+
+
+def normalize_manual_event(data: dict[str, Any]) -> dict[str, Any]:
+    event_type = str(data.get("event_type") or "fact").strip().lower()
+    if event_type.startswith("foreshadow_"):
+        normalized = normalize_events(
+            [
+                {
+                    "event_type": event_type,
+                    "entity_type": data.get("entity_type") or "other",
+                    "entity_name": data.get("entity_name"),
+                    "content": data.get("content"),
+                    "foreshadow_key": data.get("foreshadow_key"),
+                    "foreshadow_title": data.get("foreshadow_title"),
+                }
+            ]
+        )
+    else:
+        normalized = normalize_events(
+            [
+                {
+                    "event_type": event_type,
+                    "entity_type": data.get("entity_type") or "other",
+                    "entity_name": data.get("entity_name"),
+                    "content": data.get("content"),
+                }
+            ]
+        )
+
+    if not normalized:
+        raise ValueError("事实内容不能为空")
+
+    item = normalized[0]
+    if item["event_type"].startswith("foreshadow_"):
+        payload = item.setdefault("payload", {})
+        if not payload.get("foreshadow_title"):
+            payload["foreshadow_title"] = item.get("entity_name") or item["content"][:40]
+    return item
+
+
+def create_manual_fact(
+    session: Session,
+    *,
+    project_id: str,
+    chapter_id: str | None,
+    data: dict[str, Any],
+) -> FactEvent:
+    item = normalize_manual_event(data)
+    fact = FactEvent(
+        project_id=project_id,
+        chapter_id=chapter_id,
+        chapter_version_id=None,
+        event_type=item["event_type"],
+        entity_type=item["entity_type"],
+        entity_name=item["entity_name"],
+        content=item["content"],
+        payload_json=json.dumps(item.get("payload") or {}, ensure_ascii=False),
+        source="manual",
+        status="confirmed",
+        confidence=1.0,
+        confirmed_at=datetime.now(timezone.utc),
+    )
+    session.add(fact)
+    session.commit()
+    session.refresh(fact)
+    return fact
+
+
+def update_manual_fact(
+    session: Session,
+    fact: FactEvent,
+    data: dict[str, Any],
+) -> FactEvent:
+    current = fact_to_dict(fact)
+    merged = {
+        "event_type": data.get("event_type", current["event_type"]),
+        "entity_type": data.get("entity_type", current.get("entity_type") or "other"),
+        "entity_name": data.get("entity_name", current.get("entity_name")),
+        "content": data.get("content", current["content"]),
+        "foreshadow_key": current.get("payload", {}).get("foreshadow_key"),
+        "foreshadow_title": current.get("payload", {}).get("foreshadow_title"),
+    }
+
+    if data.get("foreshadow_title") is not None:
+        merged["foreshadow_title"] = data["foreshadow_title"]
+
+    item = normalize_manual_event(merged)
+    payload = item.get("payload") or {}
+
+    # 保留已有伏笔稳定键，避免编辑标题后同一伏笔被拆成两组。
+    old_payload = current.get("payload") or {}
+    if old_payload.get("foreshadow_key") and not payload.get("foreshadow_key"):
+        payload["foreshadow_key"] = old_payload["foreshadow_key"]
+
+    fact.event_type = item["event_type"]
+    fact.entity_type = item["entity_type"]
+    fact.entity_name = item["entity_name"]
+    fact.content = item["content"]
+    fact.payload_json = json.dumps(payload, ensure_ascii=False)
+
+    status = data.get("status")
+    if status is not None:
+        if status not in {"proposed", "confirmed", "rejected"}:
+            raise ValueError("无效的事实状态")
+        fact.status = status
+        fact.confirmed_at = datetime.now(timezone.utc) if status == "confirmed" else None
+    elif fact.source == "manual" and fact.status == "rejected":
+        # 人工修改已忽略条目时，默认重新确认，避免“改完仍不进上下文”的困惑。
+        fact.status = "confirmed"
+        fact.confirmed_at = datetime.now(timezone.utc)
+
     session.add(fact)
     session.commit()
     session.refresh(fact)

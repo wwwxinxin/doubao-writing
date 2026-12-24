@@ -9,8 +9,13 @@ from app.agents.fact_agent import FactAgent
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
 from app.database import get_session
 from app.llm.gateway import llm_gateway
-from app.models import Chapter, FactEvent
-from app.schemas import ContinuityOverviewRead, FactRead
+from app.models import Chapter, FactEvent, Project
+from app.schemas import (
+    ContinuityOverviewRead,
+    FactManualCreateRequest,
+    FactRead,
+    FactUpdateRequest,
+)
 from app.services import fact_service, review_service
 from app.services.trace_service import record_model_trace
 
@@ -29,6 +34,35 @@ def list_project_facts(
     statement = statement.order_by(desc(FactEvent.created_at)).limit(300)
     facts = session.exec(statement).all()
     return [fact_service.fact_to_dict(item) for item in facts]
+
+
+@router.post("/projects/{project_id}/facts", response_model=FactRead, status_code=201)
+def create_manual_project_fact(
+    project_id: str,
+    payload: FactManualCreateRequest,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    chapter_id = payload.chapter_id
+    if chapter_id:
+        chapter = session.get(Chapter, chapter_id)
+        if chapter is None or chapter.project_id != project_id:
+            raise HTTPException(status_code=400, detail="章节不属于当前项目")
+
+    try:
+        fact = fact_service.create_manual_fact(
+            session,
+            project_id=project_id,
+            chapter_id=chapter_id,
+            data=payload.model_dump(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return fact_service.fact_to_dict(fact)
 
 
 @router.get(
@@ -154,3 +188,34 @@ def reject_fact(
         raise HTTPException(status_code=404, detail="事实不存在")
     fact = fact_service.set_fact_status(session, fact, "rejected")
     return fact_service.fact_to_dict(fact)
+
+
+@router.patch("/facts/{fact_id}", response_model=FactRead)
+def update_fact(
+    fact_id: str,
+    payload: FactUpdateRequest,
+    session: Session = Depends(get_session),
+):
+    fact = session.get(FactEvent, fact_id)
+    if not fact:
+        raise HTTPException(status_code=404, detail="事实不存在")
+
+    data = payload.model_dump(exclude_unset=True)
+    try:
+        fact = fact_service.update_manual_fact(session, fact, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return fact_service.fact_to_dict(fact)
+
+
+@router.delete("/facts/{fact_id}", status_code=204)
+def delete_fact(
+    fact_id: str,
+    session: Session = Depends(get_session),
+):
+    fact = session.get(FactEvent, fact_id)
+    if not fact:
+        raise HTTPException(status_code=404, detail="事实不存在")
+
+    session.delete(fact)
+    session.commit()

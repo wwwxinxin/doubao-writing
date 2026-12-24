@@ -601,6 +601,49 @@ button:disabled {
   font-size: 12px;
 }
 
+.manual-fact-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border: 1px solid #dbeafe;
+  border-radius: 10px;
+  background: #eff6ff;
+}
+
+.manual-fact-row {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.manual-fact-row input,
+.manual-fact-form select,
+.manual-fact-content {
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 8px 9px;
+  font: inherit;
+  background: #fff;
+}
+
+.manual-fact-content {
+  resize: vertical;
+}
+
+.fact-edit-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.fact-edit-actions button {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
 .continuity-panel {
   max-height: 360px;
 }

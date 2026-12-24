@@ -995,14 +995,22 @@ function resetFactUI() {
   $("factSummary").textContent = "确认后的事实会注入后续生成";
   $("factPanel").classList.add("hidden");
   $("factList").innerHTML = "";
+  $("manualFactForm").classList.add("hidden");
+  $("manualFactForm").reset();
+  delete $("manualFactForm").dataset.editingId;
+  $("addFactBtn").disabled = true;
   $("extractFactsBtn").disabled = true;
   $("extractFactsBtn").textContent = "提取本章事实";
 }
 
 function updateFactButton() {
-  if (!state.currentChapter) return;
+  if (!state.currentChapter) {
+    $("addFactBtn").disabled = true;
+    return;
+  }
   const hasDraft = $("chapterEditor").value.trim().length > 0;
   const busy = state.factLoading || state.draftStreaming || state.fixStreaming;
+  $("addFactBtn").disabled = busy;
   $("extractFactsBtn").disabled = !hasDraft || busy;
   $("extractFactsBtn").textContent = state.factLoading ? "抽取中…" : "提取本章事实";
 }
@@ -1024,13 +1032,13 @@ function renderFacts() {
     ? `共 ${facts.length} 条 · 待确认 ${proposedCount} · 已确认 ${confirmedCount}`
     : "确认后的事实会注入后续生成";
 
+  $("factPanel").classList.remove("hidden");
+
   if (!facts.length) {
-    $("factPanel").classList.add("hidden");
-    $("factList").innerHTML = "";
+    $("factList").innerHTML = '<p class="hint">暂无事实，可点击“新增事实”人工补充。</p>';
     return;
   }
 
-  $("factPanel").classList.remove("hidden");
   $("factList").innerHTML = facts
     .map((fact) => {
       const meta = [
@@ -1041,12 +1049,10 @@ function renderFacts() {
         .filter(Boolean)
         .join(" · ");
 
-      const actions = fact.status === "proposed"
+      const reviewActions = fact.status === "proposed"
         ? `
-          <div class="fact-actions">
             <button class="secondary" data-fact-confirm="${fact.id}" type="button">确认</button>
-            <button class="ghost" data-fact-reject="${fact.id}" type="button">忽略</button>
-          </div>`
+            <button class="ghost" data-fact-reject="${fact.id}" type="button">忽略</button>`
         : "";
 
       return `
@@ -1055,7 +1061,11 @@ function renderFacts() {
             <span class="fact-meta">${escapeHtml(meta)}</span>
             ${escapeHtml(fact.content)}
           </div>
-          ${actions}
+          <div class="fact-edit-actions">
+            ${reviewActions}
+            <button class="ghost" data-fact-edit="${fact.id}" type="button">编辑</button>
+            <button class="ghost" data-fact-delete="${fact.id}" type="button">删除</button>
+          </div>
         </div>
       `;
     })
@@ -1066,6 +1076,12 @@ function renderFacts() {
   });
   $("factList").querySelectorAll("[data-fact-reject]").forEach((button) => {
     button.addEventListener("click", () => updateFactStatus(button.dataset.factReject, "reject"));
+  });
+  $("factList").querySelectorAll("[data-fact-edit]").forEach((button) => {
+    button.addEventListener("click", () => openManualFactForm(button.dataset.factEdit));
+  });
+  $("factList").querySelectorAll("[data-fact-delete]").forEach((button) => {
+    button.addEventListener("click", () => deleteFact(button.dataset.factDelete));
   });
 }
 
@@ -1101,6 +1117,87 @@ async function updateFactStatus(factId, action) {
   try {
     const updated = await request(`/api/facts/${factId}/${action}`, { method: "POST" });
     state.facts = state.facts.map((item) => (item.id === factId ? updated : item));
+    renderFacts();
+    refreshOverviewIfOpen();
+  } catch (error) {
+    window.alert(error.message);
+  }
+}
+
+function openManualFactForm(factId = null) {
+  if (!state.currentChapter) return;
+
+  const form = $("manualFactForm");
+  const fact = factId ? state.facts.find((item) => item.id === factId) : null;
+
+  form.dataset.editingId = fact?.id || "";
+  $("manualFactType").value = fact?.event_type || "fact";
+  $("manualFactEntity").value = fact?.entity_name || "";
+  $("manualFactContent").value = fact?.content || "";
+  $("saveManualFactBtn").textContent = fact ? "保存修改" : "保存事实";
+
+  $("factPanel").classList.remove("hidden");
+  form.classList.remove("hidden");
+  $("manualFactContent").focus();
+}
+
+function closeManualFactForm() {
+  const form = $("manualFactForm");
+  form.classList.add("hidden");
+  form.reset();
+  delete form.dataset.editingId;
+  $("saveManualFactBtn").textContent = "保存事实";
+}
+
+async function submitManualFactForm(event) {
+  event.preventDefault();
+  if (!state.currentChapter) return;
+
+  const form = $("manualFactForm");
+  const editingId = form.dataset.editingId;
+  const content = $("manualFactContent").value.trim();
+  if (!content) {
+    window.alert("请填写事实内容");
+    return;
+  }
+
+  const payload = {
+    event_type: $("manualFactType").value,
+    entity_type: "other",
+    entity_name: $("manualFactEntity").value.trim() || null,
+    content,
+  };
+
+  try {
+    if (editingId) {
+      await request(`/api/facts/${editingId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+    } else {
+      await request(`/api/projects/${state.currentProject.id}/facts`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          chapter_id: state.currentChapter.id,
+        }),
+      });
+    }
+
+    closeManualFactForm();
+    await loadFacts(state.currentChapter.id);
+    refreshOverviewIfOpen();
+  } catch (error) {
+    window.alert(error.message);
+  }
+}
+
+async function deleteFact(factId) {
+  if (!window.confirm("确定删除这条事实吗？删除后不会再注入后续上下文。")) return;
+
+  try {
+    await request(`/api/facts/${factId}`, { method: "DELETE" });
+    state.facts = state.facts.filter((item) => item.id !== factId);
     renderFacts();
     refreshOverviewIfOpen();
   } catch (error) {
@@ -1412,6 +1509,9 @@ $("reviewDraftBtn").addEventListener("click", runReview);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);
 $("extractFactsBtn").addEventListener("click", extractFacts);
+$("addFactBtn").addEventListener("click", () => openManualFactForm());
+$("manualFactForm").addEventListener("submit", submitManualFactForm);
+$("cancelManualFactBtn").addEventListener("click", closeManualFactForm);
 $("continuityOverviewBtn").addEventListener("click", toggleContinuityOverview);
 $("generateBlueprintBtn").addEventListener("click", generateBlueprint);
 $("retryBlueprintJobBtn").addEventListener("click", retryBlueprintJob);

@@ -376,6 +376,48 @@ def main() -> None:
             assert stale_overview["stale_foreshadow_count"] == 1
             assert stale_overview["foreshadows"][0]["needs_reminder"] is True
 
+        manual_response = client.post(
+            f"/api/projects/{project_id}/facts",
+            json={
+                "chapter_id": chapter_id,
+                "event_type": "state_change",
+                "entity_type": "item",
+                "entity_name": "黄铜钥匙",
+                "content": "林默在第二章前一直持有地铁站储物柜的黄铜钥匙。",
+            },
+        )
+        assert manual_response.status_code == 201, manual_response.text
+        manual_fact = manual_response.json()
+        assert manual_fact["source"] == "manual"
+        assert manual_fact["status"] == "confirmed"
+
+        context_response = client.get(f"/api/chapters/{chapter_id}/context")
+        assert context_response.status_code == 200
+        assert "黄铜钥匙" in context_response.json()["continuity_context"]
+
+        update_response = client.patch(
+            f"/api/facts/{manual_fact['id']}",
+            json={"content": "林默把黄铜钥匙挂在妹妹的旧手机上。"},
+        )
+        assert update_response.status_code == 200, update_response.text
+        assert "旧手机" in update_response.json()["content"]
+
+        disposable_response = client.post(
+            f"/api/projects/{project_id}/facts",
+            json={
+                "chapter_id": chapter_id,
+                "event_type": "fact",
+                "content": "这条事实将被删除。",
+            },
+        )
+        assert disposable_response.status_code == 201
+        delete_response = client.delete(
+            f"/api/facts/{disposable_response.json()['id']}"
+        )
+        assert delete_response.status_code == 204
+        project_facts = client.get(f"/api/projects/{project_id}/facts").json()
+        assert all(item["content"] != "这条事实将被删除。" for item in project_facts)
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat), patch(
             "app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream
         ):

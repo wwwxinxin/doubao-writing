@@ -198,6 +198,7 @@
                 </div>
                 <div class="blueprint-actions">
                   <button id="continuityOverviewBtn" class="ghost" type="button">状态/伏笔总览</button>
+                  <button id="addFactBtn" class="secondary" type="button" disabled>新增事实</button>
                   <button id="extractFactsBtn" class="secondary" type="button" disabled>提取本章事实</button>
                 </div>
               </div>
@@ -216,6 +217,28 @@
               </div>
 
               <div id="factPanel" class="review-panel fact-panel hidden">
+                <form id="manualFactForm" class="manual-fact-form hidden">
+                  <div class="manual-fact-row">
+                    <select id="manualFactType">
+                      <option value="fact">既定事实</option>
+                      <option value="state_change">状态变化</option>
+                      <option value="foreshadow_plant">伏笔埋设</option>
+                      <option value="foreshadow_advance">伏笔推进</option>
+                      <option value="foreshadow_recover">伏笔回收</option>
+                    </select>
+                    <input id="manualFactEntity" placeholder="实体/伏笔名，如：林默、旧手机" />
+                  </div>
+                  <textarea
+                    id="manualFactContent"
+                    class="manual-fact-content"
+                    rows="3"
+                    placeholder="写清可跨章复用的信息，例如：林默已确认妹妹的旧手机能收到规则短信。"
+                  ></textarea>
+                  <div class="blueprint-actions">
+                    <button id="saveManualFactBtn" class="primary" type="submit">保存事实</button>
+                    <button id="cancelManualFactBtn" class="ghost" type="button">取消</button>
+                  </div>
+                </form>
                 <div id="factList" class="fact-list"></div>
               </div>
 
