@@ -143,6 +143,12 @@
                 <button type="submit" class="secondary">新增章节</button>
               </form>
 
+              <div class="manuscript-import-box">
+                <button id="importManuscriptBtn" class="ghost" type="button">导入小说稿件（MD/TXT）</button>
+                <input id="importManuscriptInput" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+                <div id="importManuscriptMessage" class="hint"></div>
+              </div>
+
               <form id="contentSearchForm" class="content-search-form">
                 <div class="content-search-row">
                   <input id="contentSearchInput" placeholder="搜索全书正文关键词" />

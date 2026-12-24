@@ -919,6 +919,52 @@ def main() -> None:
         )
         assert bad_import.status_code == 400
 
+        manuscript_text = (
+            "作者的话：这是一段很短的说明，应被忽略。\n\n"
+            "# 第一章 初入地铁站\n"
+            "林默走进废弃地铁站，旧手机在掌心微微震动。\n\n"
+            "站台尽头的灯忽明忽暗，广播里传来模糊的女声。\n\n"
+            "第二章 追踪黑影\n"
+            "他循着脚步声进入换乘通道，墙上的箭头指向不存在的出口。\n"
+        )
+        before_chapters = client.get(f"/api/chapters/project/{project_id}").json()
+        next_chapter_no = max(item["chapter_no"] for item in before_chapters) + 1
+
+        manuscript_import = client.post(
+            f"/api/projects/{project_id}/manuscript/import",
+            files={
+                "file": (
+                    "测试小说.md",
+                    manuscript_text.encode("utf-8"),
+                    "text/markdown",
+                )
+            },
+        )
+        assert manuscript_import.status_code == 201, manuscript_import.text
+        manuscript_data = manuscript_import.json()
+        assert manuscript_data["imported_count"] == 2, manuscript_data
+        assert [item["chapter_no"] for item in manuscript_data["chapters"]] == [
+            next_chapter_no,
+            next_chapter_no + 1,
+        ]
+        assert "初入地铁站" in manuscript_data["chapters"][0]["title"]
+        assert manuscript_data["chapters"][0]["word_count"] > 0
+
+        imported_chapter_id = manuscript_data["chapters"][0]["chapter_id"]
+        imported_content = client.get(f"/api/chapters/{imported_chapter_id}/content")
+        assert imported_content.status_code == 200, imported_content.text
+        imported_payload = imported_content.json()
+        assert "旧手机" in imported_payload["content_md"]
+        imported_chapter = client.get(f"/api/chapters/{imported_chapter_id}")
+        assert imported_chapter.status_code == 200, imported_chapter.text
+        assert imported_chapter.json()["status"] == "draft_ready"
+
+        empty_import = client.post(
+            f"/api/projects/{project_id}/manuscript/import",
+            files={"file": ("empty.txt", b"   \n", "text/plain")},
+        )
+        assert empty_import.status_code == 400, empty_import.text
+
     print("BLUEPRINT_FLOW_OK")
 
 

@@ -220,6 +220,63 @@ async function handleBackupImport(event) {
   }
 }
 
+function triggerManuscriptImport() {
+  if (!state.currentProject) {
+    window.alert("请先选择或创建一个小说项目。");
+    return;
+  }
+  $("importManuscriptInput").click();
+}
+
+async function handleManuscriptImport(event) {
+  const file = event.target.files?.[0];
+  const messageEl = $("importManuscriptMessage");
+  if (!file) return;
+
+  if (!state.currentProject) {
+    event.target.value = "";
+    return;
+  }
+
+  if (!window.confirm(
+    `将把“${file.name}”按章节标题切分，并追加到当前项目。\n` +
+    "已有章节不会被覆盖，导入的稿件会成为各章的初始版本。确定继续吗？"
+  )) {
+    event.target.value = "";
+    return;
+  }
+
+  messageEl.className = "hint";
+  messageEl.textContent = "正在切分并导入稿件…";
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  try {
+    const response = await fetch(
+      `/api/projects/${state.currentProject.id}/manuscript/import`,
+      { method: "POST", body: formData }
+    );
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.detail || "稿件导入失败");
+    }
+
+    const totalWords = (data.chapters || []).reduce((sum, chapter) => sum + (chapter.word_count || 0), 0);
+    messageEl.textContent = `导入成功：${data.imported_count} 章，约 ${totalWords} 字。`;
+    await loadChapters();
+    if (data.chapters?.[0]?.chapter_id) {
+      await selectChapter(data.chapters[0].chapter_id);
+    }
+  } catch (error) {
+    messageEl.className = "hint error-text";
+    messageEl.textContent = error.message;
+    window.alert(error.message);
+  } finally {
+    event.target.value = "";
+  }
+}
+
 function switchTab(tab) {
   state.activeTab = tab;
   $("tabOutline").classList.toggle("active", tab === "outline");
@@ -2111,6 +2168,8 @@ $("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("chapterForm").addEventListener("submit", createChapter);
+$("importManuscriptBtn").addEventListener("click", triggerManuscriptImport);
+$("importManuscriptInput").addEventListener("change", handleManuscriptImport);
 $("contentSearchForm").addEventListener("submit", searchProjectContent);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);

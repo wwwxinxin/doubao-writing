@@ -273,6 +273,22 @@ button:disabled {
   white-space: nowrap;
 }
 
+.manuscript-import-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.manuscript-import-box button {
+  width: 100%;
+}
+
+.manuscript-import-box .hint {
+  margin: 0;
+  line-height: 1.45;
+}
+
 .content-search-form {
   display: flex;
   flex-direction: column;

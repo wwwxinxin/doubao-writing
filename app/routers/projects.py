@@ -20,6 +20,7 @@ from app.schemas import (
 from app.services import (
     export_service,
     import_service,
+    manuscript_import_service,
     review_config_service,
     search_service,
 )
@@ -72,6 +73,37 @@ async def import_project(
         "project": ProjectRead.model_validate(project).model_dump(mode="json"),
         "counts": result["counts"],
     }
+
+
+@router.post("/{project_id}/manuscript/import", status_code=201)
+async def import_manuscript(
+    project_id: str,
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    filename = file.filename or "稿件.txt"
+    if not filename.lower().endswith((".md", ".markdown", ".txt")):
+        raise HTTPException(status_code=400, detail="请选择 Markdown 或 TXT 稿件文件")
+
+    raw = await file.read()
+    if len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="稿件文件不能超过 50MB")
+
+    try:
+        result = manuscript_import_service.import_manuscript(
+            session,
+            project_id=project_id,
+            raw=raw,
+            filename=filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return result
 
 
 @router.get("/{project_id}", response_model=ProjectRead)

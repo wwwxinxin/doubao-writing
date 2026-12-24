@@ -11,11 +11,16 @@ from app.agents.draft_agent import DRAFT_PROMPT_VERSION
 from app.agents.review_agent import FIX_PROMPT_VERSION
 from app.models import Chapter, ChapterVersion
 
-_NON_WHITESPACE_RE = re.compile(r"\S+")
+_CJK_CHAR_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3001-\u303f\uff01-\uff5e]"
+)
+_LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 
 
 def count_words(text: str) -> int:
-    return len(_NON_WHITESPACE_RE.findall(text or ""))
+    """统计中文汉字/标点与英文数字单词数，避免整段中文被算成一个词。"""
+    text = text or ""
+    return len(_CJK_CHAR_RE.findall(text)) + len(_LATIN_WORD_RE.findall(text))
 
 
 def save_generated_content(
