@@ -397,3 +397,88 @@ button:disabled {
     align-items: stretch;
   }
 }
+
+.blueprint-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid #dbe4ff;
+  background: #f8faff;
+  border-radius: 14px;
+}
+
+.blueprint-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.blueprint-job-message {
+  color: #4f46e5;
+  font-size: 12px;
+}
+
+.blueprint-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.blueprint-actions button {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.ghost {
+  border: 1px solid var(--border);
+  background: #fff;
+  color: #374151;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.ghost:hover:not(:disabled) {
+  background: #f9fafb;
+}
+
+.blueprint-panel {
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  background: #fff;
+}
+
+.blueprint-panel-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.blueprint-editor {
+  width: 100%;
+  min-height: 280px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 12px;
+}
+
+.blueprint-panel-actions {
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.chapter-item .item-meta {
+  display: flex;
+  gap: 6px;
+}

@@ -2,7 +2,7 @@
 
 AI Agent 长篇小说写作应用的本地桌面版原型。
 
-当前版本已完成 M0 工程底座和 M1 的第一阶段：
+当前版本已完成 M0 工程底座、M1 大纲规划链路和单章蓝图闭环：
 
 - FastAPI 本地后端；
 - SQLite 数据库与自动建表；
@@ -12,11 +12,14 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 - L2 卷纲生成与批准，且强制依赖已批准 L1；
 - 章节规划生成、批准，并安全同步到章节列表；
 - 已有正文的章节不会被重新规划覆盖；
+- 最小后台任务系统：任务创建、执行状态、进度、错误信息和任务查询；
+- 单章施工蓝图 AI 生成、JSON 编辑保存、蓝图版本和批准锁定；
+- 蓝图批准后章节进入待生成正文状态；
 - 项目创建、章节创建和正文手动保存；
 - 无需 Node 构建的本地网页界面；
 - 一键启动并自动打开浏览器。
 
-下一步按 `docs/小说生成内核_优化落地版_v2.md` 实现单章施工蓝图和流式正文生成。
+下一步按 `docs/小说生成内核_优化落地版_v2.md` 实现 AI 流式正文生成、正文自动版本提交和连续性检查。
 
 ## 快速开始
 
@@ -70,7 +73,8 @@ app/
   models.py            # 数据库模型
   schemas.py           # API 数据结构
   routers/             # API 路由
-  agents/              # 小说 Agent（后续实现）
+  agents/              # 大纲、规划和蓝图 Agent
+  services/            # 任务、蓝图和 Trace 服务
   llm/                 # 模型网关
 frontend/              # 本地前端页面
 data/                  # SQLite 数据库和导出文件
@@ -85,6 +89,9 @@ uv run python scripts/init_db.py
 
 # 启动服务
 uv run python run_desktop.py
+
+# 运行蓝图闭环冒烟测试（使用临时数据库和模拟模型）
+uv run python scripts/test_blueprint_flow.py
 
 # 查看数据库文件
 # data/doubao_writing.db

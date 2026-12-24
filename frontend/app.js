@@ -30,7 +30,13 @@ const state = {
   currentOutline: null,
   outlineDirty: false,
   activeTab: "outline",
+  blueprint: null,
+  blueprintJobId: null,
+  blueprintEditing: false,
+  blueprintNotice: "",
 };
+
+let blueprintPollTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -194,6 +200,11 @@ async function selectProject(projectId) {
   state.outlines = [];
   state.currentOutline = null;
   state.outlineDirty = false;
+  state.blueprint = null;
+  state.blueprintJobId = null;
+  state.blueprintEditing = false;
+  state.blueprintNotice = "";
+  stopBlueprintPolling();
 
   if (!state.currentProject) return;
 
@@ -220,6 +231,7 @@ function resetChapterPanel() {
   $("chapterEditor").disabled = true;
   $("saveChapter").disabled = true;
   $("saveStatus").textContent = "";
+  resetBlueprintUI();
 }
 
 async function loadChapters() {
@@ -261,6 +273,11 @@ async function selectChapter(chapterId) {
 
   state.currentChapter = state.chapters.find((c) => c.id === chapterId) || null;
   state.chapterDirty = false;
+  state.blueprint = null;
+  state.blueprintJobId = null;
+  state.blueprintEditing = false;
+  state.blueprintNotice = "";
+  stopBlueprintPolling();
   if (!state.currentChapter) return;
 
   $("currentChapterTitle").textContent =
@@ -269,14 +286,18 @@ async function selectChapter(chapterId) {
   $("chapterEditor").value = "加载中…";
   $("saveChapter").disabled = true;
   $("saveStatus").textContent = "";
+  resetBlueprintUI();
 
-  const content = await request(`/api/chapters/${chapterId}/content`);
+  const [content] = await Promise.all([
+    request(`/api/chapters/${chapterId}/content`),
+    loadBlueprint(chapterId),
+  ]);
   $("chapterEditor").value = content.content_md || "";
   $("chapterEditor").disabled = false;
   $("saveChapter").disabled = false;
   $("versionInfo").textContent = content.version_no
-    ? `当前版本 v${content.version_no} · ${content.word_count} 字`
-    : "尚无保存版本";
+    ? `正文版本 v${content.version_no} · ${content.word_count} 字`
+    : "尚无正文版本";
 }
 
 async function createChapter(event) {
@@ -321,6 +342,188 @@ async function saveCurrentChapter() {
     setInlineStatus("saveStatus", error.message, "error");
   } finally {
     $("saveChapter").disabled = false;
+  }
+}
+
+const BLUEPRINT_STATUS_TEXT = {
+  empty: "未生成",
+  generating: "生成中",
+  draft: "待确认",
+  approved: "已批准",
+};
+
+function stopBlueprintPolling() {
+  if (blueprintPollTimer) {
+    clearInterval(blueprintPollTimer);
+    blueprintPollTimer = null;
+  }
+}
+
+function resetBlueprintUI() {
+  state.blueprint = null;
+  state.blueprintJobId = null;
+  state.blueprintEditing = false;
+  state.blueprintNotice = "";
+  stopBlueprintPolling();
+
+  $("blueprintStatus").textContent = "未生成";
+  $("blueprintJobMessage").textContent = "";
+  $("generateBlueprintBtn").disabled = true;
+  $("editBlueprintBtn").disabled = true;
+  $("approveBlueprintBtn").disabled = true;
+  $("blueprintPanel").classList.add("hidden");
+  $("blueprintEditor").value = "";
+}
+
+function renderBlueprint() {
+  if (!state.currentChapter) {
+    resetBlueprintUI();
+    return;
+  }
+
+  const data = state.blueprint;
+  const status = data?.blueprint_status || "empty";
+  const hasBlueprint = Boolean(data?.blueprint && Object.keys(data.blueprint).length);
+  const activeJob = Boolean(state.blueprintJobId);
+  const approved = status === "approved";
+
+  $("blueprintStatus").textContent = BLUEPRINT_STATUS_TEXT[status] || status;
+  $("blueprintJobMessage").textContent = state.blueprintNotice || "";
+  $("generateBlueprintBtn").disabled = activeJob;
+  $("editBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
+  $("approveBlueprintBtn").disabled = !hasBlueprint || approved || activeJob;
+  $("approveBlueprintBtn").textContent = approved ? "蓝图已锁定" : "批准蓝图";
+  $("blueprintPanel").classList.toggle("hidden", !state.blueprintEditing);
+}
+
+async function loadBlueprint(chapterId) {
+  try {
+    state.blueprint = await request(`/api/chapters/${chapterId}/blueprint`);
+  } catch (error) {
+    state.blueprint = { blueprint: {}, blueprint_status: "empty" };
+    state.blueprintNotice = error.message;
+  }
+  renderBlueprint();
+}
+
+async function pollBlueprintJob(jobId, chapterId) {
+  stopBlueprintPolling();
+
+  const tick = async () => {
+    try {
+      const job = await request(`/api/jobs/${jobId}`);
+      if (chapterId !== state.currentChapter?.id) {
+        stopBlueprintPolling();
+        return;
+      }
+
+      state.blueprintNotice = `${job.stage_message || "执行中"}（${job.progress || 0}%）`;
+      renderBlueprint();
+
+      if (job.status === "succeeded") {
+        stopBlueprintPolling();
+        state.blueprintJobId = null;
+        state.blueprintNotice = "蓝图已生成，可编辑或批准";
+        await loadBlueprint(chapterId);
+        await loadChapters();
+      } else if (job.status === "failed") {
+        stopBlueprintPolling();
+        state.blueprintJobId = null;
+        state.blueprintNotice = job.error_message || "蓝图生成失败";
+        renderBlueprint();
+        window.alert(state.blueprintNotice);
+      }
+    } catch (error) {
+      stopBlueprintPolling();
+      state.blueprintJobId = null;
+      state.blueprintNotice = error.message;
+      renderBlueprint();
+    }
+  };
+
+  await tick();
+  if (blueprintPollTimer === null && state.blueprintJobId) {
+    blueprintPollTimer = setInterval(tick, 1500);
+  }
+}
+
+async function generateBlueprint() {
+  if (!state.currentChapter || state.blueprintJobId) return;
+
+  try {
+    const job = await request(
+      `/api/chapters/${state.currentChapter.id}/blueprint/generate`,
+      { method: "POST" }
+    );
+    state.blueprintJobId = job.id;
+    state.blueprintNotice = job.stage_message || "任务已创建";
+    renderBlueprint();
+    pollBlueprintJob(job.id, state.currentChapter.id);
+  } catch (error) {
+    window.alert(error.message);
+  }
+}
+
+function editBlueprint() {
+  if (!state.blueprint?.blueprint) return;
+  state.blueprintEditing = true;
+  $("blueprintEditor").value = JSON.stringify(state.blueprint.blueprint, null, 2);
+  renderBlueprint();
+}
+
+function cancelBlueprintEdit() {
+  state.blueprintEditing = false;
+  $("blueprintEditor").value = "";
+  renderBlueprint();
+}
+
+async function saveBlueprint() {
+  if (!state.currentChapter) return;
+
+  let blueprint;
+  try {
+    blueprint = JSON.parse($("blueprintEditor").value);
+  } catch (error) {
+    window.alert(`JSON 格式错误：${error.message}`);
+    return;
+  }
+
+  $("saveBlueprintBtn").disabled = true;
+  try {
+    state.blueprint = await request(
+      `/api/chapters/${state.currentChapter.id}/blueprint`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ blueprint }),
+      }
+    );
+    state.blueprintEditing = false;
+    state.blueprintNotice = "蓝图修改已保存为新版本";
+    $("blueprintEditor").value = "";
+    renderBlueprint();
+    await loadChapters();
+  } catch (error) {
+    window.alert(error.message);
+  } finally {
+    $("saveBlueprintBtn").disabled = false;
+  }
+}
+
+async function approveBlueprint() {
+  if (!state.currentChapter || !state.blueprint?.blueprint) return;
+  if (!window.confirm("批准蓝图后将锁定当前蓝图，作为后续正文生成依据。确定批准吗？")) return;
+
+  try {
+    state.blueprint = await request(
+      `/api/chapters/${state.currentChapter.id}/blueprint/approve`,
+      { method: "POST" }
+    );
+    state.blueprintEditing = false;
+    state.blueprintNotice = "蓝图已批准，可以进入正文生成";
+    renderBlueprint();
+    await loadChapters();
+  } catch (error) {
+    window.alert(error.message);
   }
 }
 
@@ -526,6 +729,11 @@ $("projectForm").addEventListener("submit", async (event) => {
 $("refreshProjects").addEventListener("click", loadProjects);
 $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
+$("generateBlueprintBtn").addEventListener("click", generateBlueprint);
+$("editBlueprintBtn").addEventListener("click", editBlueprint);
+$("cancelBlueprintEditBtn").addEventListener("click", cancelBlueprintEdit);
+$("saveBlueprintBtn").addEventListener("click", saveBlueprint);
+$("approveBlueprintBtn").addEventListener("click", approveBlueprint);
 $("chapterEditor").addEventListener("input", () => {
   state.chapterDirty = true;
   setInlineStatus("saveStatus", "有未保存修改");

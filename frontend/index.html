@@ -58,8 +58,8 @@
       <section class="workspace">
         <div id="emptyState" class="empty-state">
           <h2>选择或创建一本小说</h2>
-          <p>当前版本支持 L1 总纲、L2 卷纲、章节规划同步、章节正文保存和版本记录。</p>
-          <p class="hint">下一步将接入单章施工蓝图和 AI 流式正文生成。</p>
+          <p>当前版本支持 L1 总纲、L2 卷纲、章节规划同步、单章施工蓝图、章节正文保存和版本记录。</p>
+          <p class="hint">下一步将接入 AI 流式正文生成、自动审稿和事实状态账本。</p>
         </div>
 
         <div id="chapterWorkspace" class="chapter-workspace hidden">
@@ -146,10 +146,36 @@
                   <button id="saveChapter" class="primary" type="button" disabled>保存版本</button>
                 </div>
               </div>
+
+              <div class="blueprint-bar">
+                <div class="blueprint-summary">
+                  <strong>施工蓝图</strong>
+                  <span id="blueprintStatus" class="hint">未生成</span>
+                  <span id="blueprintJobMessage" class="blueprint-job-message"></span>
+                </div>
+                <div class="blueprint-actions">
+                  <button id="generateBlueprintBtn" class="secondary" type="button" disabled>AI 生成蓝图</button>
+                  <button id="editBlueprintBtn" class="ghost" type="button" disabled>编辑 JSON</button>
+                  <button id="approveBlueprintBtn" class="primary" type="button" disabled>批准蓝图</button>
+                </div>
+              </div>
+
+              <div id="blueprintPanel" class="blueprint-panel hidden">
+                <div class="blueprint-panel-header">
+                  <strong>蓝图 JSON</strong>
+                  <span class="hint">可直接修改结构化字段，保存后生成新的蓝图版本。</span>
+                </div>
+                <textarea id="blueprintEditor" class="blueprint-editor" spellcheck="false"></textarea>
+                <div class="editor-actions blueprint-panel-actions">
+                  <button id="cancelBlueprintEditBtn" class="ghost" type="button">取消</button>
+                  <button id="saveBlueprintBtn" class="secondary" type="button">保存蓝图</button>
+                </div>
+              </div>
+
               <textarea
                 id="chapterEditor"
                 class="editor"
-                placeholder="选择左侧章节后开始写作。内容会在点击“保存版本”后写入本地数据库。"
+                placeholder="选择左侧章节后开始写作。建议先生成并批准施工蓝图，再进入正文生成。"
                 disabled
               ></textarea>
             </section>

@@ -1,0 +1,228 @@
+"""蓝图闭环冒烟测试：使用临时 SQLite 和模拟模型响应。
+
+运行：uv run python scripts/test_blueprint_flow.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+_DB = Path(tempfile.gettempdir()) / "doubao_writing_blueprint_smoke.db"
+if _DB.exists():
+    _DB.unlink()
+for suffix in ("-wal", "-shm"):
+    sidecar = Path(str(_DB) + suffix)
+    if sidecar.exists():
+        sidecar.unlink()
+
+os.environ["DATABASE_URL"] = f"sqlite:///{_DB.as_posix()}"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import app  # noqa: E402
+
+
+def l1_payload() -> dict:
+    return {
+        "title": "蓝图测试小说",
+        "logline": "一个普通职员在规则怪谈城市中寻找失踪妹妹。",
+        "theme": "普通人在秩序崩坏时仍选择守护他人。",
+        "worldview": {"setting": "现代都市背后存在规则空间"},
+        "characters": [{"name": "林默", "goal": "找到妹妹", "flaw": "过度谨慎"}],
+        "volumes": [{"title": "第一卷：规则初现", "goal": "活过第一个副本"}],
+    }
+
+
+def l2_payload() -> dict:
+    return {
+        "volume_title": "第一卷：规则初现",
+        "core_conflict": "林默必须在陌生规则中活下来并找到妹妹线索。",
+        "chapters": [
+            {
+                "chapter_no": 1,
+                "title": "深夜通知",
+                "goal": "建立异常事件和主角动机",
+                "conflict": "主角收到不能违背的通知",
+                "summary": "林默收到失踪妹妹发来的规则短信。",
+                "hook": "短信要求他在零点前进入废弃地铁站。",
+            }
+        ],
+    }
+
+
+def blueprint_payload() -> dict:
+    return {
+        "chapter_no": 1,
+        "title": "深夜通知",
+        "summary": "林默收到异常短信，在怀疑与救妹之间做出选择。",
+        "pov": "第三人称限知",
+        "target_word_count": [2500, 3200],
+        "scenes": [
+            {
+                "scene_no": 1,
+                "location": "林默出租屋",
+                "goal": "建立日常与妹妹失踪背景",
+                "conflict": "警方仍无进展，林默不愿放弃",
+                "must_happen": ["展示妹妹留下的旧手机", "出现第一条异常规则"],
+                "forbidden": ["不能提前解释规则空间全貌"],
+            }
+        ],
+        "character_arcs": [
+            {
+                "name": "林默",
+                "emotion_start": "疲惫压抑",
+                "emotion_end": "恐惧但坚定",
+                "decision": "决定前往废弃地铁站",
+            }
+        ],
+        "foreshadow_ops": [
+            {"operation": "plant", "content": "妹妹短信中的地铁站编号"},
+        ],
+        "expected_state_changes": [
+            {"type": "goal", "content": "林默从等待警方转为主动进入规则空间"},
+        ],
+        "chapter_end_hook": "地铁站入口在零点后出现本不该存在的灯光。",
+        "forbidden": ["不能让主角无代价获得超能力"],
+    }
+
+
+async def fake_chat(messages, **kwargs):
+    system = messages[0]["content"]
+    if "施工蓝图" in system:
+        data = blueprint_payload()
+    elif "L2" in system or "卷纲" in system:
+        data = l2_payload()
+    else:
+        data = l1_payload()
+    return json.dumps(data, ensure_ascii=False), {"prompt_tokens": 100, "completion_tokens": 200}
+
+
+def approve_latest(client: TestClient, project_id: str, level: str) -> dict:
+    outlines = client.get(
+        f"/api/outlines/project/{project_id}", params={"level": level}
+    ).json()
+    assert outlines, f"缺少 {level} 大纲"
+    response = client.post(f"/api/outlines/{outlines[0]['id']}/approve")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def main() -> None:
+    with TestClient(app) as client:
+        project = client.post(
+            "/api/projects",
+            json={"title": "蓝图闭环测试", "genre": "都市悬疑"},
+        )
+        assert project.status_code == 201, project.text
+        project_id = project.json()["id"]
+
+        chapter = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"chapter_no": 1, "title": "深夜通知"},
+        )
+        assert chapter.status_code == 201, chapter.text
+        chapter_id = chapter.json()["id"]
+
+        blocked = client.post(f"/api/chapters/{chapter_id}/blueprint/generate")
+        assert blocked.status_code == 409, blocked.text
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
+            l1 = client.post(
+                f"/api/outlines/project/{project_id}/generate-l1",
+                json={"instruction": None},
+            )
+            assert l1.status_code == 201, l1.text
+            approve_latest(client, project_id, "L1")
+
+            l2 = client.post(
+                f"/api/outlines/project/{project_id}/generate-l2",
+                json={"instruction": None},
+            )
+            assert l2.status_code == 201, l2.text
+            approve_latest(client, project_id, "L2")
+
+            generated = client.post(f"/api/chapters/{chapter_id}/blueprint/generate")
+            assert generated.status_code == 202, generated.text
+            job = generated.json()
+
+            final_job = None
+            for _ in range(50):
+                job_response = client.get(f"/api/jobs/{job['id']}")
+                assert job_response.status_code == 200, (
+                    job_response.status_code,
+                    job_response.text,
+                    job,
+                )
+                final_job = job_response.json()
+                if final_job["status"] in {"succeeded", "failed"}:
+                    break
+                time.sleep(0.1)
+
+            assert final_job is not None
+            assert final_job["status"] == "succeeded", final_job
+
+        blueprint_response = client.get(f"/api/chapters/{chapter_id}/blueprint")
+        assert blueprint_response.status_code == 200, blueprint_response.text
+        blueprint = blueprint_response.json()
+        assert blueprint["blueprint_status"] == "draft"
+        assert blueprint["blueprint"]["scenes"][0]["location"] == "林默出租屋"
+        assert blueprint["version_no"] == 1
+
+        invalid = client.put(
+            f"/api/chapters/{chapter_id}/blueprint",
+            json={"blueprint": {}},
+        )
+        assert invalid.status_code == 400, invalid.text
+
+        edited = blueprint_payload()
+        edited["summary"] = "人工修改后的蓝图摘要。"
+        saved = client.put(
+            f"/api/chapters/{chapter_id}/blueprint",
+            json={"blueprint": edited},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["version_no"] == 2
+
+        approved = client.post(f"/api/chapters/{chapter_id}/blueprint/approve")
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["blueprint_status"] == "approved"
+
+        locked_edit = client.put(
+            f"/api/chapters/{chapter_id}/blueprint",
+            json={"blueprint": edited},
+        )
+        assert locked_edit.status_code == 409, locked_edit.text
+
+        versions = client.get(f"/api/chapters/{chapter_id}/versions")
+        assert versions.status_code == 200
+        blueprint_versions = [v for v in versions.json() if v["kind"] == "blueprint"]
+        assert len(blueprint_versions) == 2, blueprint_versions
+
+        chapter_detail = client.get(f"/api/chapters/{chapter_id}")
+        assert chapter_detail.status_code == 200
+        assert chapter_detail.json()["status"] == "ready_for_draft"
+
+        manual_content = client.put(
+            f"/api/chapters/{chapter_id}/content",
+            json={"content_md": "林默走进地铁站，站台灯光忽明忽暗。", "label": None},
+        )
+        assert manual_content.status_code == 200, manual_content.text
+
+        chapter_after_save = client.get(f"/api/chapters/{chapter_id}")
+        assert chapter_after_save.status_code == 200
+        assert chapter_after_save.json()["status"] == "draft_ready"
+
+    print("BLUEPRINT_FLOW_OK")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,22 +1,27 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
 from app.database import get_session
-from app.models import Chapter, ChapterVersion
+from app.models import Chapter, ChapterVersion, Job
 from app.schemas import (
+    BlueprintRead,
+    BlueprintSaveRequest,
     ChapterContentRead,
     ChapterCreate,
     ChapterRead,
     ChapterVersionRead,
     ContentSave,
+    JobRead,
 )
+from app.services import blueprint_service, job_service
 
 router = APIRouter()
 
@@ -140,7 +145,12 @@ def save_chapter_content(
     chapter.word_count = count_words(payload.content_md)
     chapter.current_version_id = version.id
     chapter.updated_at = datetime.now(timezone.utc)
-    if chapter.status == "planned":
+    if chapter.status in {
+        "planned",
+        "blueprint_generating",
+        "blueprint_waiting_user",
+        "ready_for_draft",
+    }:
         chapter.status = "draft_ready"
 
     session.add(version)
@@ -148,6 +158,149 @@ def save_chapter_content(
     session.commit()
     session.refresh(version)
     return version
+
+
+def _latest_blueprint_version(session: Session, chapter_id: str) -> ChapterVersion | None:
+    return session.exec(
+        select(ChapterVersion)
+        .where(
+            ChapterVersion.chapter_id == chapter_id,
+            ChapterVersion.kind == "blueprint",
+        )
+        .order_by(desc(ChapterVersion.version_no))
+    ).first()
+
+
+def _blueprint_read(chapter: Chapter, version: ChapterVersion | None) -> BlueprintRead:
+    try:
+        blueprint = json.loads(chapter.blueprint_json or "{}")
+    except json.JSONDecodeError:
+        blueprint = {}
+
+    if not blueprint and version is not None:
+        try:
+            blueprint = json.loads(version.structured_json or "{}")
+        except json.JSONDecodeError:
+            blueprint = {}
+
+    return BlueprintRead(
+        chapter_id=chapter.id,
+        blueprint=blueprint if isinstance(blueprint, dict) else {},
+        blueprint_status=chapter.blueprint_status,
+        version_id=version.id if version else None,
+        version_no=version.version_no if version else None,
+    )
+
+
+@router.get("/{chapter_id}/blueprint", response_model=BlueprintRead)
+def get_chapter_blueprint(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+    return _blueprint_read(chapter, _latest_blueprint_version(session, chapter_id))
+
+
+@router.post(
+    "/{chapter_id}/blueprint/generate",
+    response_model=JobRead,
+    status_code=202,
+)
+def generate_chapter_blueprint(
+    chapter_id: str,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    active_job = job_service.get_active_chapter_job(session, chapter_id, "blueprint_generate")
+    if active_job is not None:
+        return active_job
+
+    l1 = blueprint_service.get_approved_outline(session, chapter.project_id, "L1")
+    l2 = blueprint_service.get_approved_outline(session, chapter.project_id, "L2")
+    if l1 is None or l2 is None:
+        raise HTTPException(status_code=409, detail="请先批准 L1 总纲和 L2 卷纲")
+
+    job = job_service.create_job(
+        session,
+        project_id=chapter.project_id,
+        chapter_id=chapter.id,
+        job_type="blueprint_generate",
+        input_data={"chapter_no": chapter.chapter_no},
+    )
+
+    chapter.blueprint_status = "generating"
+    if not chapter.current_version_id and chapter.status in {
+        "planned",
+        "blueprint_waiting_user",
+        "ready_for_draft",
+    }:
+        chapter.status = "blueprint_generating"
+    chapter.updated_at = datetime.now(timezone.utc)
+    session.add(chapter)
+    session.commit()
+
+    background_tasks.add_task(blueprint_service.run_blueprint_job, job.id)
+    return job
+
+
+@router.put("/{chapter_id}/blueprint", response_model=BlueprintRead)
+def save_chapter_blueprint(
+    chapter_id: str,
+    payload: BlueprintSaveRequest,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+    if chapter.blueprint_status == "approved":
+        raise HTTPException(status_code=409, detail="蓝图已批准锁定；如需修改请重新生成")
+
+    try:
+        version = blueprint_service.save_blueprint_version(
+            session,
+            chapter,
+            payload.blueprint,
+            source="manual",
+        )
+    except blueprint_service.BlueprintValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return _blueprint_read(chapter, version)
+
+
+@router.post("/{chapter_id}/blueprint/approve", response_model=BlueprintRead)
+def approve_chapter_blueprint(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    version = _latest_blueprint_version(session, chapter_id)
+    blueprint = _blueprint_read(chapter, version).blueprint
+    if not blueprint:
+        raise HTTPException(status_code=400, detail="蓝图内容为空，不能批准")
+
+    chapter.blueprint_status = "approved"
+    if not chapter.current_version_id and chapter.status in {
+        "planned",
+        "blueprint_generating",
+        "blueprint_waiting_user",
+    }:
+        chapter.status = "ready_for_draft"
+    chapter.updated_at = datetime.now(timezone.utc)
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+
+    return _blueprint_read(chapter, version)
 
 
 @router.get("/{chapter_id}/versions", response_model=list[ChapterVersionRead])

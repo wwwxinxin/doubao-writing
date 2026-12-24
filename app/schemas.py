@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -123,3 +124,34 @@ class ChapterPlanGenerateResponse(BaseModel):
     created: int
     updated: int
     skipped: int
+
+
+class JobRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    chapter_id: str | None
+    job_type: str
+    status: str
+    progress: int
+    stage_message: str | None
+    result_json: str
+    error_code: str | None
+    error_message: str | None
+    attempts: int
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class BlueprintSaveRequest(BaseModel):
+    blueprint: dict
+
+
+class BlueprintRead(BaseModel):
+    chapter_id: str
+    blueprint: dict
+    blueprint_status: str
+    version_id: str | None
+    version_no: int | None
