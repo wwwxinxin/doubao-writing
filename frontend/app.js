@@ -165,6 +165,53 @@ async function loadProjects() {
   renderProjects();
 }
 
+function triggerBackupImport() {
+  $("importBackupInput").click();
+}
+
+async function handleBackupImport(event) {
+  const file = event.target.files?.[0];
+  const messageEl = $("importBackupMessage");
+  if (!file) return;
+
+  if (!window.confirm(`将从“${file.name}”导入为一个新的项目副本，不会覆盖当前项目。确定继续吗？`)) {
+    event.target.value = "";
+    return;
+  }
+
+  messageEl.className = "hint";
+  messageEl.textContent = "正在导入备份…";
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  try {
+    const response = await fetch("/api/projects/import", {
+      method: "POST",
+      body: formData,
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.detail || "导入失败");
+    }
+
+    const counts = data.counts || {};
+    messageEl.textContent =
+      `导入成功：${counts.chapters || 0} 章、${counts.chapter_versions || 0} 个版本、` +
+      `${counts.fact_events || 0} 条事实记录。`;
+    await loadProjects();
+    if (data.project?.id) {
+      await selectProject(data.project.id);
+    }
+  } catch (error) {
+    messageEl.className = "hint error-text";
+    messageEl.textContent = error.message;
+    window.alert(error.message);
+  } finally {
+    event.target.value = "";
+  }
+}
+
 function switchTab(tab) {
   state.activeTab = tab;
   $("tabOutline").classList.toggle("active", tab === "outline");
@@ -1684,6 +1731,8 @@ $("projectForm").addEventListener("submit", async (event) => {
 });
 
 $("refreshProjects").addEventListener("click", loadProjects);
+$("importBackupBtn").addEventListener("click", triggerBackupImport);
+$("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("chapterForm").addEventListener("submit", createChapter);

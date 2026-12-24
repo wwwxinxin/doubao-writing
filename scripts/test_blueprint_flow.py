@@ -662,6 +662,46 @@ def main() -> None:
         )
         assert invalid_export.status_code == 422
 
+        import_response = client.post(
+            "/api/projects/import",
+            files={
+                "file": (
+                    "backup.json",
+                    json_export.content,
+                    "application/json",
+                )
+            },
+        )
+        assert import_response.status_code == 201, import_response.text
+        imported = import_response.json()
+        imported_project = imported["project"]
+        imported_id = imported_project["id"]
+        assert imported_id != project_id
+        assert imported_project["title"] == "蓝图闭环测试（导入副本）"
+        assert imported["counts"]["chapters"] >= 2
+        assert imported["counts"]["chapter_versions"]
+        assert imported["counts"]["fact_events"]
+
+        imported_chapters = client.get(f"/api/chapters/project/{imported_id}").json()
+        assert any(item["chapter_no"] == 1 for item in imported_chapters)
+        imported_first_id = next(
+            item["id"] for item in imported_chapters if item["chapter_no"] == 1
+        )
+        imported_content = client.get(
+            f"/api/chapters/{imported_first_id}/content"
+        ).json()
+        assert "废弃地铁站" in (imported_content["content_md"] or "")
+
+        imported_facts = client.get(f"/api/projects/{imported_id}/facts").json()
+        assert imported_facts
+        assert all(item["project_id"] == imported_id for item in imported_facts)
+
+        bad_import = client.post(
+            "/api/projects/import",
+            files={"file": ("bad.json", b'{"export_format": "wrong"}', "application/json")},
+        )
+        assert bad_import.status_code == 400
+
     print("BLUEPRINT_FLOW_OK")
 
 

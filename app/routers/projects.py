@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlmodel import Session, select
 
 from app.database import get_session
 from app.models import Project
 from app.schemas import ProjectCreate, ProjectRead, ProjectUpdate
-from app.services import export_service
+from app.services import export_service, import_service
 
 router = APIRouter()
 
@@ -31,6 +32,35 @@ def create_project(
     session.commit()
     session.refresh(project)
     return project
+
+
+@router.post("/import", status_code=201)
+async def import_project(
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+):
+    if not file.filename.lower().endswith(".json"):
+        raise HTTPException(status_code=400, detail="请选择 JSON 备份文件")
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="备份文件为空")
+
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="备份文件不是有效的 UTF-8 JSON") from exc
+
+    try:
+        result = import_service.import_full_export(session, payload)
+    except import_service.BackupImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    project = result["project"]
+    return {
+        "project": ProjectRead.model_validate(project).model_dump(mode="json"),
+        "counts": result["counts"],
+    }
 
 
 @router.get("/{project_id}", response_model=ProjectRead)

@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+from typing import Any
+
+from sqlmodel import Session
+
+from app.models import (
+    Chapter,
+    ChapterReview,
+    ChapterVersion,
+    FactEvent,
+    Job,
+    ModelTrace,
+    Outline,
+    Project,
+    new_id,
+)
+from app.services.export_service import EXPORT_FORMAT, EXPORT_VERSION
+
+
+class BackupImportError(ValueError):
+    """备份文件格式或内容不合法。"""
+
+
+def _rows(payload: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    rows = payload.get(key, [])
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise BackupImportError(f"备份字段 {key} 必须是对象数组")
+    return rows
+
+
+def _instantiate(model: type, row: dict[str, Any], overrides: dict[str, Any]):
+    allowed = set(model.model_fields.keys())
+    data = {key: value for key, value in row.items() if key in allowed}
+    data.update(overrides)
+    return model.model_validate(data)
+
+
+def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise BackupImportError("备份内容必须是 JSON 对象")
+    if payload.get("export_format") != EXPORT_FORMAT:
+        raise BackupImportError("不是豆包写作完整备份文件")
+
+    try:
+        version = int(payload.get("export_version", 0))
+    except (TypeError, ValueError) as exc:
+        raise BackupImportError("备份版本号无效") from exc
+    if version > EXPORT_VERSION:
+        raise BackupImportError(f"备份版本 v{version} 高于当前支持的 v{EXPORT_VERSION}")
+
+    project_row = payload.get("project")
+    if not isinstance(project_row, dict) or not project_row.get("id"):
+        raise BackupImportError("备份缺少 project 信息")
+
+    outline_rows = _rows(payload, "outlines")
+    chapter_rows = _rows(payload, "chapters")
+    version_rows = _rows(payload, "chapter_versions")
+    review_rows = _rows(payload, "chapter_reviews")
+    fact_rows = _rows(payload, "fact_events")
+    job_rows = _rows(payload, "jobs")
+    trace_rows = _rows(payload, "model_traces")
+
+    old_project_id = str(project_row["id"])
+    new_project_id = new_id()
+
+    chapter_map = {str(row["id"]): new_id() for row in chapter_rows if row.get("id")}
+    version_map = {str(row["id"]): new_id() for row in version_rows if row.get("id")}
+    job_map = {str(row["id"]): new_id() for row in job_rows if row.get("id")}
+
+    project_title = str(project_row.get("title") or "未命名小说")
+    if "导入副本" not in project_title:
+        project_title = f"{project_title}（导入副本）"
+
+    objects: list[Any] = []
+
+    project = _instantiate(
+        Project,
+        project_row,
+        {"id": new_project_id, "title": project_title, "user_id": "local"},
+    )
+    objects.append(project)
+
+    for row in outline_rows:
+        objects.append(
+            _instantiate(
+                Outline,
+                row,
+                {"id": new_id(), "project_id": new_project_id},
+            )
+        )
+
+    for row in chapter_rows:
+        old_current_version_id = row.get("current_version_id")
+        objects.append(
+            _instantiate(
+                Chapter,
+                row,
+                {
+                    "id": chapter_map.get(str(row.get("id")), new_id()),
+                    "project_id": new_project_id,
+                    "current_version_id": (
+                        version_map.get(str(old_current_version_id))
+                        if old_current_version_id
+                        else None
+                    ),
+                },
+            )
+        )
+
+    for row in version_rows:
+        old_parent_id = row.get("parent_version_id")
+        old_chapter_id = row.get("chapter_id")
+        objects.append(
+            _instantiate(
+                ChapterVersion,
+                row,
+                {
+                    "id": version_map.get(str(row.get("id")), new_id()),
+                    "chapter_id": chapter_map.get(str(old_chapter_id), new_id()),
+                    "parent_version_id": (
+                        version_map.get(str(old_parent_id)) if old_parent_id else None
+                    ),
+                },
+            )
+        )
+
+    for row in review_rows:
+        old_chapter_id = row.get("chapter_id")
+        old_draft_version_id = row.get("draft_version_id")
+        old_fix_version_id = row.get("fix_version_id")
+        objects.append(
+            _instantiate(
+                ChapterReview,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "chapter_id": chapter_map.get(str(old_chapter_id), new_id()),
+                    "draft_version_id": (
+                        version_map.get(str(old_draft_version_id))
+                        if old_draft_version_id
+                        else None
+                    ),
+                    "fix_version_id": (
+                        version_map.get(str(old_fix_version_id))
+                        if old_fix_version_id
+                        else None
+                    ),
+                },
+            )
+        )
+
+    for row in fact_rows:
+        old_chapter_id = row.get("chapter_id")
+        old_version_id = row.get("chapter_version_id")
+        objects.append(
+            _instantiate(
+                FactEvent,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "chapter_id": (
+                        chapter_map.get(str(old_chapter_id)) if old_chapter_id else None
+                    ),
+                    "chapter_version_id": (
+                        version_map.get(str(old_version_id)) if old_version_id else None
+                    ),
+                },
+            )
+        )
+
+    for row in job_rows:
+        old_chapter_id = row.get("chapter_id")
+        status = str(row.get("status") or "unknown")
+        overrides: dict[str, Any] = {
+            "id": job_map.get(str(row.get("id")), new_id()),
+            "project_id": new_project_id,
+            "chapter_id": (
+                chapter_map.get(str(old_chapter_id)) if old_chapter_id else None
+            ),
+            # 幂等键属于原任务实例；副本中保留可能导致重复导入时唯一键冲突。
+            "idempotency_key": None,
+            "lease_owner": None,
+            "lease_until": None,
+        }
+        if status in {"queued", "running"}:
+            overrides["status"] = "cancelled"
+            overrides["error_message"] = "备份导入不会恢复后台执行；如仍需生成，请在界面中重新发起或重试。"
+        objects.append(_instantiate(Job, row, overrides))
+
+    for row in trace_rows:
+        old_chapter_id = row.get("chapter_id")
+        old_job_id = row.get("job_id")
+        objects.append(
+            _instantiate(
+                ModelTrace,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "chapter_id": (
+                        chapter_map.get(str(old_chapter_id)) if old_chapter_id else None
+                    ),
+                    "job_id": job_map.get(str(old_job_id)) if old_job_id else None,
+                },
+            )
+        )
+
+    try:
+        session.add_all(objects)
+        session.commit()
+        session.refresh(project)
+    except Exception as exc:  # noqa: BLE001 - 导入失败需要回滚并转成可展示错误
+        session.rollback()
+        raise BackupImportError(f"写入数据库失败：{exc}") from exc
+
+    return {
+        "project": project,
+        "counts": {
+            "outlines": len(outline_rows),
+            "chapters": len(chapter_rows),
+            "chapter_versions": len(version_rows),
+            "chapter_reviews": len(review_rows),
+            "fact_events": len(fact_rows),
+            "jobs": len(job_rows),
+            "model_traces": len(trace_rows),
+        },
+    }

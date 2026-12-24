@@ -47,8 +47,13 @@
         <section class="card">
           <div class="card-header">
             <h2>我的小说</h2>
-            <button id="refreshProjects" class="ghost" type="button">刷新</button>
+            <div class="card-header-actions">
+              <button id="importBackupBtn" class="ghost" type="button">导入备份</button>
+              <button id="refreshProjects" class="ghost" type="button">刷新</button>
+            </div>
           </div>
+          <input id="importBackupInput" type="file" accept=".json,application/json" hidden />
+          <div id="importBackupMessage" class="hint"></div>
           <div id="projectList" class="project-list">
             <p class="empty">暂无项目</p>
           </div>

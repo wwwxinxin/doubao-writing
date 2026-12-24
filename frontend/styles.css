@@ -130,6 +130,25 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.card-header-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.card-header-actions button {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+#importBackupMessage {
+  margin: 8px 0;
+}
+
+#importBackupMessage.error-text {
+  color: var(--danger);
 }
 
 label {
