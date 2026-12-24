@@ -566,6 +566,120 @@ def _recency_score(chapter_no: int | None, current_chapter_no: int | None) -> fl
     return max(0.0, 1.5 - gap * 0.15)
 
 
+def _split_content_chunks(content: str, chunk_size: int = 320) -> list[str]:
+    """把历史正文切成适合检索和注入的短片段。"""
+    text = re.sub(r"\s+", " ", content or "").strip()
+    if not text:
+        return []
+
+    paragraphs = [part.strip() for part in re.split(r"\n+", content) if part.strip()]
+    chunks: list[str] = []
+
+    for paragraph in paragraphs:
+        paragraph = re.sub(r"\s+", " ", paragraph).strip()
+        if len(paragraph) <= chunk_size + 80:
+            chunks.append(paragraph)
+            continue
+
+        sentences = re.findall(r"[^。！？!?；;]+[。！？!?；;]?", paragraph)
+        buffer = ""
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            if len(buffer) + len(sentence) <= chunk_size:
+                buffer += sentence
+                continue
+            if buffer:
+                chunks.append(buffer)
+            if len(sentence) <= chunk_size:
+                buffer = sentence
+            else:
+                for start in range(0, len(sentence), chunk_size - 60):
+                    piece = sentence[start : start + chunk_size]
+                    if piece:
+                        chunks.append(piece)
+                buffer = ""
+        if buffer:
+            chunks.append(buffer)
+
+    return [chunk for chunk in chunks if len(chunk) >= 24]
+
+
+def search_history_excerpts(
+    session: Session,
+    project_id: str,
+    current_chapter: Chapter,
+    query_terms: set[str],
+    query_text: str,
+    *,
+    max_chapters: int = 30,
+    max_items: int = 6,
+) -> dict[str, Any]:
+    """从较早章节正文中做无向量关键词片段检索。
+
+    紧邻上一章由“结尾续写”负责，因此这里跳过 current-1，避免同一内容重复占预算。
+    """
+    if not query_terms or current_chapter.chapter_no is None:
+        return {"lines": [], "candidates": 0, "scanned_chapters": 0}
+
+    chapters = session.exec(
+        select(Chapter)
+        .where(
+            Chapter.project_id == project_id,
+            Chapter.chapter_no < current_chapter.chapter_no - 1,
+        )
+        .order_by(desc(Chapter.chapter_no))
+        .limit(max_chapters)
+    ).all()
+
+    ranked: list[tuple[float, str]] = []
+    scanned = 0
+
+    for chapter in chapters:
+        version = get_latest_content_version(session, chapter.id)
+        if version is None or not version.content_md:
+            continue
+        scanned += 1
+
+        chapter_best: list[tuple[float, str]] = []
+        for chunk in _split_content_chunks(version.content_md):
+            chunk_terms = _query_terms(chunk)
+            overlap = len(query_terms & chunk_terms)
+            exact_bonus = 0.0
+            if len(query_text) >= 2:
+                # 蓝图/标题中的连续中文短语如果原样出现在片段里，通常是强相关召回。
+                for phrase in re.findall(r"[\u4e00-\u9fffA-Za-z0-9_]{3,20}", query_text):
+                    if phrase in chunk:
+                        exact_bonus += 1.2
+                        break
+
+            if overlap < 3 and exact_bonus == 0.0:
+                continue
+
+            score = (
+                min(6.0, overlap * 0.35)
+                + exact_bonus
+                + _recency_score(chapter.chapter_no, current_chapter.chapter_no)
+            )
+            line = (
+                f"- 第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》片段："
+                f"{chunk[:360]}"
+            )
+            chapter_best.append((score, line))
+
+        chapter_best.sort(key=lambda item: item[0], reverse=True)
+        ranked.extend(chapter_best[:2])
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    lines = [line for _, line in ranked[:max_items]]
+    return {
+        "lines": lines,
+        "candidates": len(ranked),
+        "scanned_chapters": scanned,
+    }
+
+
 def _fit_lines(lines: list[str], budget: int, item_max_chars: int) -> tuple[str, int, int]:
     selected: list[str] = []
     used = 0
@@ -682,27 +796,43 @@ def build_continuity_bundle(
     ranked_foreshadows.sort(key=lambda item: item[0], reverse=True)
     foreshadow_lines = [line for _, line in ranked_foreshadows]
 
-    fixed_chars = len(previous_tail or "") + 220
-    remaining_budget = max(500, max_chars - fixed_chars)
-    entity_budget = int(remaining_budget * 0.55)
-    foreshadow_budget = remaining_budget - entity_budget
+    history = search_history_excerpts(
+        session,
+        project_id,
+        chapter,
+        query_terms,
+        query_text,
+    )
+    history_lines = history["lines"]
 
-    entity_text, entity_included, entity_omitted = _fit_lines(
-        entity_lines, entity_budget, item_max_chars=520
-    )
-    foreshadow_text, foreshadow_included, foreshadow_omitted = _fit_lines(
-        foreshadow_lines, foreshadow_budget, item_max_chars=360
-    )
+    content_budget = max(500, max_chars - len(previous_tail or "") - 260)
+    weighted_sections = [
+        ("history", history_lines, 0.28, 380),
+        ("entity", entity_lines, 0.42, 520),
+        ("foreshadow", foreshadow_lines, 0.30, 360),
+    ]
+    active_weight = sum(weight for _, lines, weight, _ in weighted_sections if lines) or 1.0
+
+    fitted: dict[str, tuple[str, int, int]] = {}
+    for name, lines, weight, item_max_chars in weighted_sections:
+        budget = int(content_budget * weight / active_weight) if lines else 0
+        fitted[name] = _fit_lines(lines, budget, item_max_chars=item_max_chars)
+
+    history_text, history_included, history_omitted = fitted["history"]
+    entity_text, entity_included, entity_omitted = fitted["entity"]
+    foreshadow_text, foreshadow_included, foreshadow_omitted = fitted["foreshadow"]
 
     sections: list[str] = []
     if previous_tail:
         sections.append(previous_tail)
+    if history_text:
+        sections.append("相关历史正文片段：\n" + history_text)
     if entity_text:
         sections.append("实体状态卡：\n" + entity_text)
     if foreshadow_text:
         sections.append("未回收伏笔：\n" + foreshadow_text)
 
-    context = "\n\n".join(sections) if sections else "暂无已确认的跨章事实、状态变化或伏笔记录。"
+    context = "\n\n".join(sections) if sections else "暂无已确认的跨章事实、状态变化、伏笔或相关历史片段。"
     if len(context) > max_chars:
         context = context[: max_chars - 1] + "…"
 
@@ -710,13 +840,22 @@ def build_continuity_bundle(
         "max_chars": max_chars,
         "total_chars": len(context),
         "previous_tail_included": bool(previous_tail),
+        "history_scanned_chapters": history["scanned_chapters"],
+        "history_candidates": history["candidates"],
+        "history_included": history_included,
+        "history_omitted": history_omitted,
         "entity_candidates": len(entity_lines),
         "entity_included": entity_included,
         "entity_omitted": entity_omitted,
         "foreshadow_candidates": len(foreshadow_lines),
         "foreshadow_included": foreshadow_included,
         "foreshadow_omitted": foreshadow_omitted,
-        "truncated": entity_omitted > 0 or foreshadow_omitted > 0 or len(context) >= max_chars,
+        "truncated": (
+            history_omitted > 0
+            or entity_omitted > 0
+            or foreshadow_omitted > 0
+            or len(context) >= max_chars
+        ),
     }
     return {"context": context, "stats": stats}
 

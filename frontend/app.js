@@ -1446,6 +1446,7 @@ async function loadContinuityOverview() {
       const stats = context.context_stats || {};
       budgetEl.textContent =
         `本章注入约 ${stats.total_chars || 0}/${stats.max_chars || 6000} 字 · ` +
+        `历史片段 ${stats.history_included || 0}/${stats.history_candidates || 0} · ` +
         `实体 ${stats.entity_included || 0}/${stats.entity_candidates || 0} · ` +
         `伏笔 ${stats.foreshadow_included || 0}/${stats.foreshadow_candidates || 0}` +
         `${stats.truncated ? " · 已按预算裁剪" : ""}`;

@@ -354,10 +354,13 @@ def main() -> None:
 
         from app.database import Session as DbSession, engine
         from app.models import Chapter as ChapterModel
+        from app.models import ChapterVersion as ChapterVersionModel
         from app.services.fact_service import (
+            _query_terms,
             build_continuity_bundle,
             build_continuity_context,
             build_continuity_overview,
+            search_history_excerpts,
         )
 
         with DbSession(engine) as db_session:
@@ -386,6 +389,66 @@ def main() -> None:
             assert budget_bundle["stats"]["max_chars"] == 1200
             assert budget_bundle["stats"]["total_chars"] <= 1200
             assert "实体状态卡" in budget_bundle["context"]
+
+            older_chapter = ChapterModel(
+                project_id=project_id,
+                chapter_no=-1,
+                title="旧钥匙",
+                status="draft_ready",
+            )
+            nearby_chapter = ChapterModel(
+                project_id=project_id,
+                chapter_no=0,
+                title="近章结尾",
+                status="draft_ready",
+            )
+            db_session.add_all([older_chapter, nearby_chapter])
+            db_session.commit()
+            db_session.refresh(older_chapter)
+            db_session.refresh(nearby_chapter)
+
+            db_session.add_all(
+                [
+                    ChapterVersionModel(
+                        chapter_id=older_chapter.id,
+                        version_no=1,
+                        kind="ai_generated",
+                        content_md=(
+                            "雨夜里，林默把黄铜钥匙塞进外套内袋。"
+                            "钥匙边缘的刻痕和妹妹旧手机上的纹路完全一致。"
+                        ),
+                        content_hash="smoke-old-key",
+                    ),
+                    ChapterVersionModel(
+                        chapter_id=nearby_chapter.id,
+                        version_no=1,
+                        kind="ai_generated",
+                        content_md="近章只保留普通结尾，用来占用上一章结尾位置，不参与旧片段检索。",
+                        content_hash="smoke-nearby-tail",
+                    ),
+                ]
+            )
+            db_session.commit()
+
+            excerpt_result = search_history_excerpts(
+                db_session,
+                project_id,
+                db_chapter,
+                _query_terms("黄铜钥匙的刻痕"),
+                "黄铜钥匙的刻痕",
+            )
+            assert excerpt_result["scanned_chapters"] >= 1
+            assert excerpt_result["lines"]
+            assert any("黄铜钥匙" in line for line in excerpt_result["lines"])
+
+            excerpt_bundle = build_continuity_bundle(
+                db_session,
+                project_id,
+                db_chapter,
+                max_chars=2400,
+            )
+            assert excerpt_bundle["stats"]["history_candidates"] >= 1
+            assert "相关历史正文片段" in excerpt_bundle["context"]
 
         context_api = client.get(f"/api/chapters/{chapter_id}/context").json()
         assert context_api["context_stats"]["total_chars"] <= 6000
