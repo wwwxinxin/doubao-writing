@@ -34,6 +34,7 @@ from app.services import (
     blueprint_service,
     draft_service,
     fact_service,
+    generation_control,
     job_service,
     review_config_service,
     review_service,
@@ -383,6 +384,9 @@ async def stream_ai_draft(
         continuity_context=continuity_context,
     )
     blueprint_version_id = blueprint_version.id if blueprint_version else None
+    cancel_token = generation_control.register(chapter_id, "draft")
+    if cancel_token is None:
+        raise HTTPException(status_code=409, detail="该章节已有正在进行的生成任务")
 
     async def event_generator():
         started = time.perf_counter()
@@ -392,9 +396,11 @@ async def stream_ai_draft(
 
         try:
             async for delta in llm_gateway.chat_stream(messages, temperature=0.85):
+                cancel_token.raise_if_cancelled()
                 chunks.append(delta)
                 yield _sse("delta", {"text": delta})
 
+            cancel_token.raise_if_cancelled()
             content = "".join(chunks).strip()
             if not content:
                 raise RuntimeError("模型未返回有效正文")
@@ -434,6 +440,8 @@ async def stream_ai_draft(
                     "word_count": word_count,
                 },
             )
+        except generation_control.GenerationCancelled:
+            yield _sse("cancelled", {"message": "正文生成已取消，未保存完整版本。"})
         except Exception as exc:  # noqa: BLE001 - SSE 需要把错误发送给前端
             latency_ms = int((time.perf_counter() - started) * 1000)
             record_model_trace(
@@ -447,6 +455,8 @@ async def stream_ai_draft(
                 error_message=str(exc),
             )
             yield _sse("error", {"message": str(exc)})
+        finally:
+            generation_control.unregister(chapter_id, cancel_token)
 
     return StreamingResponse(
         event_generator(),
@@ -626,6 +636,9 @@ async def fix_chapter_stream(
     )
     blueprint_version_id = blueprint_version.id if blueprint_version else None
     review_id = review.id
+    cancel_token = generation_control.register(chapter_id, "fix")
+    if cancel_token is None:
+        raise HTTPException(status_code=409, detail="该章节已有正在进行的生成任务")
 
     async def event_generator():
         started = time.perf_counter()
@@ -634,9 +647,11 @@ async def fix_chapter_stream(
 
         try:
             async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
+                cancel_token.raise_if_cancelled()
                 chunks.append(delta)
                 yield _sse("delta", {"text": delta})
 
+            cancel_token.raise_if_cancelled()
             content = "".join(chunks).strip()
             if not content:
                 raise RuntimeError("模型未返回有效修复稿")
@@ -685,6 +700,8 @@ async def fix_chapter_stream(
                     "review_id": review_id,
                 },
             )
+        except generation_control.GenerationCancelled:
+            yield _sse("cancelled", {"message": "修复生成已取消，未保存新的修复版本。"})
         except Exception as exc:  # noqa: BLE001 - SSE 错误需要发送到前端
             record_model_trace(
                 project_id=chapter.project_id,
@@ -697,6 +714,8 @@ async def fix_chapter_stream(
                 error_message=str(exc),
             )
             yield _sse("error", {"message": str(exc)})
+        finally:
+            generation_control.unregister(chapter_id, cancel_token)
 
     return StreamingResponse(
         event_generator(),
@@ -743,19 +762,31 @@ async def auto_fix_stream(
         raise HTTPException(status_code=404, detail="项目不存在")
 
     blueprint_version_id = blueprint_version.id if blueprint_version else None
+    cancel_token = generation_control.register(chapter_id, "auto_fix")
+    if cancel_token is None:
+        raise HTTPException(status_code=409, detail="该章节已有正在进行的生成任务")
 
     async def event_generator():
-        async for event, data in auto_fix_service.run_auto_fix_loop(
-            chapter_id=chapter_id,
-            project_id=chapter.project_id,
-            blueprint=blueprint_data,
-            blueprint_version_id=blueprint_version_id,
-            l1_markdown=l1.content_md or "",
-            l2_markdown=l2.content_md or "",
-            max_fix_rounds=max_fix_rounds,
-            fix_scope=fix_scope,
-        ):
-            yield _sse(event, data)
+        try:
+            async for event, data in auto_fix_service.run_auto_fix_loop(
+                chapter_id=chapter_id,
+                project_id=chapter.project_id,
+                blueprint=blueprint_data,
+                blueprint_version_id=blueprint_version_id,
+                l1_markdown=l1.content_md or "",
+                l2_markdown=l2.content_md or "",
+                max_fix_rounds=max_fix_rounds,
+                fix_scope=fix_scope,
+                cancel_token=cancel_token,
+            ):
+                yield _sse(event, data)
+        except generation_control.GenerationCancelled:
+            yield _sse(
+                "cancelled",
+                {"message": "自动审稿修复已取消；已完成的修复版本会保留。"},
+            )
+        finally:
+            generation_control.unregister(chapter_id, cancel_token)
 
     return StreamingResponse(
         event_generator(),
@@ -766,6 +797,20 @@ async def auto_fix_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/{chapter_id}/generation/cancel")
+async def cancel_generation(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+    token = generation_control.request_cancel(chapter_id)
+    if token is None:
+        return {"cancelled": False, "message": "当前没有进行中的生成任务"}
+    return {"cancelled": True, "operation": token.operation}
 
 
 @router.get("/{chapter_id}/versions", response_model=list[ChapterVersionRead])

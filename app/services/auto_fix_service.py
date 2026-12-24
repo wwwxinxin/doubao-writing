@@ -14,6 +14,7 @@ from app.models import Chapter, Project
 from app.services import (
     draft_service,
     fact_service,
+    generation_control,
     review_config_service,
     review_service,
 )
@@ -129,6 +130,7 @@ async def run_auto_fix_loop(
     l2_markdown: str,
     max_fix_rounds: int = 2,
     fix_scope: str = "blocker_major",
+    cancel_token: generation_control.CancelToken | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """运行“审稿 → 流式修复 → 复审”循环。
 
@@ -153,6 +155,9 @@ async def run_auto_fix_loop(
             )
 
             for fix_round in range(max_fix_rounds + 1):
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
+
                 yield "review_start", {
                     "chapter_id": chapter_id,
                     "fix_count": fix_count,
@@ -168,6 +173,8 @@ async def run_auto_fix_loop(
                     continuity_context=continuity_context,
                 )
                 yield "review", review_data
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
 
                 actionable_issues, skipped_issue_count = (
                     review_service.select_actionable_issues(review_data, fix_scope)
@@ -256,11 +263,19 @@ async def run_auto_fix_loop(
                     "skipped_issue_count": skipped_issue_count,
                 }
 
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
+
                 started = time.perf_counter()
                 chunks: list[str] = []
                 async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
+                    if cancel_token is not None:
+                        cancel_token.raise_if_cancelled()
                     chunks.append(delta)
                     yield "delta", {"text": delta}
+
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
 
                 content = "".join(chunks).strip()
                 if not content:
@@ -301,5 +316,7 @@ async def run_auto_fix_loop(
 
             raise AutoFixLoopError("自动修复循环异常结束")
 
+    except generation_control.GenerationCancelled:
+        raise
     except Exception as exc:  # noqa: BLE001 - SSE 需要把错误发送给前端
         yield "error", {"message": str(exc)}

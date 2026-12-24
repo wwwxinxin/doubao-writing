@@ -530,6 +530,26 @@ def main() -> None:
         )
         assert invalid_scope_response.status_code == 422
 
+        idle_cancel_response = client.post(
+            f"/api/chapters/{chapter_id}/generation/cancel"
+        )
+        assert idle_cancel_response.status_code == 200
+        assert idle_cancel_response.json()["cancelled"] is False
+
+        from app.services import generation_control
+
+        cancel_token = generation_control.register("cancel-smoke", "test")
+        assert cancel_token is not None
+        assert generation_control.register("cancel-smoke", "test") is None
+        assert generation_control.request_cancel("cancel-smoke") is cancel_token
+        try:
+            cancel_token.raise_if_cancelled()
+            raise AssertionError("取消令牌应当抛出异常")
+        except generation_control.GenerationCancelled:
+            pass
+        finally:
+            generation_control.unregister("cancel-smoke", cancel_token)
+
         review_config_response = client.put(
             f"/api/projects/{project_id}/review-config",
             json={

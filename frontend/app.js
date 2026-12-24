@@ -38,6 +38,7 @@ const state = {
   jobHistoryOpen: false,
   jobs: [],
   draftStreaming: false,
+  generationStopping: false,
   review: null,
   reviewLoading: false,
   reviewConfig: null,
@@ -281,6 +282,7 @@ async function selectProject(projectId) {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.generationStopping = false;
   state.facts = [];
   state.factLoading = false;
   state.continuityOverview = null;
@@ -367,6 +369,7 @@ async function selectChapter(chapterId) {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.generationStopping = false;
   state.facts = [];
   state.factLoading = false;
   stopBlueprintPolling();
@@ -468,6 +471,7 @@ function resetBlueprintUI() {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.generationStopping = false;
   state.facts = [];
   state.factLoading = false;
   stopBlueprintPolling();
@@ -847,6 +851,7 @@ async function consumeChapterStream(response, editor, onEvent = null) {
   const decoder = new TextDecoder();
   let buffer = "";
   let doneData = null;
+  let cancelledData = null;
 
   const handleBlock = (block) => {
     const lines = block.split(/\r?\n/);
@@ -866,6 +871,8 @@ async function consumeChapterStream(response, editor, onEvent = null) {
       editor.scrollTop = editor.scrollHeight;
     } else if (event === "done") {
       doneData = data;
+    } else if (event === "cancelled") {
+      cancelledData = data;
     } else if (event === "error") {
       throw new Error(data.message || "生成失败");
     }
@@ -883,8 +890,29 @@ async function consumeChapterStream(response, editor, onEvent = null) {
   }
 
   if (buffer.trim()) handleBlock(buffer);
+  if (cancelledData) {
+    return { cancelled: true, ...cancelledData };
+  }
   if (!doneData) throw new Error("正文流提前结束，未收到保存完成事件");
   return doneData;
+}
+
+async function stopActiveGeneration() {
+  if (!state.currentChapter || state.generationStopping) return;
+  if (!state.draftStreaming && !state.fixStreaming) return;
+
+  state.generationStopping = true;
+  updateReviewButtons();
+  try {
+    await request(
+      `/api/chapters/${state.currentChapter.id}/generation/cancel`,
+      { method: "POST" }
+    );
+  } catch (error) {
+    state.generationStopping = false;
+    updateReviewButtons();
+    window.alert(error.message);
+  }
 }
 
 async function generateDraft() {
@@ -915,6 +943,16 @@ async function generateDraft() {
     );
     const data = await consumeChapterStream(response, editor);
 
+    if (data.cancelled) {
+      state.chapterDirty = true;
+      setInlineStatus(
+        "saveStatus",
+        data.message || "已停止生成；当前片段未保存为新版本，可手动保存。",
+        "warning"
+      );
+      return;
+    }
+
     state.chapterDirty = false;
     setInlineStatus(
       "saveStatus",
@@ -930,6 +968,7 @@ async function generateDraft() {
     window.alert(error.message);
   } finally {
     state.draftStreaming = false;
+    state.generationStopping = false;
     $("saveChapter").disabled = false;
     renderBlueprint();
     updateReviewButtons();
@@ -946,6 +985,7 @@ function resetReviewUI() {
   state.review = null;
   state.reviewLoading = false;
   state.fixStreaming = false;
+  state.generationStopping = false;
   $("reviewSummary").textContent = "尚未审稿";
   $("reviewPanel").classList.add("hidden");
   $("reviewIssues").innerHTML = "";
@@ -978,6 +1018,14 @@ function updateReviewButtons() {
   $("autoFixDraftBtn").textContent = state.fixStreaming
     ? "自动审稿修复中…"
     : "自动审稿修复（最多2轮）";
+
+  const generationActive = state.draftStreaming || state.fixStreaming;
+  document.querySelectorAll(".stop-generation-btn").forEach((button) => {
+    button.classList.toggle("hidden", !generationActive);
+    button.disabled = state.generationStopping;
+    button.textContent = state.generationStopping ? "正在停止…" : "停止生成";
+  });
+
   updateFactButton();
 }
 
@@ -1157,6 +1205,16 @@ async function fixDraft() {
     );
     const data = await consumeChapterStream(response, editor);
 
+    if (data.cancelled) {
+      state.chapterDirty = true;
+      setInlineStatus(
+        "saveStatus",
+        data.message || "已停止修复；当前片段未保存为新版本，可手动保存。",
+        "warning"
+      );
+      return;
+    }
+
     setInlineStatus(
       "saveStatus",
       `AI 修复稿已保存为 v${data.version_no} · ${data.word_count} 字`,
@@ -1171,6 +1229,7 @@ async function fixDraft() {
     window.alert(error.message);
   } finally {
     state.fixStreaming = false;
+  state.generationStopping = false;
     $("saveChapter").disabled = false;
     updateReviewButtons();
   }
@@ -1231,6 +1290,19 @@ async function runAutoFixLoop() {
       }
     });
 
+    if (finalData?.cancelled) {
+      state.chapterDirty = true;
+      setInlineStatus(
+        "saveStatus",
+        finalData.message || "已停止自动审稿修复；已完成并保存的修复版本会保留。",
+        "warning"
+      );
+      if (state.currentChapter) {
+        await loadReviews(state.currentChapter.id);
+      }
+      return;
+    }
+
     const reasonText = {
       passed: `自动闭环完成：第 ${finalData.round_no} 轮审稿通过，共修复 ${finalData.fix_count} 轮。`,
       no_actionable_issues: `自动闭环结束：第 ${finalData.round_no} 轮未发现需要修复的问题。`,
@@ -1265,6 +1337,7 @@ async function runAutoFixLoop() {
     window.alert(error.message);
   } finally {
     state.fixStreaming = false;
+  state.generationStopping = false;
     $("saveChapter").disabled = false;
     updateReviewButtons();
   }
@@ -1814,6 +1887,9 @@ $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("ma
 $("chapterForm").addEventListener("submit", createChapter);
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
+document.querySelectorAll(".stop-generation-btn").forEach((button) => {
+  button.addEventListener("click", stopActiveGeneration);
+});
 $("reviewDraftBtn").addEventListener("click", runReview);
 $("reviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("saveReviewConfigBtn").addEventListener("click", saveReviewConfig);

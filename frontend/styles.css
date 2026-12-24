@@ -758,6 +758,17 @@ button:disabled {
   max-height: 360px;
 }
 
+.stop-generation-btn {
+  border-color: #dc2626;
+  color: #b91c1c;
+  background: #fff5f5;
+}
+
+.stop-generation-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .review-config-panel {
   margin: 8px 0 12px;
   padding: 12px;
