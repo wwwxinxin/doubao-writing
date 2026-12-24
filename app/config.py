@@ -1,11 +1,26 @@
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+
+def _resolve_app_home() -> Path:
+    override = os.environ.get("DOUBAO_HOME")
+    if override:
+        return Path(override).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        # PyInstaller 打包后，可写数据库和 .env 放在 exe 同级目录，
+        # 不能放在临时解压目录 sys._MEIPASS。
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+APP_HOME = _resolve_app_home()
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_HOME))
+DATA_DIR = APP_HOME / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_DB_PATH = (DATA_DIR / "doubao_writing.db").as_posix()
@@ -23,7 +38,7 @@ class Settings(BaseSettings):
     model_timeout: int = 120
 
     model_config = SettingsConfigDict(
-        env_file=BASE_DIR / ".env",
+        env_file=APP_HOME / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )

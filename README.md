@@ -63,6 +63,20 @@ pip install -r requirements.txt
 python run_desktop.py
 ```
 
+如果默认端口 `8765` 被占用，启动器会自动尝试后续端口。
+
+### 打包 Windows 可执行目录
+
+在项目根目录执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+```
+
+也可以直接双击 `scripts\build_windows.bat`。
+
+产物位于 `dist\DoubaoWriting\`，双击其中的 `DoubaoWriting.exe` 即可运行。打包版的数据库、日志和 `.env` 都放在 exe 同级目录；升级时保留 `data` 文件夹和 `.env`。当前为控制台模式，便于查看本地服务日志，关闭控制台窗口即停止服务。
+
 ## 模型配置
 
 复制环境变量模板：
