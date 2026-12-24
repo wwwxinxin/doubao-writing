@@ -981,6 +981,69 @@ def main() -> None:
         )
         assert empty_import.status_code == 400, empty_import.text
 
+        merge_target = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "合并目标章"},
+        )
+        assert merge_target.status_code == 201, merge_target.text
+        merge_target_id = merge_target.json()["id"]
+        merge_source = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "被误拆的后半章"},
+        )
+        assert merge_source.status_code == 201, merge_source.text
+        merge_source_id = merge_source.json()["id"]
+
+        client.put(
+            f"/api/chapters/{merge_target_id}/content",
+            json={"content_md": "前半段正文。", "label": "手动保存"},
+        )
+        client.put(
+            f"/api/chapters/{merge_source_id}/content",
+            json={"content_md": "后半段正文。", "label": "手动保存"},
+        )
+
+        from sqlmodel import Session as MergeDbSession, select as merge_db_select
+
+        from app.database import engine as merge_db_engine
+        from app.models import FactEvent as MergeFactEvent
+
+        with MergeDbSession(merge_db_engine) as db:
+            db.add(
+                MergeFactEvent(
+                    project_id=project_id,
+                    chapter_id=merge_source_id,
+                    event_type="fact",
+                    content="合并迁移事实",
+                )
+            )
+            db.commit()
+
+        merge_response = client.post(
+            f"/api/chapters/{merge_source_id}/merge-into/{merge_target_id}"
+        )
+        assert merge_response.status_code == 200, merge_response.text
+        merge_data = merge_response.json()
+        assert merge_data["target_chapter_id"] == merge_target_id
+        assert merge_data["version_no"] == 2
+
+        merged_content = client.get(f"/api/chapters/{merge_target_id}/content").json()
+        assert "前半段正文" in merged_content["content_md"]
+        assert "被误拆的后半章" in merged_content["content_md"]
+        assert "后半段正文" in merged_content["content_md"]
+        assert client.get(f"/api/chapters/{merge_source_id}").status_code == 404
+
+        with MergeDbSession(merge_db_engine) as db:
+            migrated_fact = db.exec(
+                merge_db_select(MergeFactEvent).where(
+                    MergeFactEvent.project_id == project_id,
+                    MergeFactEvent.content == "合并迁移事实",
+                )
+            ).first()
+            assert migrated_fact is not None
+            assert migrated_fact.chapter_id == merge_target_id
+            assert migrated_fact.chapter_version_id is None
+
         delete_chapter = client.post(
             f"/api/chapters/project/{project_id}",
             json={"title": "待删除章节"},

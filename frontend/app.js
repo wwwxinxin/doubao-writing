@@ -476,19 +476,33 @@ function renderChapters() {
   }
 
   list.innerHTML = state.chapters
-    .map((chapter) => {
+    .map((chapter, index) => {
       const active = state.currentChapter?.id === chapter.id ? "active" : "";
+      const previousChapter = index > 0 ? state.chapters[index - 1] : null;
+      const mergeAction = previousChapter
+        ? `<span
+             class="chapter-merge"
+             role="button"
+             tabindex="0"
+             data-merge-source-id="${chapter.id}"
+             data-merge-target-id="${previousChapter.id}"
+             title="合并到上一章"
+           >合并</span>`
+        : "";
       return `
         <button class="chapter-item ${active}" data-chapter-id="${chapter.id}">
           <span class="chapter-title-row">
             <span class="item-title">第 ${chapter.chapter_no} 章 · ${escapeHtml(chapter.title || "未命名")}</span>
-            <span
-              class="chapter-delete"
-              role="button"
-              tabindex="0"
-              data-delete-chapter-id="${chapter.id}"
-              title="删除章节"
-            >删除</span>
+            <span class="chapter-actions">
+              ${mergeAction}
+              <span
+                class="chapter-delete"
+                role="button"
+                tabindex="0"
+                data-delete-chapter-id="${chapter.id}"
+                title="删除章节"
+              >删除</span>
+            </span>
           </span>
           <span class="item-meta">${chapter.word_count || 0} 字 · ${escapeHtml(chapter.status)}</span>
         </button>
@@ -498,7 +512,7 @@ function renderChapters() {
 
   list.querySelectorAll("[data-chapter-id]").forEach((button) => {
     button.addEventListener("click", (event) => {
-      if (event.target.closest("[data-delete-chapter-id]")) return;
+      if (event.target.closest("[data-delete-chapter-id],[data-merge-source-id]")) return;
       selectChapter(button.dataset.chapterId);
     });
   });
@@ -512,6 +526,21 @@ function renderChapters() {
     deleteButton.addEventListener("click", handleDelete);
     deleteButton.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") handleDelete(event);
+    });
+  });
+
+  list.querySelectorAll("[data-merge-source-id]").forEach((mergeButton) => {
+    const handleMerge = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      mergeChapterIntoPrevious(
+        mergeButton.dataset.mergeSourceId,
+        mergeButton.dataset.mergeTargetId
+      );
+    };
+    mergeButton.addEventListener("click", handleMerge);
+    mergeButton.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") handleMerge(event);
     });
   });
 }
@@ -551,6 +580,40 @@ async function deleteChapter(chapterId) {
     resetChapterPanel();
   }
   await loadChapters();
+}
+
+async function mergeChapterIntoPrevious(sourceId, targetId) {
+  const source = state.chapters.find((item) => item.id === sourceId);
+  const target = state.chapters.find((item) => item.id === targetId);
+  if (!source || !target) return;
+
+  const involvesCurrent = [sourceId, targetId].includes(state.currentChapter?.id);
+  if (involvesCurrent && state.chapterDirty) {
+    window.alert("当前章节有未保存修改，请先保存或撤销修改后再合并。");
+    return;
+  }
+
+  if (!window.confirm(
+    `确定把“第 ${source.chapter_no} 章 · ${source.title || "未命名"}”合并到` +
+    `“第 ${target.chapter_no} 章 · ${target.title || "未命名"}”吗？\n\n` +
+    "合并后会生成新的目标章节版本，源章节及其审稿记录将被删除；" +
+    "源章节事实会迁移到目标章节，任务历史保留但解除关联。"
+  )) {
+    return;
+  }
+
+  try {
+    await request(`/api/chapters/${sourceId}/merge-into/${targetId}`, {
+      method: "POST",
+    });
+  } catch (error) {
+    window.alert(error.message);
+    return;
+  }
+
+  state.chapterDirty = false;
+  await loadChapters();
+  await selectChapter(targetId);
 }
 
 function highlightSearchText(text, query) {

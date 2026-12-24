@@ -41,6 +41,7 @@ from app.schemas import (
 from app.services import (
     auto_fix_service,
     blueprint_service,
+    chapter_merge_service,
     draft_service,
     fact_service,
     generation_control,
@@ -108,6 +109,20 @@ def _finish_generation_job(
             )
 
 
+def _ensure_chapter_not_running(session: Session, chapter_id: str) -> None:
+    if generation_control.get_active(chapter_id) is not None:
+        raise HTTPException(status_code=409, detail="该章节正在生成，请先停止任务后再操作")
+
+    active_job = session.exec(
+        select(Job).where(
+            Job.chapter_id == chapter_id,
+            Job.status.in_(["queued", "running"]),
+        )
+    ).first()
+    if active_job is not None:
+        raise HTTPException(status_code=409, detail="该章节存在排队中或运行中的任务，请先取消或等待结束")
+
+
 @router.get("/project/{project_id}", response_model=list[ChapterRead])
 def list_chapters(project_id: str, session: Session = Depends(get_session)):
     statement = (
@@ -154,17 +169,7 @@ def delete_chapter(chapter_id: str, session: Session = Depends(get_session)):
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
 
-    if generation_control.get_active(chapter_id) is not None:
-        raise HTTPException(status_code=409, detail="该章节正在生成，请先停止任务后再删除")
-
-    active_job = session.exec(
-        select(Job).where(
-            Job.chapter_id == chapter_id,
-            Job.status.in_(["queued", "running"]),
-        )
-    ).first()
-    if active_job is not None:
-        raise HTTPException(status_code=409, detail="该章节存在排队中或运行中的任务，请先取消或等待结束")
+    _ensure_chapter_not_running(session, chapter_id)
 
     versions = session.exec(
         select(ChapterVersion).where(ChapterVersion.chapter_id == chapter_id)
@@ -200,6 +205,32 @@ def delete_chapter(chapter_id: str, session: Session = Depends(get_session)):
     session.delete(chapter)
     session.commit()
     return {"deleted": True, "chapter_id": chapter_id}
+
+
+@router.post("/{source_id}/merge-into/{target_id}")
+def merge_chapters(
+    source_id: str,
+    target_id: str,
+    session: Session = Depends(get_session),
+):
+    source = session.get(Chapter, source_id)
+    target = session.get(Chapter, target_id)
+    if source is None or target is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    _ensure_chapter_not_running(session, source_id)
+    _ensure_chapter_not_running(session, target_id)
+
+    try:
+        result = chapter_merge_service.merge_adjacent_chapters(
+            session,
+            source_id=source_id,
+            target_id=target_id,
+        )
+    except chapter_merge_service.ChapterMergeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return result
 
 
 @router.get("/{chapter_id}", response_model=ChapterRead)
