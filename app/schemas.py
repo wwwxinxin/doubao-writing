@@ -57,9 +57,14 @@ class ProjectRead(BaseModel):
 
 class ReverseAnalysisReportSummary(BaseModel):
     id: str
+    title: str
     prompt_version: str
     stats: dict[str, int] = {}
     created_at: datetime
+
+
+class ReverseAnalysisReportUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
 
 
 class ReverseAnalysisReportRead(ReverseAnalysisReportSummary):

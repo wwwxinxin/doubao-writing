@@ -466,7 +466,10 @@
               <option value="">暂无报告</option>
             </select>
           </label>
-          <button id="deleteReverseAnalysisReportBtn" class="ghost danger" type="button" disabled>删除当前报告</button>
+          <span class="reverse-analysis-toolbar-actions">
+            <button id="renameReverseAnalysisReportBtn" class="ghost" type="button" disabled>重命名</button>
+            <button id="deleteReverseAnalysisReportBtn" class="ghost danger" type="button" disabled>删除</button>
+          </span>
         </div>
         <p id="reverseAnalysisMeta" class="hint"></p>
         <pre id="reverseAnalysisContent" class="reverse-analysis-content">点击“生成新报告”后，将基于章节回顾、事实和伏笔资料生成分析。</pre>

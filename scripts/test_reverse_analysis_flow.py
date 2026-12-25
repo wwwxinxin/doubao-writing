@@ -83,6 +83,7 @@ def main() -> None:
         assert data["stats"]["chapter_count"] == 1
         assert data["stats"]["recap_count"] == 1
         assert data["usage"]["total_tokens"] == 409
+        assert data["title"]
         report_id = data["id"]
 
         listing = client.get(f"/api/projects/{ready_id}/reverse-analysis/reports")
@@ -90,12 +91,27 @@ def main() -> None:
         summaries = listing.json()
         assert len(summaries) == 1
         assert summaries[0]["id"] == report_id
+        assert summaries[0]["title"] == data["title"]
         assert "markdown" not in summaries[0]
+
+        renamed = client.patch(
+            f"/api/projects/{ready_id}/reverse-analysis/reports/{report_id}",
+            json={"title": "主线结构分析 v1"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["title"] == "主线结构分析 v1"
+
+        invalid_name = client.patch(
+            f"/api/projects/{ready_id}/reverse-analysis/reports/{report_id}",
+            json={"title": "   "},
+        )
+        assert invalid_name.status_code == 422
 
         detail = client.get(
             f"/api/projects/{ready_id}/reverse-analysis/reports/{report_id}"
         )
         assert detail.status_code == 200, detail.text
+        assert detail.json()["title"] == "主线结构分析 v1"
         assert "反向拆书报告" in detail.json()["markdown"]
 
         with Session(engine) as session:
@@ -111,6 +127,7 @@ def main() -> None:
                 )
             ).one()
             assert "废弃地铁站" in imported_report.content_md
+            assert imported_report.title == "主线结构分析 v1"
             assert imported_report.prompt_version == "reverse_analysis_v1"
 
         deleted = client.delete(

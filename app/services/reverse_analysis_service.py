@@ -140,6 +140,7 @@ def report_to_dict(report: ReverseAnalysisReport, *, include_content: bool = Tru
 
     data: dict[str, Any] = {
         "id": report.id,
+        "title": (report.title or "").strip() or "AI 拆书报告",
         "prompt_version": report.prompt_version,
         "stats": stats,
         "created_at": report.created_at,
@@ -170,6 +171,18 @@ def get_report(
             ReverseAnalysisReport.project_id == project_id,
         )
     ).first()
+
+
+def rename_report(
+    session: Session,
+    report: ReverseAnalysisReport,
+    title: str,
+) -> ReverseAnalysisReport:
+    report.title = title.strip()
+    session.add(report)
+    session.commit()
+    session.refresh(report)
+    return report
 
 
 def delete_report(session: Session, report: ReverseAnalysisReport) -> None:
@@ -236,6 +249,7 @@ async def generate_reverse_analysis(
 
     report = ReverseAnalysisReport(
         project_id=project.id,
+        title=f"AI 拆书报告 {time.strftime('%Y-%m-%d %H:%M')}",
         prompt_version=ReverseAnalysisAgent.prompt_version,
         content_md=markdown,
         stats_json=json.dumps(stats, ensure_ascii=False),

@@ -50,6 +50,16 @@ def _ensure_legacy_columns() -> None:
                     text("ALTER TABLE jobs ADD COLUMN checkpoint_json TEXT DEFAULT '{}'")
                 )
 
+        if "reverse_analysis_reports" in table_names:
+            report_columns = {
+                column["name"]
+                for column in inspector.get_columns("reverse_analysis_reports")
+            }
+            if "title" not in report_columns:
+                connection.execute(
+                    text("ALTER TABLE reverse_analysis_reports ADD COLUMN title TEXT")
+                )
+
 
 def get_session() -> Generator[Session, None, None]:
     with Session(engine) as session:

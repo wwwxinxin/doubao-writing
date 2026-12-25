@@ -18,6 +18,7 @@ from app.schemas import (
     ReviewConfigUpdate,
     ReverseAnalysisReportRead,
     ReverseAnalysisReportSummary,
+    ReverseAnalysisReportUpdate,
     ReverseAnalysisResponse,
 )
 from app.services import (
@@ -301,6 +302,28 @@ def get_reverse_analysis_report(
     report = reverse_analysis_service.get_report(session, project_id, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="拆书报告不存在")
+    return reverse_analysis_service.report_to_dict(report)
+
+
+@router.patch(
+    "/{project_id}/reverse-analysis/reports/{report_id}",
+    response_model=ReverseAnalysisReportRead,
+)
+def rename_reverse_analysis_report(
+    project_id: str,
+    report_id: str,
+    payload: ReverseAnalysisReportUpdate,
+    session: Session = Depends(get_session),
+):
+    if not session.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    report = reverse_analysis_service.get_report(session, project_id, report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="拆书报告不存在")
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="报告名称不能为空")
+    report = reverse_analysis_service.rename_report(session, report, title)
     return reverse_analysis_service.report_to_dict(report)
 
 

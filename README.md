@@ -106,7 +106,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 
 导入外部稿件并生成章节回顾、事实账本后，可点击顶部“拆书资料包”导出聚合 Markdown。资料包包含章节清单、规划摘要、章节回顾、字数、实体当前状态、伏笔生命周期和已确认事实时间线；它不重复塞入完整正文，适合快速梳理原作结构、情节推进、伏笔埋设与回收。需要原文时另行导出 Markdown 合集或单章 Markdown。
 
-点击“AI 拆书分析”会打开报告弹窗并加载历史记录；点击“生成新报告”后，才会把同类聚合资料发送给当前配置的模型，生成主线卖点、阶段划分、节奏钩子、人物成长、伏笔脉络和后续补全建议。每份报告都会保存到本机数据库，可切换历史版本、下载 Markdown 或删除，并随完整 JSON 备份导入导出。若项目还没有章节摘要、回顾、实体、伏笔或事实，生成接口会返回明确提示而不会调用模型。对应接口包括 `POST /api/projects/{project_id}/reverse-analysis/generate`、`GET /api/projects/{project_id}/reverse-analysis/reports`、`GET/DELETE /api/projects/{project_id}/reverse-analysis/reports/{report_id}`。
+点击“AI 拆书分析”会打开报告弹窗并加载历史记录；点击“生成新报告”后，才会把同类聚合资料发送给当前配置的模型，生成主线卖点、阶段划分、节奏钩子、人物成长、伏笔脉络和后续补全建议。每份报告都会保存到本机数据库，可切换历史版本、重命名、下载 Markdown 或删除，并随完整 JSON 备份导入导出。若项目还没有章节摘要、回顾、实体、伏笔或事实，生成接口会返回明确提示而不会调用模型。对应接口包括 `POST /api/projects/{project_id}/reverse-analysis/generate`、`GET /api/projects/{project_id}/reverse-analysis/reports`、`GET/PATCH/DELETE /api/projects/{project_id}/reverse-analysis/reports/{report_id}`。
 
 ## 模型配置
 

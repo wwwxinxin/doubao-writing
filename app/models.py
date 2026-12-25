@@ -145,6 +145,7 @@ class ReverseAnalysisReport(SQLModel, table=True):
 
     id: str = Field(default_factory=new_id, primary_key=True)
     project_id: str = Field(index=True)
+    title: str | None = Field(default=None, index=True)
     prompt_version: str = Field(default="reverse_analysis_v1", index=True)
     content_md: str
     stats_json: str = Field(default="{}")

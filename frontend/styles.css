@@ -1547,6 +1547,11 @@ button:disabled {
   width: 100%;
 }
 
+.reverse-analysis-toolbar-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .reverse-analysis-toolbar .danger {
   color: #b91c1c;
 }
