@@ -1790,6 +1790,7 @@ async function toggleChapterLock() {
     renderChapterLock();
     renderBlueprint();
     updateReviewButtons();
+    renderJobHistory();
     if (!$("versionHistoryPanel").classList.contains("hidden")) {
       await loadVersionHistory();
     }
@@ -2192,14 +2193,18 @@ function renderJobHistory() {
     const generationAction = generationActionMap[job.job_type] || "";
     const generationTerminal = ["failed", "cancelled"].includes(job.status);
     const generationBusy = state.draftStreaming || state.fixStreaming;
+    const chapterLocked = Boolean(state.currentChapter?.locked);
     const canRegenerate =
       generationAction &&
       generationTerminal &&
       !generationBusy &&
+      !chapterLocked &&
       (generationAction !== "fix" || Boolean(state.review?.issues?.length));
     let recoveryHint = "";
 
-    if (generationAction && job.error_code === "SERVER_RESTARTED") {
+    if (generationAction && chapterLocked) {
+      recoveryHint = "章节已锁定，不能重新发起正文或修复生成；请先解锁章节。";
+    } else if (generationAction && job.error_code === "SERVER_RESTARTED") {
       recoveryHint = "服务重启后不会自动续跑；若浏览器保留了中断片段，可先在编辑器恢复并手动保存，也可以重新发起生成。";
     } else if (generationAction && job.status === "cancelled") {
       recoveryHint = "已停止的生成不会保存未完成版本；当前片段可手动保存，或重新发起生成。";
