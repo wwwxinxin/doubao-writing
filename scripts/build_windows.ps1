@@ -17,17 +17,26 @@ uv run python -m compileall app run_desktop.py
 Write-Host "[3/3] 使用 PyInstaller 打包..." -ForegroundColor Cyan
 $DistDir = Join-Path $ProjectRoot "dist"
 $AppDir = Join-Path $DistDir "DoubaoWriting"
+$IconPath = Join-Path $ProjectRoot "assets\icon.ico"
 
-uv run --with pyinstaller pyinstaller `
-    --noconfirm `
-    --clean `
-    --console `
-    --name DoubaoWriting `
-    --add-data "frontend;frontend" `
-    --collect-submodules app `
-    --collect-all uvicorn `
-    --collect-all sqlmodel `
-    run_desktop.py
+if (-not (Test-Path $IconPath)) {
+    & (Join-Path $PSScriptRoot "generate_icon.ps1")
+}
+
+$PyInstallerArgs = @(
+    "run_desktop.py",
+    "--noconfirm",
+    "--clean",
+    "--console",
+    "--name", "DoubaoWriting",
+    "--icon", $IconPath,
+    "--add-data", "frontend;frontend",
+    "--collect-submodules", "app",
+    "--collect-all", "uvicorn",
+    "--collect-all", "sqlmodel"
+)
+
+uv run --with pyinstaller pyinstaller @PyInstallerArgs
 
 $EnvExample = Join-Path $ProjectRoot ".env.example"
 if (Test-Path $EnvExample) {
