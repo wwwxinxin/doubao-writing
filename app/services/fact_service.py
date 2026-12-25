@@ -125,6 +125,65 @@ def replace_proposed_for_version(
         session.delete(event)
 
 
+def _identity_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def _event_identity(
+    event_type: str,
+    entity_name: str | None,
+    content: str,
+    foreshadow_key: str | None = None,
+) -> tuple[str, str, str, str]:
+    return (
+        _identity_text(event_type),
+        _identity_text(entity_name),
+        _identity_text(content),
+        _identity_text(foreshadow_key),
+    )
+
+
+def _fact_identity(fact: FactEvent) -> tuple[str, str, str, str]:
+    try:
+        payload = json.loads(fact.payload_json or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    foreshadow_key = payload.get("foreshadow_key") if isinstance(payload, dict) else None
+    return _event_identity(
+        fact.event_type,
+        fact.entity_name,
+        fact.content,
+        foreshadow_key,
+    )
+
+
+def dedupe_events_for_chapter(
+    session: Session,
+    chapter_id: str,
+    events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """跳过与本章已有事实完全同文的抽取结果，避免忽略/确认后重复复活。"""
+    existing_facts = session.exec(
+        select(FactEvent).where(FactEvent.chapter_id == chapter_id)
+    ).all()
+    seen = {_fact_identity(fact) for fact in existing_facts}
+
+    unique_events: list[dict[str, Any]] = []
+    for item in events:
+        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        identity = _event_identity(
+            str(item.get("event_type") or ""),
+            item.get("entity_name"),
+            str(item.get("content") or ""),
+            payload.get("foreshadow_key"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        unique_events.append(item)
+    return unique_events
+
+
 def create_facts(
     session: Session,
     *,
@@ -135,6 +194,9 @@ def create_facts(
 ) -> list[FactEvent]:
     if chapter_version_id:
         replace_proposed_for_version(session, chapter_version_id)
+        session.flush()
+
+    events = dedupe_events_for_chapter(session, chapter_id, events)
 
     facts: list[FactEvent] = []
     for item in events:

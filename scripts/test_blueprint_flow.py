@@ -688,6 +688,44 @@ def main() -> None:
         assert confirmed_response.status_code == 200
         assert len(confirmed_response.json()) == 2
 
+        fact_ids = {item["id"] for item in facts}
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
+            duplicate_response = client.post(
+                f"/api/chapters/{chapter_id}/facts/extract"
+            )
+            assert duplicate_response.status_code == 200, duplicate_response.text
+            duplicate_facts = duplicate_response.json()
+            assert len(duplicate_facts) == 2
+            assert {item["id"] for item in duplicate_facts} == fact_ids
+            assert all(item["status"] == "confirmed" for item in duplicate_facts)
+
+        rejected_fact_id = facts[0]["id"]
+        reject_response = client.post(f"/api/facts/{rejected_fact_id}/reject")
+        assert reject_response.status_code == 200
+        assert reject_response.json()["status"] == "rejected"
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
+            rejected_reextract_response = client.post(
+                f"/api/chapters/{chapter_id}/facts/extract"
+            )
+            assert rejected_reextract_response.status_code == 200
+            rejected_reextract_facts = rejected_reextract_response.json()
+            assert len(rejected_reextract_facts) == 2
+            rejected_match = next(
+                item
+                for item in rejected_reextract_facts
+                if item["id"] == rejected_fact_id
+            )
+            assert rejected_match["status"] == "rejected"
+            assert sum(
+                item["content"] == facts[0]["content"]
+                for item in rejected_reextract_facts
+            ) == 1
+
+        restore_response = client.post(f"/api/facts/{rejected_fact_id}/confirm")
+        assert restore_response.status_code == 200
+        assert restore_response.json()["status"] == "confirmed"
+
         overview_response = client.get(
             f"/api/projects/{project_id}/continuity/overview"
         )

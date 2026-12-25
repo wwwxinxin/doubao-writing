@@ -143,7 +143,7 @@ async def extract_chapter_facts(
         )
         raise HTTPException(status_code=502, detail=f"事实结果解析失败：{exc}") from exc
 
-    facts = fact_service.create_facts(
+    fact_service.create_facts(
         session,
         project_id=chapter.project_id,
         chapter_id=chapter.id,
@@ -163,7 +163,12 @@ async def extract_chapter_facts(
         status="success",
     )
 
-    return [fact_service.fact_to_dict(item) for item in facts]
+    chapter_facts = session.exec(
+        select(FactEvent)
+        .where(FactEvent.chapter_id == chapter.id)
+        .order_by(desc(FactEvent.created_at))
+    ).all()
+    return [fact_service.fact_to_dict(item) for item in chapter_facts]
 
 
 @router.post("/facts/{fact_id}/confirm", response_model=FactRead)
