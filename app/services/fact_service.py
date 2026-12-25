@@ -291,8 +291,15 @@ def update_manual_fact(
     return fact
 
 
-def _previous_chapter_tail(session: Session, chapter: Chapter, tail_chars: int = 700) -> str | None:
-    previous = session.exec(
+def _compact_inline_text(text: str | None, limit: int) -> str:
+    normalized = re.sub(r"\s+", " ", text or "").strip()
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _get_previous_chapter(session: Session, chapter: Chapter) -> Chapter | None:
+    return session.exec(
         select(Chapter)
         .where(
             Chapter.project_id == chapter.project_id,
@@ -300,19 +307,29 @@ def _previous_chapter_tail(session: Session, chapter: Chapter, tail_chars: int =
         )
         .order_by(desc(Chapter.chapter_no))
     ).first()
+
+
+def _previous_chapter_tail(
+    session: Session,
+    chapter: Chapter,
+    tail_chars: int = 700,
+    recap_chars: int = 500,
+    previous: Chapter | None = None,
+) -> str | None:
+    previous = previous if previous is not None else _get_previous_chapter(session, chapter)
     if previous is None:
         return None
 
     parts: list[str] = []
-    if previous.recap:
-        recap = re.sub(r"\s+", " ", previous.recap).strip()
-        if recap:
-            parts.append(f"章节回顾：{recap}")
+    recap = _compact_inline_text(previous.recap, recap_chars)
+    if recap:
+        parts.append(f"章节回顾：{recap}")
 
     version = get_latest_content_version(session, previous.id)
     if version is not None and version.content_md:
-        text = re.sub(r"\s+", " ", version.content_md).strip()
-        if text:
+        raw_text = re.sub(r"\s+", " ", version.content_md).strip()
+        if raw_text:
+            text = raw_text
             if len(text) > tail_chars:
                 text = "……" + text[-tail_chars:]
             parts.append(f"结尾：{text}")
@@ -322,6 +339,55 @@ def _previous_chapter_tail(session: Session, chapter: Chapter, tail_chars: int =
 
     heading = f"第 {previous.chapter_no} 章《{previous.title or '未命名'}》"
     return heading + "\n" + "\n".join(parts)
+
+
+def _recent_recap_context(
+    session: Session,
+    chapter: Chapter,
+    *,
+    excluded_chapter_id: str | None = None,
+    max_chars: int = 700,
+    chapter_limit: int = 3,
+) -> tuple[str | None, int]:
+    """返回紧邻上一章之前的数章回顾，按由早到晚排列并控制预算。"""
+    rows = session.exec(
+        select(Chapter)
+        .where(
+            Chapter.project_id == chapter.project_id,
+            Chapter.chapter_no < chapter.chapter_no,
+        )
+        .order_by(desc(Chapter.chapter_no))
+        .limit(chapter_limit + 2)
+    ).all()
+
+    lines: list[str] = []
+    used_chars = 0
+    for item in rows:
+        if item.id == excluded_chapter_id:
+            continue
+
+        recap = _compact_inline_text(item.recap, 240)
+        if not recap:
+            continue
+
+        line = (
+            f"- 第 {item.chapter_no} 章"
+            f"《{item.title or '未命名'}》回顾：{recap}"
+        )
+        additional_chars = len(line) + 1
+        if lines and used_chars + additional_chars > max_chars:
+            break
+
+        lines.append(line)
+        used_chars += additional_chars
+        if len(lines) >= chapter_limit:
+            break
+
+    if not lines:
+        return None, 0
+
+    lines.reverse()
+    return "更早章节回顾：\n" + "\n".join(lines), len(lines)
 
 
 def _chapter_number_map(session: Session, project_id: str) -> dict[str, tuple[int, str | None]]:
@@ -732,11 +798,25 @@ def build_continuity_bundle(
     """按相关性和字符预算组装连续性上下文，并返回裁剪统计。"""
     max_chars = max(800, int(max_chars))
 
+    previous_chapter = _get_previous_chapter(session, chapter)
     previous_tail = _previous_chapter_tail(
         session,
         chapter,
         tail_chars=min(700, max_chars // 4),
+        recap_chars=min(500, max_chars // 10),
+        previous=previous_chapter,
     )
+    recent_recaps, recent_recap_count = _recent_recap_context(
+        session,
+        chapter,
+        excluded_chapter_id=previous_chapter.id if previous_chapter else None,
+        max_chars=min(700, max_chars // 8),
+    )
+
+    previous_context_parts = [
+        part for part in (recent_recaps, previous_tail) if part
+    ]
+    previous_context = "\n\n".join(previous_context_parts) or None
 
     query_text = "\n".join(
         [
@@ -817,7 +897,7 @@ def build_continuity_bundle(
     )
     history_lines = history["lines"]
 
-    content_budget = max(500, max_chars - len(previous_tail or "") - 260)
+    content_budget = max(500, max_chars - len(previous_context or "") - 260)
     weighted_sections = [
         ("history", history_lines, 0.28, 380),
         ("entity", entity_lines, 0.42, 520),
@@ -835,8 +915,8 @@ def build_continuity_bundle(
     foreshadow_text, foreshadow_included, foreshadow_omitted = fitted["foreshadow"]
 
     sections: list[str] = []
-    if previous_tail:
-        sections.append(previous_tail)
+    if previous_context:
+        sections.append(previous_context)
     if history_text:
         sections.append("相关历史正文片段：\n" + history_text)
     if entity_text:
@@ -852,7 +932,11 @@ def build_continuity_bundle(
         "max_chars": max_chars,
         "total_chars": len(context),
         "previous_tail_included": bool(previous_tail),
-        "previous_recap_included": bool(previous_tail and "章节回顾：" in previous_tail),
+        "previous_recap_included": bool(
+            previous_tail and "章节回顾：" in previous_tail
+        ),
+        "recent_recap_included": recent_recap_count,
+        "recent_recap_chars": len(recent_recaps or ""),
         "history_scanned_chapters": history["scanned_chapters"],
         "history_candidates": history["candidates"],
         "history_included": history_included,

@@ -1113,6 +1113,18 @@ def main() -> None:
             assert retained_job is not None
             assert retained_job.chapter_id is None
 
+        recap_older = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "更早章节回顾"},
+        )
+        assert recap_older.status_code == 201, recap_older.text
+        recap_older_id = recap_older.json()["id"]
+        save_older_recap = client.patch(
+            f"/api/chapters/{recap_older_id}",
+            json={"recap": "林默将青霜剑谱藏入旧手机夹层，尚未告知同伴。"},
+        )
+        assert save_older_recap.status_code == 200, save_older_recap.text
+
         recap_previous = client.post(
             f"/api/chapters/project/{project_id}",
             json={"title": "回顾注入上一章"},
@@ -1162,7 +1174,9 @@ def main() -> None:
         assert context_response.status_code == 200, context_response.text
         context_data = context_response.json()
         assert "玄铁令牌" in context_data["continuity_context"]
+        assert "青霜剑谱" in context_data["continuity_context"]
         assert context_data["context_stats"]["previous_recap_included"] is True
+        assert context_data["context_stats"]["recent_recap_included"] >= 1
 
         clear_recap = client.patch(
             f"/api/chapters/{recap_previous_id}",
