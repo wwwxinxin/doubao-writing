@@ -1274,6 +1274,70 @@ def main() -> None:
         assert "玄铁令牌" in recaps_by_id[batch_chapter_ids[1]]
         assert recaps_by_id[batch_chapter_ids[2]] == "已有回顾，不应被批量覆盖。"
 
+        failure_project = client.post(
+            "/api/projects",
+            json={"title": "批量回顾失败隔离测试", "genre": "测试"},
+        )
+        assert failure_project.status_code == 201, failure_project.text
+        failure_project_id = failure_project.json()["id"]
+        failure_chapter_ids = []
+
+        for index, content in enumerate(
+            [
+                "失败隔离标记：这一章会模拟模型异常。",
+                "正常章节：林默带着玄铁令牌离开。",
+            ],
+            start=1,
+        ):
+            chapter_response = client.post(
+                f"/api/chapters/project/{failure_project_id}",
+                json={"title": f"失败隔离第{index}章"},
+            )
+            assert chapter_response.status_code == 201, chapter_response.text
+            chapter_id = chapter_response.json()["id"]
+            failure_chapter_ids.append(chapter_id)
+            save_response = client.put(
+                f"/api/chapters/{chapter_id}/content",
+                json={"content_md": content, "label": "手动保存"},
+            )
+            assert save_response.status_code == 200, save_response.text
+
+        async def flaky_recap_chat(messages, **kwargs):
+            if "失败隔离标记" in messages[-1]["content"]:
+                raise RuntimeError("模拟模型失败")
+            return await fake_recap_chat(messages, **kwargs)
+
+        with patch("app.llm.gateway.llm_gateway.chat", flaky_recap_chat):
+            failure_response = client.post(
+                f"/api/chapters/project/{failure_project_id}/recaps/generate/stream"
+            )
+
+        assert failure_response.status_code == 200, failure_response.text
+        assert '"status": "failed"' in failure_response.text
+        failure_done_blocks = [
+            block
+            for block in failure_response.text.split("\n\n")
+            if "event: done" in block
+        ]
+        assert failure_done_blocks, failure_response.text
+        failure_done_line = next(
+            line[len("data:") :].strip()
+            for line in failure_done_blocks[-1].splitlines()
+            if line.startswith("data:")
+        )
+        failure_done = json.loads(failure_done_line)
+        assert failure_done["generated"] == 1, failure_done
+        assert failure_done["failed"] == 1, failure_done
+
+        failure_chapters = client.get(
+            f"/api/chapters/project/{failure_project_id}"
+        ).json()
+        failure_recaps = {
+            item["id"]: item["recap"] for item in failure_chapters
+        }
+        assert not failure_recaps[failure_chapter_ids[0]]
+        assert "玄铁令牌" in failure_recaps[failure_chapter_ids[1]]
+
     print("BLUEPRINT_FLOW_OK")
 
 
