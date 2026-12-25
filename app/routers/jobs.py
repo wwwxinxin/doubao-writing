@@ -139,6 +139,29 @@ async def stream_job_events(
     )
 
 
+@router.get("/{job_id}/event-records")
+def list_job_event_records(
+    job_id: str,
+    after_sequence: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+):
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    events = job_service.list_events(session, job_id, after_sequence)
+    return [
+        {
+            "id": event.id,
+            "sequence": event.sequence,
+            "event_type": event.event_type,
+            "data": json.loads(event.data_json or "{}"),
+            "created_at": event.created_at,
+        }
+        for event in events
+    ]
+
+
 @router.post("/{job_id}/retry", response_model=JobRead, status_code=202)
 def retry_job(
     job_id: str,

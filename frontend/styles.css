@@ -743,6 +743,41 @@ button:disabled {
   font-size: 12px;
 }
 
+.job-event-list {
+  margin-top: 8px;
+  padding: 8px;
+  border-left: 2px solid #c7d2fe;
+  background: #fff;
+  border-radius: 6px;
+}
+
+.job-event-item {
+  padding: 5px 0;
+  border-bottom: 1px dashed #e5e7eb;
+}
+
+.job-event-item:last-child {
+  border-bottom: 0;
+}
+
+.job-event-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.job-event-type {
+  color: #4338ca;
+  font-weight: 600;
+}
+
+.job-event-message {
+  margin: 3px 0 0;
+  color: #4b5563;
+  font-size: 12px;
+}
+
 .blueprint-actions {
   display: flex;
   gap: 8px;

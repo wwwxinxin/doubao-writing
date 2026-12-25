@@ -44,6 +44,7 @@ const state = {
   blueprintNotice: "",
   jobHistoryOpen: false,
   jobs: [],
+  expandedJobEventIds: [],
   draftStreaming: false,
   generationStopping: false,
   review: null,
@@ -1613,6 +1614,7 @@ function resetBlueprintUI() {
   $("jobHistoryBtn").disabled = true;
   $("jobHistoryPanel").classList.add("hidden");
   $("jobHistoryPanel").innerHTML = "";
+  state.expandedJobEventIds = [];
   $("generateDraftBtn").disabled = true;
   $("generateDraftBtn").textContent = "AI 写正文";
   $("blueprintPanel").classList.add("hidden");
@@ -1793,6 +1795,106 @@ function formatDateTime(value) {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+const JOB_EVENT_TEXT = {
+  start: "开始",
+  progress: "进度",
+  review_start: "开始审稿",
+  review: "审稿完成",
+  fix_start: "开始修复",
+  fix_saved: "修复版本已保存",
+  fix_skipped: "跳过修复",
+  done: "完成",
+  cancelled: "已取消",
+  error: "失败",
+};
+
+function summarizeJobEvent(event) {
+  const data = event.data || {};
+  const issueCount = Array.isArray(data.issues) ? data.issues.length : null;
+
+  switch (event.event_type) {
+    case "start":
+      if (data.fix_scope) return `开始执行，修复范围：${data.fix_scope}`;
+      if (data.max_fix_rounds) return `开始自动修复，最多 ${data.max_fix_rounds} 轮`;
+      return "任务开始执行";
+    case "progress":
+      return data.message || `${data.processed ?? data.completed ?? ""}/${data.total ?? ""}`.trim();
+    case "review_start":
+      return data.fix_count > 0 ? `第 ${data.fix_count + 1} 轮复审开始` : "第 1 轮审稿开始";
+    case "review": {
+      const result = data.passed
+        ? "审稿通过"
+        : `审稿未通过${issueCount === null ? "" : `，${issueCount} 个问题`}`;
+      return data.score ? `${result}（${data.score} 分）` : result;
+    }
+    case "fix_start":
+      return `第 ${data.fix_round || ""} 轮修复开始`.trim();
+    case "fix_saved":
+      return `已保存修复版本 v${data.version_no || ""} · ${data.word_count || 0} 字`;
+    case "fix_skipped":
+      return data.message || "当前问题不在自动修复范围内";
+    case "done":
+      if (data.reason === "passed") return "自动审稿修复闭环通过";
+      if (data.reason === "fix_policy_skip") return "按修复范围跳过剩余问题";
+      if (data.reason === "max_fix_rounds_reached") return "达到最大修复轮数";
+      if (data.version_no) return `已保存版本 v${data.version_no} · ${data.word_count || 0} 字`;
+      return data.message || data.reason || "任务完成";
+    case "cancelled":
+      return data.message || "任务已取消";
+    case "error":
+      return data.message || data.code || "任务失败";
+    default:
+      return data.message || data.reason || data.status || "";
+  }
+}
+
+function renderJobEventRecords(events) {
+  if (!events.length) return `<p class="hint">暂无事件记录。</p>`;
+  return events
+    .map((event) => {
+      const summary = summarizeJobEvent(event);
+      return `
+        <div class="job-event-item">
+          <div class="job-event-head">
+            <span class="job-event-type">${escapeHtml(JOB_EVENT_TEXT[event.event_type] || event.event_type)}</span>
+            <span class="job-event-time">#${event.sequence} · ${formatDateTime(event.created_at)}</span>
+          </div>
+          ${summary ? `<p class="job-event-message">${escapeHtml(summary)}</p>` : ""}
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function toggleJobEventRecords(jobId, button) {
+  const item = button.closest(".job-history-item");
+  const box = item?.querySelector(".job-event-list");
+  if (!box) return;
+
+  if (!box.classList.contains("hidden")) {
+    box.classList.add("hidden");
+    button.textContent = "事件记录";
+    state.expandedJobEventIds = state.expandedJobEventIds.filter((id) => id !== jobId);
+    return;
+  }
+
+  if (!state.expandedJobEventIds.includes(jobId)) {
+    state.expandedJobEventIds.push(jobId);
+  }
+  box.classList.remove("hidden");
+  button.textContent = "收起事件";
+  if (box.dataset.loaded) return;
+
+  box.innerHTML = `<p class="hint">事件记录加载中…</p>`;
+  try {
+    const events = await request(`/api/jobs/${jobId}/event-records`);
+    box.dataset.loaded = "1";
+    box.innerHTML = renderJobEventRecords(events);
+  } catch (error) {
+    box.innerHTML = `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+  }
+}
+
 function renderJobHistory() {
   const panel = $("jobHistoryPanel");
   if (!state.jobHistoryOpen) {
@@ -1823,6 +1925,9 @@ function renderJobHistory() {
         `<button class="ghost" type="button" data-job-action="cancel" data-job-id="${job.id}">取消排队</button>`
       );
     }
+    actions.push(
+      `<button class="ghost" type="button" data-job-action="events" data-job-id="${job.id}">事件记录</button>`
+    );
 
     return `
       <div class="job-history-item">
@@ -1835,9 +1940,17 @@ function renderJobHistory() {
           ${escapeHtml(timeText)} · 尝试 ${job.attempts || 0}/${job.max_attempts || 3}
         </div>
         ${actions.length ? `<div class="job-history-actions">${actions.join("")}</div>` : ""}
+        <div class="job-event-list hidden"></div>
       </div>
     `;
   }).join("");
+
+  state.expandedJobEventIds.forEach((jobId) => {
+    const button = panel.querySelector(
+      `button[data-job-action="events"][data-job-id="${jobId}"]`
+    );
+    if (button) void toggleJobEventRecords(jobId, button);
+  });
 }
 
 async function loadJobHistory() {
@@ -1874,6 +1987,7 @@ async function toggleJobHistory() {
   if (state.jobHistoryOpen) {
     state.jobHistoryOpen = false;
     state.jobs = [];
+    state.expandedJobEventIds = [];
     renderBlueprint();
     renderJobHistory();
   } else {
@@ -1886,6 +2000,11 @@ async function handleJobHistoryAction(event) {
   if (!button) return;
 
   const { jobAction, jobId } = button.dataset;
+  if (jobAction === "events") {
+    await toggleJobEventRecords(jobId, button);
+    return;
+  }
+
   button.disabled = true;
   try {
     if (jobAction === "retry") {

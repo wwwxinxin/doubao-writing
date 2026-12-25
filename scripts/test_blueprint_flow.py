@@ -353,6 +353,18 @@ def main() -> None:
         assert "event: done" in draft_job_events.text
         assert "event: delta" not in draft_job_events.text
 
+        draft_event_records = client.get(
+            f"/api/jobs/{draft_generation_job['id']}/event-records"
+        )
+        assert draft_event_records.status_code == 200, draft_event_records.text
+        event_records = draft_event_records.json()
+        assert [event["sequence"] for event in event_records] == list(
+            range(1, len(event_records) + 1)
+        )
+        assert {event["event_type"] for event in event_records} >= {"start", "done"}
+        assert all(event["event_type"] != "delta" for event in event_records)
+        assert all(isinstance(event["data"], dict) for event in event_records)
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             review_response = client.post(f"/api/chapters/{chapter_id}/review")
             assert review_response.status_code == 200, review_response.text
