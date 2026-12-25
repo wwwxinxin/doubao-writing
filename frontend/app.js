@@ -669,7 +669,19 @@ function downloadProjectExport(format) {
   link.remove();
 }
 
+function hasActiveChapterGeneration() {
+  return Boolean(state.draftStreaming || state.fixStreaming);
+}
+
+function warnIfChapterGenerationActive() {
+  if (!hasActiveChapterGeneration()) return false;
+  window.alert("当前章节正在生成，请等待完成或点击“停止生成”后再切换章节。");
+  return true;
+}
+
 async function selectProject(projectId) {
+  if (warnIfChapterGenerationActive()) return;
+
   if (hasUnsavedChanges() && !window.confirm("当前内容有未保存修改，切换项目后将丢失，确定继续吗？")) {
     return;
   }
@@ -1278,6 +1290,7 @@ async function deleteChapter(chapterId) {
   if (!chapter) return;
 
   const isCurrent = state.currentChapter?.id === chapterId;
+  if (isCurrent && warnIfChapterGenerationActive()) return;
   if (
     isCurrent &&
     state.chapterDirty &&
@@ -1317,6 +1330,7 @@ async function mergeChapterIntoPrevious(sourceId, targetId) {
   if (!source || !target) return;
 
   const involvesCurrent = [sourceId, targetId].includes(state.currentChapter?.id);
+  if (involvesCurrent && warnIfChapterGenerationActive()) return;
   if (involvesCurrent && state.chapterDirty) {
     window.alert("当前章节有未保存修改，请先保存或撤销修改后再合并。");
     return;
@@ -1451,6 +1465,13 @@ async function searchProjectContent(event) {
 }
 
 async function selectChapter(chapterId) {
+  if (
+    chapterId !== state.currentChapter?.id &&
+    warnIfChapterGenerationActive()
+  ) {
+    return;
+  }
+
   if (
     (state.chapterDirty || state.recapDirty) &&
     !window.confirm("当前章节有未保存修改；正文会保留在本机恢复区，切换后可重新恢复。确定继续吗？")
