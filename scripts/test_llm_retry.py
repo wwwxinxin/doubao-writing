@@ -11,7 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.llm import gateway as gateway_module
-from app.llm.gateway import LLMGateway
+from app.llm.gateway import LLMGateway, format_model_error
 
 
 SSE_CHUNK = (
@@ -149,6 +149,8 @@ async def main_async() -> None:
             await gateway.chat(messages)
         except httpx.HTTPStatusError as exc:
             assert exc.response.status_code == 400
+            assert "请求参数" in str(exc)
+            assert "参数错误" in str(exc)
         else:
             raise AssertionError("400 响应应当抛出 HTTPStatusError")
     assert bad_transport.calls == 1
@@ -193,6 +195,41 @@ async def main_async() -> None:
             raise AssertionError("流式读取中途断连应当向上抛出")
     assert emitted == ["已有片段"]
     assert mid_stream_transport.calls == 1
+
+    # 错误格式化：鉴权、地址/模型不存在和连接超时应给出可操作提示。
+    request = httpx.Request("POST", "http://model.test/v1/chat/completions")
+    auth_response = httpx.Response(
+        401,
+        request=request,
+        json={"error": {"message": "Invalid API key"}},
+    )
+    auth_message = format_model_error(
+        httpx.HTTPStatusError("raw", request=request, response=auth_response),
+        base_url="http://model.test/v1",
+        model="test-model",
+    )
+    assert "API Key" in auth_message
+    assert "Invalid API key" in auth_message
+
+    not_found_response = httpx.Response(
+        404,
+        request=request,
+        json={"error": {"message": "model not found"}},
+    )
+    not_found_message = format_model_error(
+        httpx.HTTPStatusError("raw", request=request, response=not_found_response),
+        base_url="http://model.test/v1",
+        model="missing-model",
+    )
+    assert "Base URL" in not_found_message
+    assert "missing-model" in not_found_message
+
+    timeout_message = format_model_error(
+        httpx.ConnectTimeout("connect timed out", request=request),
+        base_url="http://model.test/v1",
+    )
+    assert "超时" in timeout_message
+    assert "http://model.test/v1" in timeout_message
 
 
 def main() -> None:

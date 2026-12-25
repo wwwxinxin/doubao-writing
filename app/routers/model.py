@@ -5,7 +5,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import settings
-from app.llm.gateway import ModelNotConfiguredError, llm_gateway
+from app.llm.gateway import (
+    ModelNotConfiguredError,
+    format_model_error,
+    llm_gateway,
+)
 from app.services import model_config_service
 
 router = APIRouter()
@@ -88,12 +92,16 @@ async def test_model():
             "usage": usage,
         }
     except ModelNotConfiguredError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:500] if exc.response is not None else str(exc)
         raise HTTPException(
-            status_code=502,
-            detail=f"模型接口返回错误 {exc.response.status_code if exc.response else ''}：{detail}",
+            status_code=400,
+            detail=format_model_error(exc),
         ) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"无法连接模型接口：{exc}") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=format_model_error(
+                exc,
+                base_url=settings.openai_base_url,
+                model=settings.default_model,
+            ),
+        ) from exc

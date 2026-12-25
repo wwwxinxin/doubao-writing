@@ -20,6 +20,115 @@ class ModelNotConfiguredError(RuntimeError):
 RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 8.0
+MAX_PROVIDER_DETAIL_LENGTH = 300
+
+
+def _extract_provider_error(response: httpx.Response | None) -> str:
+    if response is None:
+        return ""
+
+    detail = ""
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, ValueError):
+        payload = None
+
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("code") or error.get("type")
+            if message:
+                detail = str(message)
+        elif isinstance(error, str):
+            detail = error
+        if not detail:
+            message = payload.get("message") or payload.get("msg")
+            if message:
+                detail = str(message)
+
+    if not detail:
+        detail = (response.text or "").strip()
+
+    detail = " ".join(detail.split())
+    if len(detail) > MAX_PROVIDER_DETAIL_LENGTH:
+        detail = detail[:MAX_PROVIDER_DETAIL_LENGTH] + "…"
+    return detail
+
+
+def format_model_error(
+    exc: Exception,
+    *,
+    base_url: str = "",
+    model: str = "",
+) -> str:
+    """把供应商/网络异常转换为可操作的中文提示。"""
+    if isinstance(exc, ModelNotConfiguredError):
+        return str(exc)
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        status_code = response.status_code if response is not None else None
+        detail = _extract_provider_error(response)
+        detail_text = f"供应商返回：{detail}" if detail else "供应商未返回详细错误"
+
+        if status_code == 400:
+            lowered = detail.lower()
+            if "model" in lowered or "模型" in detail:
+                hint = "请求被拒绝，可能是模型名称错误、模型未开通，或该模型不支持当前参数/JSON 模式"
+            else:
+                hint = "请求参数被模型接口拒绝，请检查模型名、上下文长度、温度或响应格式等参数"
+        elif status_code == 401:
+            hint = "API Key 无效、已过期或未携带鉴权信息，请重新填写正确的密钥"
+        elif status_code == 403:
+            hint = "模型接口拒绝访问，请检查 Key 权限、账户状态、模型开通范围或额度/欠费情况"
+        elif status_code == 404:
+            hint = (
+                "接口地址或模型不存在；请检查 Base URL 是否为兼容接口根地址"
+                "（通常以 /v1 结尾），以及模型名称是否正确"
+            )
+        elif status_code == 408:
+            hint = "模型接口请求超时，可稍后重试或在模型设置中增大超时时间"
+        elif status_code == 429:
+            hint = "触发限流、并发上限或额度限制；请降低并发、稍后重试或检查账户额度"
+        elif status_code in {500, 502, 503, 504}:
+            hint = "模型供应商服务暂时异常或网关超时，可稍后再试"
+        else:
+            hint = "模型接口返回错误"
+
+        model_text = f"；当前模型：{model}" if model else ""
+        return f"{hint}（HTTP {status_code}）。{detail_text}{model_text}"
+
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            "连接模型接口超时；请检查网络、代理或 Base URL，也可在模型设置中增大超时时间。"
+            f"当前地址：{base_url or '未配置'}"
+        )
+
+    if isinstance(exc, httpx.RequestError):
+        return (
+            "无法连接模型接口；请检查 Base URL、网络、DNS、代理或防火墙设置，"
+            f"当前地址：{base_url or '未配置'}。异常类型：{exc.__class__.__name__}"
+        )
+
+    return str(exc) or exc.__class__.__name__
+
+
+def _annotate_model_error(exc: Exception, gateway: "LLMGateway") -> Exception:
+    if isinstance(exc, (httpx.HTTPStatusError, httpx.RequestError)):
+        message = format_model_error(
+            exc,
+            base_url=gateway.base_url,
+            model=gateway.model,
+        )
+        try:
+            exc.args = (message,)
+        except Exception:  # noqa: BLE001 - 异常参数不可写时保留原异常即可
+            pass
+        try:
+            setattr(exc, "user_message", message)
+        except Exception:  # noqa: BLE001
+            pass
+    return exc
 
 
 class LLMGateway:
@@ -140,7 +249,7 @@ class LLMGateway:
                         and self._is_retryable_error(exc)
                     )
                     if not can_retry:
-                        raise
+                        raise _annotate_model_error(exc, self)
                     retry_response = (
                         exc.response
                         if isinstance(exc, httpx.HTTPStatusError)
@@ -149,7 +258,7 @@ class LLMGateway:
                     await self._sleep_before_retry(attempt, retry_response)
 
         if last_error is not None:
-            raise last_error
+            raise _annotate_model_error(last_error, self)
         raise RuntimeError("模型请求失败，但未返回具体错误")
 
     async def chat_stream(
@@ -225,7 +334,7 @@ class LLMGateway:
                     and self._is_retryable_error(exc)
                 )
                 if not can_retry:
-                    raise
+                    raise _annotate_model_error(exc, self)
                 retry_response = (
                     exc.response
                     if isinstance(exc, httpx.HTTPStatusError)
@@ -234,7 +343,7 @@ class LLMGateway:
                 await self._sleep_before_retry(attempt, retry_response)
 
         if last_error is not None:
-            raise last_error
+            raise _annotate_model_error(last_error, self)
 
 
 llm_gateway = LLMGateway()
