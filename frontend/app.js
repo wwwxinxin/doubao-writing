@@ -2213,13 +2213,14 @@ function renderJobHistory() {
       !generationBusy &&
       !chapterLocked &&
       (generationAction !== "fix" || Boolean(state.review?.issues?.length));
+    const checkpointContinueActions = ["draft", "fix", "auto_fix"];
     const canContinueCheckpoint =
-      ["draft", "fix"].includes(generationAction) &&
+      checkpointContinueActions.includes(generationAction) &&
       generationTerminal &&
       job.has_checkpoint &&
       !generationBusy &&
       !chapterLocked &&
-      (generationAction !== "fix" || Boolean(state.review?.issues?.length));
+      (generationAction === "draft" || Boolean(state.review?.issues?.length));
     const checkpointMeta = job.checkpoint_meta || null;
     const checkpointMetaText = job.has_checkpoint && checkpointMeta
       ? `（约 ${checkpointMeta.length || 0} 字${
@@ -2233,11 +2234,15 @@ function renderJobHistory() {
     if (generationAction && chapterLocked) {
       recoveryHint = "章节已锁定，不能重新发起正文或修复生成；请先解锁章节。";
     } else if (generationAction && job.has_checkpoint) {
-      recoveryHint = `${
-        ["draft", "fix"].includes(generationAction)
-          ? "任务保留了最后生成片段，可直接续写，或恢复到编辑器检查后手动保存；检查点不会自动成为正式版本。"
-          : "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。"
-      }${checkpointMetaText}`;
+      let checkpointHint = "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。";
+      if (generationAction === "draft") {
+        checkpointHint = "任务保留了最后生成片段，可直接续写，或恢复到编辑器检查后手动保存；检查点不会自动成为正式版本。";
+      } else if (generationAction === "fix") {
+        checkpointHint = "任务保留了最后修复片段，可直接续写并保存为修复版本，也可恢复到编辑器手动处理；检查点不会自动成为正式版本。";
+      } else if (generationAction === "auto_fix") {
+        checkpointHint = "自动修复最后一轮片段可按单次修复续写并保存，但不会自动续跑后续复审轮次；也可恢复到编辑器手动处理。";
+      }
+      recoveryHint = `${checkpointHint}${checkpointMetaText}`;
     } else if (generationAction && job.error_code === "SERVER_RESTARTED") {
       recoveryHint = "服务重启后不会自动续跑；若浏览器保留了中断片段，可先在编辑器恢复并手动保存，也可以重新发起生成。";
     } else if (generationAction && job.status === "cancelled") {
@@ -2263,7 +2268,7 @@ function renderJobHistory() {
     }
     if (canContinueCheckpoint) {
       actions.push(
-        `<button class="secondary" type="button" data-job-action="continue-checkpoint" data-generation-type="${generationAction}" data-job-id="${job.id}">续写片段</button>`
+        `<button class="secondary" type="button" data-job-action="continue-checkpoint" data-generation-type="${generationAction}" data-job-id="${job.id}">${generationAction === "draft" ? "续写正文" : "续写修复稿"}</button>`
       );
     }
     if (
@@ -2413,7 +2418,7 @@ async function handleJobHistoryAction(event) {
 
   if (jobAction === "continue-checkpoint") {
     const generationType = button.dataset.generationType || "draft";
-    if (generationType === "fix") {
+    if (generationType === "fix" || generationType === "auto_fix") {
       await fixDraft({ continueJobId: jobId });
     } else {
       await generateDraft({ continueJobId: jobId });

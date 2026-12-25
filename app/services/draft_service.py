@@ -158,6 +158,7 @@ def save_ai_fix(
     review_id: str,
     blueprint_version_id: str | None = None,
     continuation_job_id: str | None = None,
+    continuation_job_type: str | None = None,
     prefix_length: int | None = None,
 ) -> ChapterVersion:
     metadata: dict[str, object] = {
@@ -169,6 +170,8 @@ def save_ai_fix(
         generator = "fix_agent_continue"
         metadata["continuation_job_id"] = continuation_job_id
         metadata["continuation_prefix_length"] = prefix_length or 0
+        if continuation_job_type:
+            metadata["continuation_job_type"] = continuation_job_type
     return save_generated_content(
         session,
         chapter,

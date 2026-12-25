@@ -130,17 +130,20 @@ def _get_checkpoint_continuation(
     session: Session,
     chapter: Chapter,
     checkpoint_job_id: str | None,
-    job_type: str,
-) -> tuple[str, str | None]:
+    allowed_job_types: set[str] | str,
+) -> tuple[str, str | None, str | None]:
     if not checkpoint_job_id:
-        return "", None
+        return "", None, None
+
+    if isinstance(allowed_job_types, str):
+        allowed_job_types = {allowed_job_types}
 
     checkpoint_job = session.get(Job, checkpoint_job_id)
     if (
         checkpoint_job is None
         or checkpoint_job.chapter_id != chapter.id
         or checkpoint_job.project_id != chapter.project_id
-        or checkpoint_job.job_type != job_type
+        or checkpoint_job.job_type not in allowed_job_types
     ):
         raise HTTPException(status_code=404, detail="可续写的中断任务不存在")
     if checkpoint_job.status not in {"failed", "cancelled"}:
@@ -151,7 +154,11 @@ def _get_checkpoint_continuation(
     checkpoint = job_service.get_generation_checkpoint(checkpoint_job)
     if not checkpoint:
         raise HTTPException(status_code=409, detail="该任务没有可续写的生成片段")
-    return str(checkpoint.get("content") or ""), checkpoint_job.id
+    return (
+        str(checkpoint.get("content") or ""),
+        checkpoint_job.id,
+        checkpoint_job.job_type,
+    )
 
 
 def _finish_generation_job(
@@ -791,8 +798,10 @@ async def stream_ai_draft(
         session, chapter.project_id, chapter
     )
 
-    continuation_prefix, continuation_job_id = _get_checkpoint_continuation(
-        session, chapter, checkpoint_job_id, "draft_generate"
+    continuation_prefix, continuation_job_id, continuation_job_type = (
+        _get_checkpoint_continuation(
+            session, chapter, checkpoint_job_id, "draft_generate"
+        )
     )
 
     if continuation_prefix:
@@ -829,6 +838,7 @@ async def stream_ai_draft(
             input_data={
                 "blueprint_version_id": blueprint_version_id,
                 "continued_from_job_id": continuation_job_id,
+                "continued_from_job_type": continuation_job_type,
                 "prefix_length": len(continuation_prefix),
             },
         )
@@ -1142,8 +1152,15 @@ async def fix_chapter_stream(
     continuity_context = fact_service.build_continuity_context(
         session, chapter.project_id, chapter
     )
-    continuation_prefix, continuation_job_id = _get_checkpoint_continuation(
-        session, chapter, checkpoint_job_id, "fix_generate"
+    (
+        continuation_prefix,
+        continuation_job_id,
+        continuation_job_type,
+    ) = _get_checkpoint_continuation(
+        session,
+        chapter,
+        checkpoint_job_id,
+        {"fix_generate", "auto_fix_generate"},
     )
     if continuation_prefix:
         messages = ReviewAgent.build_fix_continue_messages(
@@ -1181,6 +1198,7 @@ async def fix_chapter_stream(
                 "review_id": review_id,
                 "blueprint_version_id": blueprint_version_id,
                 "continued_from_job_id": continuation_job_id,
+                "continued_from_job_type": continuation_job_type,
                 "prefix_length": len(continuation_prefix),
             },
         )
@@ -1261,6 +1279,7 @@ async def fix_chapter_stream(
                     review_id=review_id,
                     blueprint_version_id=blueprint_version_id,
                     continuation_job_id=continuation_job_id,
+                    continuation_job_type=continuation_job_type,
                     prefix_length=len(continuation_prefix),
                 )
 
@@ -1302,6 +1321,7 @@ async def fix_chapter_stream(
                     "word_count": word_count,
                     "review_id": review_id,
                     "continued_from_job_id": continuation_job_id,
+                    "continued_from_job_type": continuation_job_type,
                     "prefix_length": len(continuation_prefix),
                 },
                 message=f"修复稿已保存为 v{version_no}",

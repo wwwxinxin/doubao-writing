@@ -586,6 +586,57 @@ def main() -> None:
         continued_fix_result = json.loads(continued_fix_job.get("result_json") or "{}")
         assert continued_fix_job["status"] == "succeeded"
         assert continued_fix_result["prefix_length"] == len(fix_prefix)
+        assert continued_fix_result["continued_from_job_type"] == "fix_generate"
+
+        auto_fix_prefix = "自动修复中断片段：林默把旧手机攥在掌心，屏幕的光映亮他的眼睛。"
+        with FixContinueDbSession(fix_continue_engine) as auto_fix_job_session:
+            interrupted_auto_fix_job = fix_continue_job_service.create_job(
+                auto_fix_job_session,
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="auto_fix_generate",
+                input_data={"max_fix_rounds": 2, "fix_scope": "blocker_major"},
+            )
+            interrupted_auto_fix_job.status = "cancelled"
+            fix_continue_job_service.save_generation_checkpoint(
+                auto_fix_job_session,
+                interrupted_auto_fix_job,
+                auto_fix_prefix,
+                "auto_fix_cancelled",
+            )
+            interrupted_auto_fix_job_id = interrupted_auto_fix_job.id
+
+        with patch("app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream):
+            auto_continue_response = client.post(
+                f"/api/chapters/{chapter_id}/fix/stream",
+                params={"checkpoint_job_id": interrupted_auto_fix_job_id},
+            )
+            assert auto_continue_response.status_code == 200, auto_continue_response.text
+            assert "event: snapshot" in auto_continue_response.text
+            assert auto_fix_prefix in auto_continue_response.text
+
+        auto_continued_content = client.get(f"/api/chapters/{chapter_id}/content")
+        assert auto_continued_content.status_code == 200
+        assert auto_fix_prefix in auto_continued_content.json()["content_md"]
+
+        auto_continue_jobs = client.get(
+            "/api/jobs",
+            params={"chapter_id": chapter_id, "limit": 100},
+        ).json()
+        auto_continued_job = next(
+            job
+            for job in auto_continue_jobs
+            if job["job_type"] == "fix_generate"
+            and json.loads(job.get("result_json") or "{}").get(
+                "continued_from_job_id"
+            )
+            == interrupted_auto_fix_job_id
+        )
+        auto_continue_result = json.loads(
+            auto_continued_job.get("result_json") or "{}"
+        )
+        assert auto_continued_job["status"] == "succeeded"
+        assert auto_continue_result["continued_from_job_type"] == "auto_fix_generate"
 
         search_response = client.get(
             f"/api/projects/{project_id}/search",
