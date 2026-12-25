@@ -109,6 +109,23 @@ def _start_generation_job(
     return job
 
 
+def _persist_generation_checkpoint(
+    job_id: str | None,
+    content: str,
+    phase: str = "streaming",
+) -> None:
+    if not job_id or not (content or "").strip():
+        return
+
+    try:
+        with Session(engine) as session:
+            job = session.get(Job, job_id)
+            if job is not None and job.status == "running":
+                job_service.save_generation_checkpoint(session, job, content, phase)
+    except Exception:  # noqa: BLE001 - 检查点失败不能影响生成主流程
+        logger.exception("写入生成片段检查点失败：job_id=%s", job_id)
+
+
 def _finish_generation_job(
     job_id: str | None,
     status: str,
@@ -116,6 +133,8 @@ def _finish_generation_job(
     result: dict | None = None,
     message: str | None = None,
     error: str | None = None,
+    partial_content: str | None = None,
+    checkpoint_phase: str = "interrupted",
 ) -> None:
     if not job_id:
         return
@@ -123,6 +142,11 @@ def _finish_generation_job(
         job = session.get(Job, job_id)
         if job is None or job.status in {"succeeded", "cancelled", "failed"}:
             return
+
+        if status in {"cancelled", "failed"} and partial_content is not None:
+            job_service.set_generation_checkpoint(
+                job, partial_content, checkpoint_phase
+            )
 
         if status == "succeeded":
             job_service.mark_succeeded(
@@ -777,6 +801,7 @@ async def stream_ai_draft(
     async def run_draft_generation() -> None:
         started = time.perf_counter()
         chunks: list[str] = []
+        last_checkpoint_at = 0.0
 
         hub_session.publish(
             "start",
@@ -789,6 +814,13 @@ async def stream_ai_draft(
                 chunks.append(delta)
                 hub_session.append_content(delta)
                 hub_session.publish("delta", {"text": delta})
+
+                now = time.monotonic()
+                if now - last_checkpoint_at >= 2.0:
+                    _persist_generation_checkpoint(
+                        generation_job.id, hub_session.content, "draft_streaming"
+                    )
+                    last_checkpoint_at = now
 
             cancel_token.raise_if_cancelled()
             content = "".join(chunks).strip()
@@ -844,13 +876,21 @@ async def stream_ai_draft(
                 generation_job.id,
                 "cancelled",
                 message="正文生成已取消，未保存完整版本",
+                partial_content=hub_session.content,
+                checkpoint_phase="draft_cancelled",
             )
             hub_session.publish(
                 "cancelled",
                 {"message": "正文生成已取消，未保存完整版本。"},
             )
         except Exception as exc:  # noqa: BLE001 - 终态需要发送给所有订阅连接
-            _finish_generation_job(generation_job.id, "failed", error=str(exc))
+            _finish_generation_job(
+                generation_job.id,
+                "failed",
+                error=str(exc),
+                partial_content=hub_session.content,
+                checkpoint_phase="draft_failed",
+            )
             latency_ms = int((time.perf_counter() - started) * 1000)
             record_model_trace(
                 project_id=chapter.project_id,
@@ -1073,6 +1113,7 @@ async def fix_chapter_stream(
     async def run_fix_generation() -> None:
         started = time.perf_counter()
         chunks: list[str] = []
+        last_checkpoint_at = 0.0
         hub_session.publish(
             "start",
             {
@@ -1088,6 +1129,13 @@ async def fix_chapter_stream(
                 chunks.append(delta)
                 hub_session.append_content(delta)
                 hub_session.publish("delta", {"text": delta})
+
+                now = time.monotonic()
+                if now - last_checkpoint_at >= 2.0:
+                    _persist_generation_checkpoint(
+                        generation_job.id, hub_session.content, "fix_streaming"
+                    )
+                    last_checkpoint_at = now
 
             cancel_token.raise_if_cancelled()
             content = "".join(chunks).strip()
@@ -1153,13 +1201,21 @@ async def fix_chapter_stream(
                 generation_job.id,
                 "cancelled",
                 message="修复生成已取消，未保存新的修复版本",
+                partial_content=hub_session.content,
+                checkpoint_phase="fix_cancelled",
             )
             hub_session.publish(
                 "cancelled",
                 {"message": "修复生成已取消，未保存新的修复版本。"},
             )
         except Exception as exc:  # noqa: BLE001 - 终态需要发送给所有订阅连接
-            _finish_generation_job(generation_job.id, "failed", error=str(exc))
+            _finish_generation_job(
+                generation_job.id,
+                "failed",
+                error=str(exc),
+                partial_content=hub_session.content,
+                checkpoint_phase="fix_failed",
+            )
             record_model_trace(
                 project_id=chapter.project_id,
                 chapter_id=chapter_id,
@@ -1248,6 +1304,7 @@ async def auto_fix_stream(
     async def run_auto_fix_generation() -> None:
         terminal_error: str | None = None
         done_data: dict | None = None
+        last_checkpoint_at = 0.0
         try:
             async for event, data in auto_fix_service.run_auto_fix_loop(
                 chapter_id=chapter_id,
@@ -1262,6 +1319,14 @@ async def auto_fix_stream(
             ):
                 if event == "delta" and isinstance(data, dict):
                     hub_session.append_content(data.get("text", ""))
+                    now = time.monotonic()
+                    if now - last_checkpoint_at >= 2.0:
+                        _persist_generation_checkpoint(
+                            generation_job.id,
+                            hub_session.content,
+                            "auto_fix_streaming",
+                        )
+                        last_checkpoint_at = now
                 if event == "error":
                     terminal_error = (
                         data.get("message") if isinstance(data, dict) else str(data)
@@ -1275,6 +1340,8 @@ async def auto_fix_stream(
                     generation_job.id,
                     "failed",
                     error=terminal_error,
+                    partial_content=hub_session.content,
+                    checkpoint_phase="auto_fix_failed",
                 )
             else:
                 _finish_generation_job(
@@ -1288,13 +1355,21 @@ async def auto_fix_stream(
                 generation_job.id,
                 "cancelled",
                 message="自动审稿修复已取消；已完成的修复版本会保留",
+                partial_content=hub_session.content,
+                checkpoint_phase="auto_fix_cancelled",
             )
             hub_session.publish(
                 "cancelled",
                 {"message": "自动审稿修复已取消；已完成的修复版本会保留。"},
             )
         except Exception as exc:  # noqa: BLE001 - 终态需要发送给所有订阅连接
-            _finish_generation_job(generation_job.id, "failed", error=str(exc))
+            _finish_generation_job(
+                generation_job.id,
+                "failed",
+                error=str(exc),
+                partial_content=hub_session.content,
+                checkpoint_phase="auto_fix_failed",
+            )
             hub_session.publish("error", {"message": str(exc)})
         finally:
             generation_control.unregister(chapter_id, cancel_token)

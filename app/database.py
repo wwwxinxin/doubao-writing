@@ -33,13 +33,22 @@ def init_db() -> None:
 def _ensure_legacy_columns() -> None:
     """为尚无 Alembic 的本地 SQLite 开发库补齐新增列。"""
     inspector = inspect(engine)
-    if "chapters" not in inspector.get_table_names():
-        return
+    table_names = set(inspector.get_table_names())
 
-    columns = {column["name"] for column in inspector.get_columns("chapters")}
     with engine.begin() as connection:
-        if "recap" not in columns:
-            connection.execute(text("ALTER TABLE chapters ADD COLUMN recap TEXT"))
+        if "chapters" in table_names:
+            chapter_columns = {
+                column["name"] for column in inspector.get_columns("chapters")
+            }
+            if "recap" not in chapter_columns:
+                connection.execute(text("ALTER TABLE chapters ADD COLUMN recap TEXT"))
+
+        if "jobs" in table_names:
+            job_columns = {column["name"] for column in inspector.get_columns("jobs")}
+            if "checkpoint_json" not in job_columns:
+                connection.execute(
+                    text("ALTER TABLE jobs ADD COLUMN checkpoint_json TEXT DEFAULT '{}'")
+                )
 
 
 def get_session() -> Generator[Session, None, None]:

@@ -10,6 +10,7 @@ from sqlmodel import Session, desc, select
 from app.models import Chapter, Job, JobEvent, utcnow
 
 BLUEPRINT_GENERATE_JOB_TYPE = "blueprint_generate"
+MAX_CHECKPOINT_CONTENT_CHARS = 200_000
 _RESTORABLE_BLUEPRINT_STATUSES = {"empty", "draft", "approved"}
 _RESTORABLE_CHAPTER_STATUSES = {
     "planned",
@@ -88,6 +89,7 @@ def mark_succeeded(
     job.progress = 100
     job.stage_message = message
     job.result_json = json.dumps(result, ensure_ascii=False, default=str)
+    job.checkpoint_json = "{}"
     job.finished_at = datetime.now(timezone.utc)
     job.error_code = None
     job.error_message = None
@@ -117,6 +119,7 @@ def reset_for_retry(session: Session, job: Job) -> Job:
     job.error_code = None
     job.error_message = None
     job.result_json = "{}"
+    job.checkpoint_json = "{}"
     job.started_at = None
     job.finished_at = None
     job.lease_owner = None
@@ -141,6 +144,55 @@ def mark_cancelled(session: Session, job: Job, message: str = "任务已取消")
     session.commit()
     session.refresh(job)
     return job
+
+
+def set_generation_checkpoint(
+    job: Job,
+    content: str,
+    phase: str = "streaming",
+) -> bool:
+    """把最近的生成片段写入 Job 检查点；调用方负责最终 commit。"""
+    text = content or ""
+    if not text.strip():
+        return False
+
+    truncated = text[-MAX_CHECKPOINT_CONTENT_CHARS:]
+    job.checkpoint_json = json.dumps(
+        {
+            "content": truncated,
+            "phase": phase,
+            "length": len(text),
+            "truncated": len(text) > len(truncated),
+            "updated_at": utcnow().isoformat(),
+        },
+        ensure_ascii=False,
+    )
+    return True
+
+
+def save_generation_checkpoint(
+    session: Session,
+    job: Job,
+    content: str,
+    phase: str = "streaming",
+) -> bool:
+    changed = set_generation_checkpoint(job, content, phase)
+    if changed:
+        session.add(job)
+        session.commit()
+    return changed
+
+
+def get_generation_checkpoint(job: Job) -> dict[str, Any] | None:
+    try:
+        data = json.loads(job.checkpoint_json or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+    content = str(data.get("content") or "")
+    if not content.strip():
+        return None
+    return data
 
 
 def append_event(

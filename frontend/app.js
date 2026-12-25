@@ -2217,6 +2217,8 @@ function renderJobHistory() {
 
     if (generationAction && chapterLocked) {
       recoveryHint = "章节已锁定，不能重新发起正文或修复生成；请先解锁章节。";
+    } else if (generationAction && job.has_checkpoint) {
+      recoveryHint = "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。";
     } else if (generationAction && job.error_code === "SERVER_RESTARTED") {
       recoveryHint = "服务重启后不会自动续跑；若浏览器保留了中断片段，可先在编辑器恢复并手动保存，也可以重新发起生成。";
     } else if (generationAction && job.status === "cancelled") {
@@ -2238,6 +2240,16 @@ function renderJobHistory() {
       const buttonText = job.error_code === "SERVER_RESTARTED" ? "重新发起" : "重新生成";
       actions.push(
         `<button class="secondary" type="button" data-job-action="regenerate" data-generation-type="${generationAction}" data-job-id="${job.id}">${buttonText}</button>`
+      );
+    }
+    if (
+      generationAction &&
+      generationTerminal &&
+      job.has_checkpoint &&
+      !chapterLocked
+    ) {
+      actions.push(
+        `<button class="secondary" type="button" data-job-action="restore-checkpoint" data-job-id="${job.id}">恢复片段</button>`
       );
     }
     actions.push(
@@ -2312,6 +2324,47 @@ async function toggleJobHistory() {
   }
 }
 
+async function restoreJobCheckpoint(jobId, button) {
+  if (!state.currentChapter) return;
+  if (state.currentChapter.locked) {
+    window.alert("章节已锁定，请先解锁后再恢复生成片段。");
+    return;
+  }
+
+  if (
+    state.chapterDirty &&
+    !window.confirm("当前编辑器有未保存修改，恢复检查点片段会覆盖这些内容，是否继续？")
+  ) {
+    return;
+  }
+
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = "恢复中…";
+  try {
+    const checkpoint = await request(`/api/jobs/${jobId}/checkpoint`);
+    const editor = $("chapterEditor");
+    editor.value = checkpoint.content || "";
+    editor.disabled = false;
+    state.chapterDirty = true;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    setInlineStatus(
+      "saveStatus",
+      "已恢复服务端保留的最后生成片段，请检查后手动保存版本。",
+      "warning"
+    );
+    updateReviewButtons();
+    editor.focus();
+    const length = editor.value.length;
+    editor.setSelectionRange(length, length);
+  } catch (error) {
+    window.alert(error.message || "恢复生成片段失败");
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+}
+
 async function handleJobHistoryAction(event) {
   const button = event.target.closest("button[data-job-action]");
   if (!button) return;
@@ -2327,6 +2380,11 @@ async function handleJobHistoryAction(event) {
     if (generationType === "draft") void generateDraft();
     if (generationType === "fix") void fixDraft();
     if (generationType === "auto_fix") void runAutoFixLoop();
+    return;
+  }
+
+  if (jobAction === "restore-checkpoint") {
+    await restoreJobCheckpoint(jobId, button);
     return;
   }
 

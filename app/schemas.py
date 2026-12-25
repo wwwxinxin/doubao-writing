@@ -170,6 +170,7 @@ class JobRead(BaseModel):
     progress: int
     stage_message: str | None
     result_json: str
+    has_checkpoint: bool = False
     error_code: str | None
     error_message: str | None
     attempts: int

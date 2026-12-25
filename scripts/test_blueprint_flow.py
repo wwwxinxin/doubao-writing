@@ -793,6 +793,13 @@ def main() -> None:
             interrupted_job_id = interrupted_job.id
             blueprint_job_id = blueprint_interrupted_job.id
 
+            persisted_job_service.save_generation_checkpoint(
+                db_session,
+                interrupted_job,
+                "未完成的正文片段，等待恢复。",
+                "draft_streaming",
+            )
+
             interrupted_count = persisted_job_service.mark_interrupted_jobs(db_session)
             assert interrupted_count >= 2
             db_session.refresh(interrupted_job)
@@ -812,6 +819,32 @@ def main() -> None:
             assert any(
                 "SERVER_RESTARTED" in event.data_json
                 for event in interrupted_events
+            )
+            checkpoint = persisted_job_service.get_generation_checkpoint(interrupted_job)
+            assert checkpoint is not None
+            assert "未完成的正文片段" in checkpoint["content"]
+            assert interrupted_job.has_checkpoint is True
+
+            succeeded_checkpoint_job = PersistedJob(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="draft_generate",
+                status="running",
+                max_attempts=1,
+            )
+            db_session.add(succeeded_checkpoint_job)
+            db_session.commit()
+            persisted_job_service.save_generation_checkpoint(
+                db_session, succeeded_checkpoint_job, "完成后应清理", "draft_streaming"
+            )
+            persisted_job_service.mark_succeeded(
+                db_session, succeeded_checkpoint_job, {"version_no": 99}
+            )
+            assert (
+                persisted_job_service.get_generation_checkpoint(
+                    succeeded_checkpoint_job
+                )
+                is None
             )
 
             blueprint_events = persisted_job_service.list_events(
@@ -864,6 +897,31 @@ def main() -> None:
             recovery_chapter.status = "draft_ready"
             db_session.add(recovery_chapter)
             db_session.commit()
+
+        checkpoint_response = client.get(
+            f"/api/jobs/{interrupted_job_id}/checkpoint"
+        )
+        assert checkpoint_response.status_code == 200, checkpoint_response.text
+        checkpoint_data = checkpoint_response.json()
+        assert "未完成的正文片段" in checkpoint_data["content"]
+        assert checkpoint_data["phase"] == "draft_streaming"
+
+        job_list_response = client.get(
+            f"/api/jobs",
+            params={"chapter_id": chapter_id, "limit": 50},
+        )
+        assert job_list_response.status_code == 200
+        interrupted_job_read = next(
+            job
+            for job in job_list_response.json()
+            if job["id"] == interrupted_job_id
+        )
+        assert interrupted_job_read["has_checkpoint"] is True
+
+        missing_checkpoint_response = client.get(
+            f"/api/jobs/{blueprint_job_id}/checkpoint"
+        )
+        assert missing_checkpoint_response.status_code == 404
 
         review_config_response = client.put(
             f"/api/projects/{project_id}/review-config",

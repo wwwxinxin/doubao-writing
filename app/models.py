@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -152,6 +153,7 @@ class Job(SQLModel, table=True):
     stage_message: str | None = None
     input_json: str = Field(default="{}")
     result_json: str = Field(default="{}")
+    checkpoint_json: str = Field(default="{}")
     error_code: str | None = None
     error_message: str | None = None
     lease_owner: str | None = None
@@ -161,6 +163,14 @@ class Job(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @property
+    def has_checkpoint(self) -> bool:
+        try:
+            data = json.loads(self.checkpoint_json or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return False
+        return bool(str(data.get("content") or "").strip())
 
 
 class JobEvent(SQLModel, table=True):

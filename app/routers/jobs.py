@@ -162,6 +162,25 @@ def list_job_event_records(
     ]
 
 
+@router.get("/{job_id}/checkpoint")
+def get_job_checkpoint(job_id: str, session: Session = Depends(get_session)):
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    checkpoint = job_service.get_generation_checkpoint(job)
+    if checkpoint is None:
+        raise HTTPException(status_code=404, detail="该任务没有可恢复的生成片段")
+
+    return {
+        "job_id": job.id,
+        "chapter_id": job.chapter_id,
+        "job_type": job.job_type,
+        "status": job.status,
+        **checkpoint,
+    }
+
+
 @router.post("/{job_id}/retry", response_model=JobRead, status_code=202)
 def retry_job(
     job_id: str,
