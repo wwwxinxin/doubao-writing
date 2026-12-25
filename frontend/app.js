@@ -106,6 +106,169 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+const EDITOR_RECOVERY_PREFIX = "doubao-writing:editor-recovery:";
+let editorRecoveryTimer = null;
+let activeRecoveryChapterId = null;
+let pendingRecoveryRecord = null;
+
+function editorRecoveryKey(chapterId) {
+  return `${EDITOR_RECOVERY_PREFIX}${chapterId}`;
+}
+
+function readEditorRecovery(chapterId) {
+  if (!chapterId) return null;
+  try {
+    const raw = window.localStorage.getItem(editorRecoveryKey(chapterId));
+    if (!raw) return null;
+    const record = JSON.parse(raw);
+    if (!record || typeof record.content !== "string") return null;
+    return record;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeEditorRecovery(chapterId, content, source = "manual") {
+  if (!chapterId) return;
+  const text = content || "";
+  try {
+    if (!text.trim()) {
+      window.localStorage.removeItem(editorRecoveryKey(chapterId));
+      return;
+    }
+    const record = {
+      content: text,
+      source,
+      updated_at: new Date().toISOString(),
+    };
+    window.localStorage.setItem(
+      editorRecoveryKey(chapterId),
+      JSON.stringify(record)
+    );
+  } catch (_) {
+    // 浏览器存储满或隐私模式不可用时，不阻断写作主流程。
+  }
+}
+
+function clearEditorRecovery(chapterId) {
+  if (!chapterId) return;
+  if (activeRecoveryChapterId === chapterId) {
+    cancelEditorRecoveryTimer();
+    hideEditorRecoveryBar();
+  }
+  try {
+    window.localStorage.removeItem(editorRecoveryKey(chapterId));
+  } catch (_) {}
+  if (pendingRecoveryRecord?.chapter_id === chapterId) {
+    pendingRecoveryRecord = null;
+  }
+}
+
+function cancelEditorRecoveryTimer() {
+  if (editorRecoveryTimer) {
+    clearTimeout(editorRecoveryTimer);
+    editorRecoveryTimer = null;
+  }
+}
+
+function flushEditorRecovery(source = "manual") {
+  cancelEditorRecoveryTimer();
+  const chapterId = activeRecoveryChapterId;
+  if (!chapterId || !state.currentChapter || state.currentChapter.id !== chapterId) {
+    return;
+  }
+  const editor = $("chapterEditor");
+  if (editor && !editor.disabled) {
+    writeEditorRecovery(chapterId, editor.value, source);
+  }
+}
+
+function scheduleEditorRecovery(source = "manual") {
+  const chapterId = activeRecoveryChapterId;
+  if (!chapterId) return;
+  cancelEditorRecoveryTimer();
+  editorRecoveryTimer = setTimeout(() => {
+    editorRecoveryTimer = null;
+    flushEditorRecovery(source);
+  }, 800);
+}
+
+function hideEditorRecoveryBar() {
+  const bar = $("editorRecoveryBar");
+  if (bar) bar.classList.add("hidden");
+}
+
+function showEditorRecoveryBar(record) {
+  const bar = $("editorRecoveryBar");
+  const text = $("editorRecoveryText");
+  if (!bar || !text) return;
+
+  const sourceText =
+    record.source === "ai-stream"
+      ? "AI 生成中断前"
+      : record.source === "interrupted"
+        ? "生成或保存中断前"
+        : "未保存";
+  const timeText = record.updated_at ? formatDateTime(record.updated_at) : "此前";
+  const lengthText = `${record.content.length.toLocaleString("zh-CN")} 字符`;
+  text.textContent = `发现 ${timeText} 的${sourceText}本地内容（约 ${lengthText}），当前服务器版本尚未包含它。`;
+  bar.classList.remove("hidden");
+}
+
+function offerEditorRecovery(chapterId, serverContent) {
+  cancelEditorRecoveryTimer();
+  activeRecoveryChapterId = chapterId;
+  pendingRecoveryRecord = null;
+  hideEditorRecoveryBar();
+
+  const record = readEditorRecovery(chapterId);
+  if (!record || !record.content.trim()) {
+    if (record) clearEditorRecovery(chapterId);
+    return;
+  }
+  if (record.content === (serverContent || "")) {
+    clearEditorRecovery(chapterId);
+    return;
+  }
+
+  pendingRecoveryRecord = { ...record, chapter_id: chapterId };
+  showEditorRecoveryBar(pendingRecoveryRecord);
+}
+
+function restorePendingEditorRecovery() {
+  if (!pendingRecoveryRecord || !activeRecoveryChapterId) return;
+  if (activeRecoveryChapterId !== state.currentChapter?.id) return;
+
+  const editor = $("chapterEditor");
+  editor.value = pendingRecoveryRecord.content;
+  editor.disabled = false;
+  state.chapterDirty = true;
+  setInlineStatus(
+    "saveStatus",
+    "已恢复本机未保存内容，请检查后点击“保存版本”。",
+    "warning"
+  );
+  updateReviewButtons();
+  hideEditorRecoveryBar();
+  editor.focus();
+  const length = editor.value.length;
+  editor.setSelectionRange(length, length);
+}
+
+function discardPendingEditorRecovery() {
+  if (!activeRecoveryChapterId) return;
+  clearEditorRecovery(activeRecoveryChapterId);
+  pendingRecoveryRecord = null;
+  hideEditorRecoveryBar();
+}
+
+function resetEditorRecoverySession() {
+  cancelEditorRecoveryTimer();
+  activeRecoveryChapterId = null;
+  pendingRecoveryRecord = null;
+  hideEditorRecoveryBar();
+}
+
 function hasUnsavedChanges() {
   return state.chapterDirty || state.outlineDirty;
 }
@@ -541,6 +704,8 @@ async function selectProject(projectId) {
   state.continuityOverview = null;
   state.overviewOpen = false;
   stopBlueprintPolling();
+  flushEditorRecovery();
+  resetEditorRecoverySession();
   resetManuscriptPreview();
   resetBatchRecapUI();
 
@@ -564,6 +729,7 @@ async function selectProject(projectId) {
 }
 
 function resetChapterPanel() {
+  resetEditorRecoverySession();
   state.contentSearchResults = [];
   state.contentSearching = false;
   $("contentSearchInput").value = "";
@@ -1136,6 +1302,7 @@ async function deleteChapter(chapterId) {
     return;
   }
 
+  clearEditorRecovery(chapterId);
   if (isCurrent) {
     state.currentChapter = null;
     state.chapterDirty = false;
@@ -1173,6 +1340,8 @@ async function mergeChapterIntoPrevious(sourceId, targetId) {
     return;
   }
 
+  clearEditorRecovery(sourceId);
+  clearEditorRecovery(targetId);
   state.chapterDirty = false;
   await loadChapters();
   await selectChapter(targetId);
@@ -1284,11 +1453,13 @@ async function searchProjectContent(event) {
 async function selectChapter(chapterId) {
   if (
     (state.chapterDirty || state.recapDirty) &&
-    !window.confirm("当前章节有未保存修改，切换后将丢失，确定继续吗？")
+    !window.confirm("当前章节有未保存修改；正文会保留在本机恢复区，切换后可重新恢复。确定继续吗？")
   ) {
     return;
   }
 
+  flushEditorRecovery("switch-chapter");
+  resetEditorRecoverySession();
   state.currentChapter = state.chapters.find((c) => c.id === chapterId) || null;
   state.chapterDirty = false;
   state.blueprint = null;
@@ -1326,6 +1497,7 @@ async function selectChapter(chapterId) {
   $("chapterEditor").value = content.content_md || "";
   $("chapterEditor").disabled = false;
   $("saveChapter").disabled = false;
+  offerEditorRecovery(chapterId, content.content_md || "");
   $("versionInfo").textContent = content.version_no
     ? `正文版本 v${content.version_no} · ${content.word_count} 字`
     : "尚无正文版本";
@@ -1369,6 +1541,7 @@ async function saveCurrentChapter() {
     );
 
     state.chapterDirty = false;
+    clearEditorRecovery(state.currentChapter.id);
     setInlineStatus("saveStatus", `已保存为 v${version.version_no}`, "success");
     $("versionInfo").textContent = `当前版本 v${version.version_no}`;
     await loadChapters();
@@ -1816,6 +1989,7 @@ async function consumeChapterStream(response, editor, onEvent = null) {
     if (event === "delta" && data.text) {
       editor.value += data.text;
       editor.scrollTop = editor.scrollHeight;
+      scheduleEditorRecovery("ai-stream");
     } else if (event === "done") {
       doneData = data;
     } else if (event === "cancelled") {
@@ -1876,6 +2050,7 @@ async function generateDraft() {
 
   state.draftStreaming = true;
   state.chapterDirty = false;
+  clearEditorRecovery(state.currentChapter.id);
   editor.value = "";
   editor.disabled = false;
   $("saveChapter").disabled = true;
@@ -1892,6 +2067,7 @@ async function generateDraft() {
 
     if (data.cancelled) {
       state.chapterDirty = true;
+      flushEditorRecovery("interrupted");
       setInlineStatus(
         "saveStatus",
         data.message || "已停止生成；当前片段未保存为新版本，可手动保存。",
@@ -1901,6 +2077,7 @@ async function generateDraft() {
     }
 
     state.chapterDirty = false;
+    clearEditorRecovery(state.currentChapter.id);
     setInlineStatus(
       "saveStatus",
       `AI 正文已自动保存为 v${data.version_no} · ${data.word_count} 字`,
@@ -1911,6 +2088,7 @@ async function generateDraft() {
     await loadReviews(state.currentChapter.id);
   } catch (error) {
     state.chapterDirty = true;
+    flushEditorRecovery("interrupted");
     setInlineStatus("saveStatus", error.message, "error");
     window.alert(error.message);
   } finally {
@@ -2236,6 +2414,7 @@ async function fixDraft() {
   const editor = $("chapterEditor");
   state.fixStreaming = true;
   state.chapterDirty = false;
+  clearEditorRecovery(state.currentChapter.id);
   editor.value = "";
   $("saveChapter").disabled = true;
   setInlineStatus("saveStatus", "正在根据审稿意见修复正文…");
@@ -2250,6 +2429,7 @@ async function fixDraft() {
 
     if (data.cancelled) {
       state.chapterDirty = true;
+      flushEditorRecovery("interrupted");
       setInlineStatus(
         "saveStatus",
         data.message || "已停止修复；当前片段未保存为新版本，可手动保存。",
@@ -2258,6 +2438,7 @@ async function fixDraft() {
       return;
     }
 
+    clearEditorRecovery(state.currentChapter.id);
     setInlineStatus(
       "saveStatus",
       `AI 修复稿已保存为 v${data.version_no} · ${data.word_count} 字`,
@@ -2268,6 +2449,7 @@ async function fixDraft() {
     await loadReviews(state.currentChapter.id);
   } catch (error) {
     state.chapterDirty = true;
+    flushEditorRecovery("interrupted");
     setInlineStatus("saveStatus", error.message, "error");
     window.alert(error.message);
   } finally {
@@ -2289,7 +2471,6 @@ async function runAutoFixLoop() {
   const editor = $("chapterEditor");
   state.fixStreaming = true;
   state.chapterDirty = false;
-  editor.value = "";
   $("saveChapter").disabled = true;
   setInlineStatus("saveStatus", "正在启动自动审稿修复闭环…");
   updateReviewButtons();
@@ -2314,6 +2495,7 @@ async function runAutoFixLoop() {
         state.review = data;
         renderReview();
       } else if (event === "fix_start") {
+        clearEditorRecovery(state.currentChapter.id);
         editor.value = "";
         setInlineStatus(
           "saveStatus",
@@ -2325,6 +2507,7 @@ async function runAutoFixLoop() {
           data.message || "当前问题不在自动修复范围内，已保留给人工处理。"
         );
       } else if (event === "fix_saved") {
+        clearEditorRecovery(state.currentChapter.id);
         setInlineStatus(
           "saveStatus",
           `第 ${data.fix_round} 轮修复稿已保存为 v${data.version_no}，准备复审…`,
@@ -2336,6 +2519,7 @@ async function runAutoFixLoop() {
 
     if (finalData?.cancelled) {
       state.chapterDirty = true;
+      flushEditorRecovery("interrupted");
       setInlineStatus(
         "saveStatus",
         finalData.message || "已停止自动审稿修复；已完成并保存的修复版本会保留。",
@@ -2370,6 +2554,7 @@ async function runAutoFixLoop() {
       renderReview();
     }
     if (finalData.version_no) {
+      clearEditorRecovery(state.currentChapter.id);
       $("versionInfo").textContent = `正文版本 v${finalData.version_no}`;
     }
 
@@ -2377,6 +2562,7 @@ async function runAutoFixLoop() {
     await loadReviews(state.currentChapter.id);
   } catch (error) {
     state.chapterDirty = true;
+    flushEditorRecovery("interrupted");
     setInlineStatus("saveStatus", error.message, "error");
     window.alert(error.message);
   } finally {
@@ -2976,7 +3162,13 @@ $("approveBlueprintBtn").addEventListener("click", approveBlueprint);
 $("chapterEditor").addEventListener("input", () => {
   state.chapterDirty = true;
   setInlineStatus("saveStatus", "有未保存修改");
+  scheduleEditorRecovery("manual");
   updateReviewButtons();
+});
+$("restoreEditorRecoveryBtn").addEventListener("click", restorePendingEditorRecovery);
+$("discardEditorRecoveryBtn").addEventListener("click", discardPendingEditorRecovery);
+window.addEventListener("beforeunload", () => {
+  flushEditorRecovery("page-exit");
 });
 
 $("tabOutline").addEventListener("click", () => switchTab("outline"));
