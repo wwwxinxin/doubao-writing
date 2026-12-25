@@ -7,7 +7,16 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, desc, select
 
-from app.models import Job, JobEvent, utcnow
+from app.models import Chapter, Job, JobEvent, utcnow
+
+BLUEPRINT_GENERATE_JOB_TYPE = "blueprint_generate"
+_RESTORABLE_BLUEPRINT_STATUSES = {"empty", "draft", "approved"}
+_RESTORABLE_CHAPTER_STATUSES = {
+    "planned",
+    "blueprint_waiting_user",
+    "ready_for_draft",
+    "draft_ready",
+}
 
 
 def create_job(
@@ -175,6 +184,45 @@ def list_events(
     )
 
 
+def _restore_interrupted_blueprint_chapter(
+    session: Session,
+    job: Job,
+) -> bool:
+    """把蓝图任务遗留的 generating 状态恢复到任务发起前，避免界面永久转圈。"""
+    if job.job_type != BLUEPRINT_GENERATE_JOB_TYPE or not job.chapter_id:
+        return False
+
+    chapter = session.get(Chapter, job.chapter_id)
+    if chapter is None or chapter.blueprint_status != "generating":
+        return False
+
+    try:
+        input_data = json.loads(job.input_json or "{}")
+    except json.JSONDecodeError:
+        input_data = {}
+
+    previous_blueprint_status = input_data.get("previous_blueprint_status")
+    if previous_blueprint_status in _RESTORABLE_BLUEPRINT_STATUSES:
+        chapter.blueprint_status = previous_blueprint_status
+    elif chapter.blueprint_json and chapter.blueprint_json != "{}":
+        chapter.blueprint_status = "draft"
+    else:
+        chapter.blueprint_status = "empty"
+
+    previous_chapter_status = input_data.get("previous_chapter_status")
+    if previous_chapter_status in _RESTORABLE_CHAPTER_STATUSES:
+        chapter.status = previous_chapter_status
+    elif chapter.status == "blueprint_generating":
+        chapter.status = (
+            "blueprint_waiting_user"
+            if chapter.blueprint_status != "empty"
+            else "planned"
+        )
+
+    session.add(chapter)
+    return True
+
+
 def mark_interrupted_jobs(session: Session) -> int:
     """将上一进程遗留的未完成任务标记为失败，避免任务永久停在执行中。"""
     statement = select(Job).where(Job.status.in_(["queued", "running"]))
@@ -182,6 +230,8 @@ def mark_interrupted_jobs(session: Session) -> int:
     finished_at = datetime.now(timezone.utc)
 
     for job in jobs:
+        chapter_state_restored = _restore_interrupted_blueprint_chapter(session, job)
+
         job.status = "failed"
         job.progress = 100
         job.stage_message = "服务重启，任务中断"
@@ -199,6 +249,13 @@ def mark_interrupted_jobs(session: Session) -> int:
             {
                 "code": "SERVER_RESTARTED",
                 "message": job.error_message,
+                "job_type": job.job_type,
+                "chapter_state_restored": chapter_state_restored,
+                "recovery_hint": (
+                    "蓝图生成已中断，可重新发起生成。"
+                    if job.job_type == BLUEPRINT_GENERATE_JOB_TYPE
+                    else "可使用本地草稿恢复，或重新发起生成。"
+                ),
             },
         )
 

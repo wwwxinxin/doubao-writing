@@ -755,7 +755,7 @@ def main() -> None:
             generation_control.unregister("cancel-smoke", cancel_token)
 
         from app.database import Session as DbSession, engine
-        from app.models import Job as PersistedJob
+        from app.models import Chapter as RecoveryChapter, Job as PersistedJob
         from app.services import job_service as persisted_job_service
 
         with DbSession(engine) as db_session:
@@ -768,16 +768,42 @@ def main() -> None:
                 stage_message="正在生成正文",
                 max_attempts=1,
             )
+            blueprint_interrupted_job = PersistedJob(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="blueprint_generate",
+                status="queued",
+                progress=0,
+                stage_message="等待生成蓝图",
+                input_json=json.dumps(
+                    {
+                        "previous_blueprint_status": "empty",
+                        "previous_chapter_status": "planned",
+                    }
+                ),
+                max_attempts=1,
+            )
+            recovery_chapter = db_session.get(RecoveryChapter, chapter_id)
+            recovery_chapter.blueprint_status = "generating"
+            recovery_chapter.status = "blueprint_generating"
             db_session.add(interrupted_job)
+            db_session.add(blueprint_interrupted_job)
+            db_session.add(recovery_chapter)
             db_session.commit()
             interrupted_job_id = interrupted_job.id
+            blueprint_job_id = blueprint_interrupted_job.id
 
             interrupted_count = persisted_job_service.mark_interrupted_jobs(db_session)
-            assert interrupted_count >= 1
+            assert interrupted_count >= 2
             db_session.refresh(interrupted_job)
+            db_session.refresh(blueprint_interrupted_job)
+            db_session.refresh(recovery_chapter)
             assert interrupted_job.status == "failed"
             assert interrupted_job.error_code == "SERVER_RESTARTED"
             assert interrupted_job.finished_at is not None
+            assert blueprint_interrupted_job.status == "failed"
+            assert recovery_chapter.blueprint_status == "empty"
+            assert recovery_chapter.status == "planned"
 
             interrupted_events = persisted_job_service.list_events(
                 db_session, interrupted_job_id
@@ -787,6 +813,44 @@ def main() -> None:
                 "SERVER_RESTARTED" in event.data_json
                 for event in interrupted_events
             )
+
+            blueprint_events = persisted_job_service.list_events(
+                db_session, blueprint_job_id
+            )
+            blueprint_error = next(
+                event for event in blueprint_events if event.event_type == "error"
+            )
+            assert '"chapter_state_restored": true' in blueprint_error.data_json
+
+            # 重新生成已批准蓝图时中断，应恢复为批准前状态而不是降级成草稿。
+            recovery_chapter.blueprint_status = "generating"
+            recovery_chapter.status = "blueprint_generating"
+            approved_blueprint_job = PersistedJob(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="blueprint_generate",
+                status="running",
+                input_json=json.dumps(
+                    {
+                        "previous_blueprint_status": "approved",
+                        "previous_chapter_status": "ready_for_draft",
+                    }
+                ),
+            )
+            assert (
+                persisted_job_service._restore_interrupted_blueprint_chapter(
+                    db_session, approved_blueprint_job
+                )
+                is True
+            )
+            assert recovery_chapter.blueprint_status == "approved"
+            assert recovery_chapter.status == "ready_for_draft"
+
+            # 恢复主冒烟流程后续依赖的已批准蓝图和正文状态。
+            recovery_chapter.blueprint_status = "approved"
+            recovery_chapter.status = "draft_ready"
+            db_session.add(recovery_chapter)
+            db_session.commit()
 
         review_config_response = client.put(
             f"/api/projects/{project_id}/review-config",
