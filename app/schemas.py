@@ -256,3 +256,4 @@ class ContinuityOverviewRead(BaseModel):
     stale_foreshadow_count: int
     entities: list[dict[str, Any]]
     foreshadows: list[dict[str, Any]]
+    timeline: list[dict[str, Any]] = []

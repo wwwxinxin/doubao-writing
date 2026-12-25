@@ -203,6 +203,24 @@ def main() -> None:
         )
         assert invalid_response.status_code == 422
 
+        proposed_facts = client.get(
+            f"/api/projects/{project_id}/facts?status=proposed"
+        ).json()
+        assert len(proposed_facts) == 2
+        for fact in proposed_facts:
+            confirm_response = client.post(f"/api/facts/{fact['id']}/confirm")
+            assert confirm_response.status_code == 200, confirm_response.text
+
+        overview_response = client.get(
+            f"/api/projects/{project_id}/continuity/overview"
+        )
+        assert overview_response.status_code == 200, overview_response.text
+        overview = overview_response.json()
+        timeline = overview["timeline"]
+        assert [item["chapter_no"] for item in timeline] == [3, 1], timeline
+        assert all(item["chapter_title"] for item in timeline)
+        assert all(item["event_type"] == "state_change" for item in timeline)
+
         # 已有运行中任务时返回 409。
         with Session(engine) as session:
             blocking = job_service.create_job(

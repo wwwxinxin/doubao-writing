@@ -500,12 +500,32 @@ def build_continuity_overview(
 
     entity_groups: dict[tuple[str, str], dict[str, Any]] = {}
     foreshadow_groups: dict[str, dict[str, Any]] = {}
+    timeline_items: list[dict[str, Any]] = []
     fact_chapter_numbers: list[int] = []
 
     for fact in facts:
         chapter_no = chapter_no_of(fact)
+        chapter_title = None
+        if fact.chapter_id and fact.chapter_id in chapter_map:
+            chapter_title = chapter_map[fact.chapter_id][1]
         if chapter_no is not None:
             fact_chapter_numbers.append(chapter_no)
+
+        fact_dict = fact_to_dict(fact)
+        timeline_items.append(
+            {
+                "id": fact.id,
+                "chapter_id": fact.chapter_id,
+                "chapter_no": chapter_no,
+                "chapter_title": chapter_title,
+                "event_type": fact.event_type,
+                "entity_type": fact.entity_type,
+                "entity_name": fact.entity_name,
+                "content": fact.content,
+                "payload": fact_dict.get("payload") or {},
+                "created_at": fact_dict.get("created_at"),
+            }
+        )
 
         if fact.event_type in {"fact", "state_change"}:
             entity_type = fact.entity_type or "other"
@@ -544,7 +564,7 @@ def build_continuity_overview(
                 group["static_facts"].append(item)
 
         elif fact.event_type.startswith("foreshadow_"):
-            payload = fact_to_dict(fact)["payload"]
+            payload = fact_dict["payload"]
             group_key = _foreshadow_group_key(fact, payload)
             operation = {
                 "foreshadow_plant": "plant",
@@ -640,6 +660,7 @@ def build_continuity_overview(
     )
 
     open_count = sum(item["status"] != "recovered" for item in foreshadows)
+    timeline = list(reversed(timeline_items[-50:]))
 
     return {
         "progress_chapter_no": progress_chapter_no,
@@ -649,6 +670,7 @@ def build_continuity_overview(
         "stale_foreshadow_count": stale_count,
         "entities": entities[:30],
         "foreshadows": foreshadows[:50],
+        "timeline": timeline,
     }
 
 

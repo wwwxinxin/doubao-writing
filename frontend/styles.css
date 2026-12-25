@@ -1247,6 +1247,19 @@ button:disabled {
   margin-bottom: 4px;
 }
 
+.continuity-timeline-section {
+  margin-top: 16px;
+}
+
+.continuity-timeline-section h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.fact-timeline-item {
+  border-left: 3px solid #8b5cf6;
+}
+
 @media (max-width: 1100px) {
   .continuity-grid {
     grid-template-columns: 1fr;

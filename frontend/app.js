@@ -3891,6 +3891,29 @@ function renderContinuityOverview() {
         `;
       }).join("")
     : '<p class="hint">确认伏笔事件后，这里会显示埋设、推进、回收和长期未回收提醒。</p>';
+
+  const timeline = data.timeline || [];
+  $("factTimelineList").innerHTML = timeline.length
+    ? timeline.map((item) => {
+        const chapterText = item.chapter_no
+          ? `第 ${item.chapter_no} 章${item.chapter_title ? ` · ${item.chapter_title}` : ""}`
+          : "未绑定章节";
+        const typeText = FACT_TYPE_TEXT[item.event_type] || item.event_type;
+        const title = item.payload?.foreshadow_title || item.entity_name || "";
+        const timeText = formatDateTime(item.created_at);
+        return `
+          <div class="continuity-card fact-timeline-item">
+            <div class="continuity-card-title">
+              ${escapeHtml(chapterText)} · ${escapeHtml(typeText)}
+            </div>
+            <div class="continuity-meta">
+              ${title ? escapeHtml(title) : ""}${timeText ? ` · ${escapeHtml(timeText)}` : ""}
+            </div>
+            <div>${escapeHtml(item.content || "")}</div>
+          </div>
+        `;
+      }).join("")
+    : '<p class="hint">确认事实后，这里会按章节顺序显示最近的状态变化和伏笔操作。</p>';
 }
 
 async function loadContinuityOverview() {
