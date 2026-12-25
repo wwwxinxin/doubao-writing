@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from app.services.generation_control import CancelToken
 
@@ -28,6 +28,7 @@ class GenerationSession:
         default_factory=set
     )
     task: asyncio.Task[None] | None = None
+    event_sink: Callable[[str, dict[str, Any]], None] | None = None
 
     @property
     def is_terminal(self) -> bool:
@@ -87,6 +88,9 @@ class GenerationSession:
         elif event_name not in {"start", "delta"}:
             self.control_events.append((event_name, data))
 
+        if event_name != "delta" and self.event_sink is not None:
+            self.event_sink(event_name, data)
+
         for queue in list(self.subscribers):
             try:
                 queue.put_nowait((event_name, data))
@@ -112,6 +116,7 @@ class GenerationHub:
         job_id: str,
         operation: str,
         cancel_token: CancelToken,
+        event_sink: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> GenerationSession:
         self.cleanup_finished()
         session = GenerationSession(
@@ -119,6 +124,7 @@ class GenerationHub:
             job_id=job_id,
             operation=operation,
             cancel_token=cancel_token,
+            event_sink=event_sink,
         )
         self._sessions[chapter_id] = session
         return session

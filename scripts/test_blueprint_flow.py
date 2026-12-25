@@ -345,6 +345,14 @@ def main() -> None:
         assert draft_generation_job["result_json"]
         assert "version_id" in draft_generation_job["result_json"]
 
+        draft_job_events = client.get(
+            f"/api/jobs/{draft_generation_job['id']}/events"
+        )
+        assert draft_job_events.status_code == 200, draft_job_events.text
+        assert "event: start" in draft_job_events.text
+        assert "event: done" in draft_job_events.text
+        assert "event: delta" not in draft_job_events.text
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             review_response = client.post(f"/api/chapters/{chapter_id}/review")
             assert review_response.status_code == 200, review_response.text
@@ -636,6 +644,15 @@ def main() -> None:
         assert auto_generation_jobs
         assert auto_generation_jobs[0]["status"] == "succeeded", auto_generation_jobs[0]
         assert "max_fix_rounds_reached" in auto_generation_jobs[0]["result_json"]
+
+        auto_job_events = client.get(
+            f"/api/jobs/{auto_generation_jobs[0]['id']}/events"
+        )
+        assert auto_job_events.status_code == 200, auto_job_events.text
+        assert "event: review" in auto_job_events.text
+        assert "event: fix_saved" in auto_job_events.text
+        assert "event: done" in auto_job_events.text
+        assert "event: delta" not in auto_job_events.text
 
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             policy_response = client.post(

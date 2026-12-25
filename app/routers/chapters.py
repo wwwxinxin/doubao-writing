@@ -3,10 +3,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
-from datetime import datetime, timezone
-
 import time
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -61,6 +61,9 @@ from app.services.generation_hub import (
 from app.services.trace_service import record_model_trace
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+GENERATION_PERSISTED_SKIP_EVENTS = {"delta", "snapshot", "end"}
 
 
 def count_words(text: str) -> int:
@@ -116,6 +119,24 @@ def _finish_generation_job(
             job_service.mark_failed(
                 session, job, error or message or "生成失败", code="GENERATION_FAILED"
             )
+
+
+def _record_generation_event(
+    job_id: str,
+    event_type: str,
+    data: dict,
+) -> None:
+    """持久化低频生成阶段事件；逐字 delta 不入库，避免事件表快速膨胀。"""
+    if not job_id or event_type in GENERATION_PERSISTED_SKIP_EVENTS:
+        return
+
+    try:
+        with Session(engine) as session:
+            job = session.get(Job, job_id)
+            if job is not None:
+                job_service.append_event(session, job, event_type, data)
+    except Exception:  # noqa: BLE001 - 事件审计失败不应中断正文生成主流程
+        logger.exception("写入生成任务事件失败：job_id=%s event=%s", job_id, event_type)
 
 
 def _ensure_chapter_not_running(session: Session, chapter_id: str) -> None:
@@ -687,6 +708,9 @@ async def stream_ai_draft(
         job_id=generation_job.id,
         operation="draft",
         cancel_token=cancel_token,
+        event_sink=lambda event_name, data: _record_generation_event(
+            generation_job.id, event_name, data
+        ),
     )
 
     async def run_draft_generation() -> None:
@@ -979,6 +1003,9 @@ async def fix_chapter_stream(
         job_id=generation_job.id,
         operation="fix",
         cancel_token=cancel_token,
+        event_sink=lambda event_name, data: _record_generation_event(
+            generation_job.id, event_name, data
+        ),
     )
 
     async def run_fix_generation() -> None:
@@ -1150,6 +1177,9 @@ async def auto_fix_stream(
         job_id=generation_job.id,
         operation="auto_fix",
         cancel_token=cancel_token,
+        event_sink=lambda event_name, data: _record_generation_event(
+            generation_job.id, event_name, data
+        ),
     )
 
     async def run_auto_fix_generation() -> None:
