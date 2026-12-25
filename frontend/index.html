@@ -84,6 +84,7 @@
                 <button id="exportJsonBtn" class="ghost" type="button">JSON 备份</button>
                 <button id="exportMarkdownBtn" class="ghost" type="button">导出 Markdown</button>
                 <button id="exportReverseAnalysisBtn" class="ghost" type="button">拆书资料包</button>
+                <button id="generateReverseAnalysisBtn" class="secondary" type="button">AI 拆书分析</button>
               </div>
             </div>
           </div>
@@ -448,6 +449,21 @@
         <div class="modal-actions">
           <button id="saveModelConfigBtn" class="secondary" type="button">保存配置</button>
           <button id="saveTestModelConfigBtn" class="primary" type="button">保存并测试</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="reverseAnalysisModal" class="modal-overlay hidden">
+      <div class="modal-card reverse-analysis-card">
+        <div class="modal-head">
+          <h3>AI 反向拆书报告</h3>
+          <button id="closeReverseAnalysisBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p id="reverseAnalysisMeta" class="hint"></p>
+        <pre id="reverseAnalysisContent" class="reverse-analysis-content">正在聚合章节回顾、事实和伏笔资料…</pre>
+        <div class="modal-actions">
+          <button id="downloadReverseAnalysisReportBtn" class="secondary" type="button" disabled>下载 Markdown</button>
+          <button id="regenerateReverseAnalysisBtn" class="primary" type="button">重新生成</button>
         </div>
       </div>
     </div>

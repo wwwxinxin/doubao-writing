@@ -16,12 +16,14 @@ from app.schemas import (
     ProjectUpdate,
     ReviewConfigRead,
     ReviewConfigUpdate,
+    ReverseAnalysisResponse,
 )
 from app.services import (
     export_service,
     import_service,
     manuscript_import_service,
     review_config_service,
+    reverse_analysis_service,
     search_service,
 )
 
@@ -246,6 +248,24 @@ def export_reverse_analysis(
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": disposition},
     )
+
+
+@router.post(
+    "/{project_id}/reverse-analysis/generate",
+    response_model=ReverseAnalysisResponse,
+)
+async def generate_reverse_analysis(
+    project_id: str,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    try:
+        return await reverse_analysis_service.generate_reverse_analysis(session, project)
+    except reverse_analysis_service.ReverseAnalysisError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.patch("/{project_id}", response_model=ProjectRead)

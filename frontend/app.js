@@ -61,6 +61,8 @@ const state = {
   factLoading: false,
   continuityOverview: null,
   overviewOpen: false,
+  reverseAnalysisLoading: false,
+  reverseAnalysisMarkdown: "",
 };
 
 let blueprintPollTimer = null;
@@ -681,6 +683,74 @@ function downloadReverseAnalysisExport() {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+function setReverseAnalysisLoading(loading) {
+  state.reverseAnalysisLoading = loading;
+  $("generateReverseAnalysisBtn").disabled = loading || !state.currentProject;
+  $("regenerateReverseAnalysisBtn").disabled = loading || !state.currentProject;
+  $("closeReverseAnalysisBtn").disabled = false;
+  if (loading) {
+    $("downloadReverseAnalysisReportBtn").disabled = true;
+  } else {
+    $("downloadReverseAnalysisReportBtn").disabled = !state.reverseAnalysisMarkdown;
+  }
+}
+
+function openReverseAnalysisModal() {
+  $("reverseAnalysisModal").classList.remove("hidden");
+}
+
+function closeReverseAnalysisModal() {
+  if (state.reverseAnalysisLoading) return;
+  $("reverseAnalysisModal").classList.add("hidden");
+}
+
+async function generateReverseAnalysis() {
+  if (!state.currentProject || state.reverseAnalysisLoading) return;
+
+  openReverseAnalysisModal();
+  state.reverseAnalysisMarkdown = "";
+  $("reverseAnalysisMeta").textContent = "正在聚合章节摘要、回顾、实体、伏笔和时间线，并调用模型生成报告…";
+  $("reverseAnalysisContent").textContent = "生成中，请稍候。章节资料较多时可能需要数十秒。";
+  setReverseAnalysisLoading(true);
+
+  try {
+    const result = await request(
+      `/api/projects/${state.currentProject.id}/reverse-analysis/generate`,
+      { method: "POST" },
+    );
+    state.reverseAnalysisMarkdown = result.markdown || "";
+    const stats = result.stats || {};
+    $("reverseAnalysisMeta").textContent =
+      `基于 ${stats.chapter_count || 0} 章、${stats.recap_count || 0} 条回顾、` +
+      `${stats.summary_count || 0} 条规划摘要、${stats.foreshadow_count || 0} 条伏笔生成。`;
+    $("reverseAnalysisContent").textContent = state.reverseAnalysisMarkdown;
+    $("downloadReverseAnalysisReportBtn").disabled = !state.reverseAnalysisMarkdown;
+  } catch (error) {
+    state.reverseAnalysisMarkdown = "";
+    $("reverseAnalysisMeta").textContent = "生成失败";
+    $("reverseAnalysisContent").textContent = error.message || "反向拆书分析失败。";
+    $("downloadReverseAnalysisReportBtn").disabled = true;
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
+}
+
+function downloadCurrentReverseAnalysisReport() {
+  if (!state.reverseAnalysisMarkdown || !state.currentProject) return;
+  const blob = new Blob([state.reverseAnalysisMarkdown], {
+    type: "text/markdown;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const dateText = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  link.href = url;
+  link.download = `${state.currentProject.title}_AI反向拆书报告_${dateText}.md`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 function downloadCurrentChapterMarkdown() {
@@ -4174,6 +4244,13 @@ $("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("exportReverseAnalysisBtn").addEventListener("click", downloadReverseAnalysisExport);
+$("generateReverseAnalysisBtn").addEventListener("click", generateReverseAnalysis);
+$("regenerateReverseAnalysisBtn").addEventListener("click", generateReverseAnalysis);
+$("closeReverseAnalysisBtn").addEventListener("click", closeReverseAnalysisModal);
+$("downloadReverseAnalysisReportBtn").addEventListener("click", downloadCurrentReverseAnalysisReport);
+$("reverseAnalysisModal").addEventListener("click", (event) => {
+  if (event.target === $("reverseAnalysisModal")) closeReverseAnalysisModal();
+});
 $("chapterForm").addEventListener("submit", createChapter);
 $("importManuscriptBtn").addEventListener("click", triggerManuscriptImport);
 $("importManuscriptInput").addEventListener("change", handleManuscriptSelected);

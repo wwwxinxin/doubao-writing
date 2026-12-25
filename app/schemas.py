@@ -55,6 +55,13 @@ class ProjectRead(BaseModel):
     updated_at: datetime
 
 
+class ReverseAnalysisResponse(BaseModel):
+    markdown: str
+    prompt_version: str
+    stats: dict[str, int]
+    usage: dict[str, Any] = {}
+
+
 class ChapterCreate(BaseModel):
     chapter_no: int | None = Field(default=None, ge=1)
     title: str | None = None

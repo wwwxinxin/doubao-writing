@@ -1520,3 +1520,23 @@ button:disabled {
   gap: 8px;
   margin-top: 18px;
 }
+
+.reverse-analysis-card {
+  width: min(900px, 100%);
+}
+
+.reverse-analysis-content {
+  max-height: 62vh;
+  overflow: auto;
+  margin: 12px 0 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #1f2937;
+  font-family: "Cascadia Mono", "Microsoft YaHei", monospace;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
