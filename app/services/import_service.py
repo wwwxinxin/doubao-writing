@@ -10,6 +10,7 @@ from app.models import (
     ChapterVersion,
     FactEvent,
     Job,
+    JobEvent,
     ModelTrace,
     Outline,
     Project,
@@ -61,6 +62,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     review_rows = _rows(payload, "chapter_reviews")
     fact_rows = _rows(payload, "fact_events")
     job_rows = _rows(payload, "jobs")
+    job_event_rows = _rows(payload, "job_events")
     trace_rows = _rows(payload, "model_traces")
 
     old_project_id = str(project_row["id"])
@@ -192,6 +194,23 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             overrides["error_message"] = "备份导入不会恢复后台执行；如仍需生成，请在界面中重新发起或重试。"
         objects.append(_instantiate(Job, row, overrides))
 
+    for row in job_event_rows:
+        old_job_id = str(row.get("job_id") or "")
+        new_job_id = job_map.get(old_job_id)
+        if not new_job_id:
+            continue
+        objects.append(
+            _instantiate(
+                JobEvent,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "job_id": new_job_id,
+                },
+            )
+        )
+
     for row in trace_rows:
         old_chapter_id = row.get("chapter_id")
         old_job_id = row.get("job_id")
@@ -227,6 +246,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "chapter_reviews": len(review_rows),
             "fact_events": len(fact_rows),
             "jobs": len(job_rows),
+            "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),
         },
     }

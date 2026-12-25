@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from sqlmodel import Session, desc, select
 
-from app.database import get_session
+from app.database import engine, get_session
 from app.models import Chapter, Job, Project
 from app.schemas import JobRead
-from app.services import blueprint_service, job_service
+from app.services import (
+    batch_recap_service,
+    blueprint_service,
+    job_control,
+    job_service,
+)
 
 router = APIRouter(tags=["jobs"])
 
@@ -23,10 +30,17 @@ RETRYABLE_BLUEPRINT_STATUSES = {"empty", "generating"}
 def list_jobs(
     project_id: str | None = None,
     chapter_id: str | None = None,
+    job_type: str | None = None,
+    status: str | None = None,
     limit: int = Query(50, ge=1, le=100),
     session: Session = Depends(get_session),
 ) -> list[Job]:
     statement = select(Job)
+
+    if job_type:
+        statement = statement.where(Job.job_type == job_type)
+    if status:
+        statement = statement.where(Job.status == status)
 
     if chapter_id:
         chapter = session.get(Chapter, chapter_id)
@@ -53,6 +67,76 @@ def get_job(job_id: str, session: Session = Depends(get_session)) -> Job:
     if job is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     return job
+
+
+@router.get("/{job_id}/events")
+async def stream_job_events(
+    job_id: str,
+    request: Request,
+    after_sequence: int = Query(default=0, ge=0),
+):
+    with Session(engine) as check_session:
+        if check_session.get(Job, job_id) is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+
+    header_sequence = request.headers.get("last-event-id", "").strip()
+    if header_sequence.isdigit():
+        after_sequence = max(after_sequence, int(header_sequence))
+
+    async def event_generator():
+        last_sequence = after_sequence
+        terminal_statuses = {"succeeded", "failed", "cancelled"}
+
+        while True:
+            if await request.is_disconnected():
+                break
+
+            terminal = False
+            with Session(engine) as event_session:
+                job = event_session.get(Job, job_id)
+                if job is None:
+                    yield (
+                        "event: error\n"
+                        'data: {"detail":"任务不存在"}\n\n'
+                    )
+                    break
+
+                events = job_service.list_events(
+                    event_session, job_id, last_sequence
+                )
+                for event in events:
+                    last_sequence = event.sequence
+                    yield (
+                        f"id: {event.sequence}\n"
+                        f"event: {event.event_type}\n"
+                        f"data: {event.data_json}\n\n"
+                    )
+
+                terminal = job.status in terminal_statuses
+                terminal_payload = {
+                    "status": job.status,
+                    "stage_message": job.stage_message,
+                    "error_message": job.error_message,
+                }
+
+            if terminal:
+                yield (
+                    "event: end\n"
+                    f"data: {json.dumps(terminal_payload, ensure_ascii=False)}\n\n"
+                )
+                break
+
+            await asyncio.sleep(0.7)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/{job_id}/retry", response_model=JobRead, status_code=202)
@@ -118,6 +202,18 @@ def cancel_job(job_id: str, session: Session = Depends(get_session)) -> Job:
         raise HTTPException(status_code=404, detail="任务不存在")
 
     if job.status == "running":
+        if job.job_type == batch_recap_service.BATCH_RECAP_JOB_TYPE:
+            if job_control.request_cancel(job.id):
+                job.stage_message = "正在停止，将在当前章节结束后退出"
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+                return job
+            raise HTTPException(
+                status_code=409,
+                detail="批量任务执行器未在当前进程中运行，可能已因服务重启中断",
+            )
+
         raise HTTPException(
             status_code=409,
             detail="任务已开始执行，当前版本不强制中断模型请求；请等待本次执行结束",

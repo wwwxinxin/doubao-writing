@@ -4,9 +4,10 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlmodel import Session, desc, select
 
-from app.models import Job, utcnow
+from app.models import Job, JobEvent, utcnow
 
 
 def create_job(
@@ -131,6 +132,47 @@ def mark_cancelled(session: Session, job: Job, message: str = "任务已取消")
     session.commit()
     session.refresh(job)
     return job
+
+
+def append_event(
+    session: Session,
+    job: Job,
+    event_type: str,
+    data: dict[str, Any] | None = None,
+) -> JobEvent:
+    last_sequence = session.exec(
+        select(func.max(JobEvent.sequence)).where(JobEvent.job_id == job.id)
+    ).first()
+    sequence = int(last_sequence or 0) + 1
+
+    event = JobEvent(
+        job_id=job.id,
+        project_id=job.project_id,
+        sequence=sequence,
+        event_type=event_type,
+        data_json=json.dumps(data or {}, ensure_ascii=False, default=str),
+    )
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    return event
+
+
+def list_events(
+    session: Session,
+    job_id: str,
+    after_sequence: int = 0,
+) -> list[JobEvent]:
+    return list(
+        session.exec(
+            select(JobEvent)
+            .where(
+                JobEvent.job_id == job_id,
+                JobEvent.sequence > after_sequence,
+            )
+            .order_by(JobEvent.sequence.asc())
+        ).all()
+    )
 
 
 def mark_interrupted_jobs(session: Session) -> int:

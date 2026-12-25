@@ -13,6 +13,7 @@ from app.models import (
     ChapterVersion,
     FactEvent,
     Job,
+    JobEvent,
     ModelTrace,
     Outline,
     Project,
@@ -86,6 +87,11 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(Job.project_id == project.id)
         .order_by(Job.created_at.asc())
     ).all()
+    job_events = session.exec(
+        select(JobEvent)
+        .where(JobEvent.project_id == project.id)
+        .order_by(JobEvent.job_id.asc(), JobEvent.sequence.asc())
+    ).all()
     traces = session.exec(
         select(ModelTrace)
         .where(ModelTrace.project_id == project.id)
@@ -103,6 +109,7 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "chapter_reviews": _jsonable_rows(reviews),
         "fact_events": _jsonable_rows(facts),
         "jobs": _jsonable_rows(jobs),
+        "job_events": _jsonable_rows(job_events),
         "model_traces": _jsonable_rows(traces),
     }
 

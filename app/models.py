@@ -163,6 +163,21 @@ class Job(SQLModel, table=True):
     finished_at: datetime | None = None
 
 
+class JobEvent(SQLModel, table=True):
+    __tablename__ = "job_events"
+    __table_args__ = (
+        UniqueConstraint("job_id", "sequence", name="uq_job_events_job_sequence"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    job_id: str = Field(index=True)
+    project_id: str = Field(index=True)
+    sequence: int = Field(index=True)
+    event_type: str = Field(index=True)
+    data_json: str = Field(default="{}")
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ModelTrace(SQLModel, table=True):
     __tablename__ = "model_traces"
 

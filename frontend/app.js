@@ -31,6 +31,7 @@ const state = {
   recapSaving: false,
   recapGenerating: false,
   batchRecapRunning: false,
+  batchRecapJobId: null,
   outlineLevel: "L1",
   outlines: [],
   currentOutline: null,
@@ -60,7 +61,7 @@ const state = {
 };
 
 let blueprintPollTimer = null;
-let batchRecapAbortController = null;
+let batchRecapEventSource = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -512,11 +513,11 @@ async function selectProject(projectId) {
 
   if (
     state.batchRecapRunning &&
-    !window.confirm("批量回顾仍在生成中。切换项目会停止接收当前进度，已保存的回顾不会回滚，确定切换吗？")
+    !window.confirm("批量回顾仍在后台执行。切换项目会关闭当前进度连接，任务不会停止；切回该项目可自动恢复进度。确定切换吗？")
   ) {
     return;
   }
-  batchRecapAbortController?.abort();
+  closeBatchRecapEventSource();
 
   state.currentProject = state.projects.find((p) => p.id === projectId) || null;
   state.currentChapter = null;
@@ -607,6 +608,7 @@ async function loadChapters() {
     $("batchRecapBtn").textContent = "批量生成回顾";
     $("batchRecapBtn").classList.remove("danger");
     $("batchRecapOverwrite").disabled = false;
+    void resumeActiveBatchRecap();
   }
 }
 
@@ -823,9 +825,17 @@ function setBatchRecapProgress(text, type = "", failures = []) {
     recentFailures.map((item) => `- ${item}`).join("\n");
 }
 
+function closeBatchRecapEventSource() {
+  if (batchRecapEventSource) {
+    batchRecapEventSource.close();
+    batchRecapEventSource = null;
+  }
+}
+
 function resetBatchRecapUI() {
+  closeBatchRecapEventSource();
   state.batchRecapRunning = false;
-  batchRecapAbortController = null;
+  state.batchRecapJobId = null;
 
   const button = $("batchRecapBtn");
   button.disabled = !state.currentProject;
@@ -841,11 +851,184 @@ function resetBatchRecapUI() {
   panel.textContent = "";
 }
 
+function setBatchRecapRunningUI(jobId) {
+  state.batchRecapRunning = true;
+  state.batchRecapJobId = jobId;
+
+  const button = $("batchRecapBtn");
+  button.disabled = false;
+  button.textContent = "停止生成";
+  button.classList.add("danger");
+  $("batchRecapOverwrite").disabled = true;
+}
+
+function setBatchRecapIdleUI() {
+  state.batchRecapRunning = false;
+  state.batchRecapJobId = null;
+
+  const button = $("batchRecapBtn");
+  button.disabled = !state.currentProject;
+  button.textContent = "批量生成回顾";
+  button.classList.remove("danger");
+  $("batchRecapOverwrite").disabled = !state.currentProject;
+}
+
+function attachBatchRecapJob(jobId) {
+  if (!jobId) return;
+  if (state.batchRecapJobId === jobId && batchRecapEventSource) return;
+
+  closeBatchRecapEventSource();
+  setBatchRecapRunningUI(jobId);
+
+  const projectId = state.currentProject?.id;
+  const failureMessages = [];
+  let total = 0;
+  let processed = 0;
+  let generated = 0;
+  let failed = 0;
+  let receivedDone = false;
+
+  setBatchRecapProgress("正在连接批量回顾任务…");
+
+  const eventSource = new EventSource(`/api/jobs/${jobId}/events`);
+  batchRecapEventSource = eventSource;
+
+  const handleEvent = (eventName, data) => {
+    if (eventName === "start") {
+      total = data.total || 0;
+      const skipText = data.overwrite
+        ? `空正文跳过 ${data.skipped_empty || 0} 章。`
+        : `跳过已有回顾 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`;
+      setBatchRecapProgress(`开始处理 ${total} 章；${skipText}`);
+      if (total === 0) {
+        setBatchRecapProgress("没有需要生成回顾的章节。", "success");
+      }
+    }
+
+    if (eventName === "progress") {
+      const chapterLabel = `第 ${data.chapter_no} 章《${data.title || "未命名"}》`;
+      if (data.status === "running") {
+        setBatchRecapProgress(
+          `正在生成 ${data.index}/${data.total}：${chapterLabel}`,
+          "",
+          failureMessages
+        );
+      } else if (data.status === "succeeded") {
+        processed += 1;
+        generated += 1;
+        setBatchRecapProgress(
+          `进度 ${processed}/${total} · 已生成 ${generated} 章，失败 ${failed} 章。最新完成：${chapterLabel}`,
+          "",
+          failureMessages
+        );
+      } else if (data.status === "failed") {
+        processed += 1;
+        failed += 1;
+        failureMessages.push(`${chapterLabel}：${data.error || "未知错误"}`);
+        setBatchRecapProgress(
+          `进度 ${processed}/${total} · 已生成 ${generated} 章，失败 ${failed} 章。`,
+          "error",
+          failureMessages
+        );
+      }
+    }
+
+    if (eventName === "done") {
+      receivedDone = true;
+      const skipText = data.overwrite
+        ? `空正文跳过 ${data.skipped_empty || 0} 章。`
+        : `跳过已有回顾 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`;
+      const prefix = data.cancelled ? "任务已停止：" : "批量生成完成：";
+      const text =
+        `${prefix}成功 ${data.generated || 0} 章，失败 ${data.failed || 0} 章；${skipText}` +
+        (data.fatal_error ? `\n致命错误：${data.fatal_error}` : "");
+      const type = data.fatal_error || data.failed ? "error" : data.cancelled ? "warning" : "success";
+
+      setBatchRecapProgress(text, type, failureMessages);
+      closeBatchRecapEventSource();
+      setBatchRecapIdleUI();
+
+      if (state.currentProject?.id === projectId) {
+        loadChapters().catch(() => {});
+      }
+    }
+  };
+
+  for (const eventName of ["start", "progress", "done"]) {
+    eventSource.addEventListener(eventName, (event) => {
+      try {
+        handleEvent(eventName, JSON.parse(event.data));
+      } catch {
+        // 忽略不完整事件
+      }
+    });
+  }
+
+  eventSource.addEventListener("end", (event) => {
+    if (receivedDone) return;
+
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      // 使用默认中断提示
+    }
+
+    const message =
+      data.status === "cancelled"
+        ? "批量回顾任务已停止。"
+        : data.error_message || "批量回顾任务已中断，可重新发起未完成章节。";
+    setBatchRecapProgress(message, data.status === "cancelled" ? "warning" : "error");
+    closeBatchRecapEventSource();
+    setBatchRecapIdleUI();
+    if (state.currentProject?.id === projectId) {
+      loadChapters().catch(() => {});
+    }
+  });
+
+  eventSource.onerror = () => {
+    if (eventSource.readyState === EventSource.CLOSED) return;
+    setBatchRecapProgress("连接中断，浏览器正在自动重连并回放进度…", "warning", failureMessages);
+  };
+}
+
+async function resumeActiveBatchRecap() {
+  if (state.batchRecapRunning || !state.currentProject) return;
+
+  try {
+    for (const status of ["running", "queued"]) {
+      const jobs = await request(
+        `/api/jobs?project_id=${state.currentProject.id}` +
+          `&job_type=chapter_recap_batch&status=${status}&limit=1`
+      );
+      if (jobs.length) {
+        attachBatchRecapJob(jobs[0].id);
+        return;
+      }
+    }
+  } catch {
+    // 恢复失败不阻塞章节列表
+  }
+}
+
+async function cancelBatchRecap() {
+  if (!state.batchRecapJobId) return;
+  const button = $("batchRecapBtn");
+  button.disabled = true;
+  button.textContent = "正在停止…";
+
+  try {
+    await request(`/api/jobs/${state.batchRecapJobId}/cancel`, { method: "POST" });
+  } catch (error) {
+    window.alert(error.message || "停止任务失败");
+    button.disabled = false;
+    button.textContent = "停止生成";
+  }
+}
+
 async function batchGenerateRecaps() {
   if (state.batchRecapRunning) {
-    batchRecapAbortController?.abort();
-    $("batchRecapBtn").disabled = true;
-    $("batchRecapBtn").textContent = "正在停止…";
+    await cancelBatchRecap();
     return;
   }
 
@@ -858,170 +1041,30 @@ async function batchGenerateRecaps() {
   const confirmed = overwrite
     ? window.confirm(
         "将按章节顺序重新生成最多 50 章回顾，并直接覆盖这些章节已保存的回顾。\n\n" +
-          "单章失败会跳过并继续，空正文章节会跳过。确定覆盖已有回顾并开始吗？"
+          "任务会在后台执行，单章失败会跳过，空正文章节会跳过。确定开始吗？"
       )
     : window.confirm(
         "将按章节顺序，为有正文且尚无回顾的章节调用模型生成并自动保存回顾。\n\n" +
-          "单章失败会跳过并继续，最多处理 50 章；已有回顾默认不覆盖。确定开始吗？"
+          "任务会在后台执行，最多处理 50 章；已有回顾默认不覆盖。确定开始吗？"
       );
 
   if (!confirmed) return;
-
-  const projectId = state.currentProject.id;
-  const controller = new AbortController();
-  batchRecapAbortController = controller;
-  state.batchRecapRunning = true;
-
-  const button = $("batchRecapBtn");
-  const overwriteInput = $("batchRecapOverwrite");
-  button.disabled = false;
-  button.textContent = "停止生成";
-  button.classList.add("danger");
-  overwriteInput.disabled = true;
-
-  let total = 0;
-  let processed = 0;
-  let generated = 0;
-  let failed = 0;
-  const failureMessages = [];
-
-  setBatchRecapProgress("正在准备待生成章节…");
 
   try {
     const params = new URLSearchParams({
       overwrite: String(overwrite),
       limit: "50",
     });
-    const response = await fetch(
-      `/api/chapters/project/${projectId}/recaps/generate/stream?${params}`,
-      { method: "POST", signal: controller.signal }
+    const job = await request(
+      `/api/chapters/project/${state.currentProject.id}/recaps/batch?${params}`,
+      { method: "POST" }
     );
-
-    if (!response.ok || !response.body) {
-      let message = `批量生成失败（${response.status}）`;
-      try {
-        const errorData = await response.json();
-        message = errorData.detail || message;
-      } catch {
-        // 保留默认错误信息
-      }
-      throw new Error(message);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    const handleEvent = (eventName, data) => {
-      if (eventName === "start") {
-        total = data.total || 0;
-        const skipText = overwrite
-          ? `空正文跳过 ${data.skipped_empty || 0} 章。`
-          : `跳过已有回顾 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`;
-        setBatchRecapProgress(`开始处理 ${total} 章；${skipText}`);
-        if (total === 0) {
-          setBatchRecapProgress("没有需要生成回顾的章节。", "success");
-        }
-      }
-
-      if (eventName === "progress") {
-        const chapterLabel = `第 ${data.chapter_no} 章《${data.title || "未命名"}》`;
-        if (data.status === "running") {
-          setBatchRecapProgress(
-            `正在生成 ${data.index}/${data.total}：${chapterLabel}`,
-            "",
-            failureMessages
-          );
-        } else if (data.status === "succeeded") {
-          processed += 1;
-          generated += 1;
-          setBatchRecapProgress(
-            `进度 ${processed}/${total} · 已生成 ${generated} 章，失败 ${failed} 章。最新完成：${chapterLabel}`,
-            "",
-            failureMessages
-          );
-        } else if (data.status === "failed") {
-          processed += 1;
-          failed += 1;
-          failureMessages.push(`${chapterLabel}：${data.error || "未知错误"}`);
-          setBatchRecapProgress(
-            `进度 ${processed}/${total} · 已生成 ${generated} 章，失败 ${failed} 章。`,
-            "error",
-            failureMessages
-          );
-        }
-      }
-
-      if (eventName === "done") {
-        const skipText = overwrite
-          ? `空正文跳过 ${data.skipped_empty || 0} 章。`
-          : `跳过已有回顾 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`;
-        const text =
-          `批量生成完成：成功 ${data.generated || 0} 章，失败 ${data.failed || 0} 章；${skipText}`;
-        setBatchRecapProgress(
-          text,
-          data.failed ? "error" : "success",
-          failureMessages
-        );
-      }
-    };
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      const blocks = buffer.split("\n\n");
-      buffer = blocks.pop() || "";
-
-      for (const block of blocks) {
-        let eventName = "message";
-        const dataLines = [];
-
-        for (const line of block.split("\n")) {
-          if (line.startsWith("event:")) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith("data:")) {
-            dataLines.push(line.slice(5).trim());
-          }
-        }
-
-        if (!dataLines.length) continue;
-        try {
-          handleEvent(eventName, JSON.parse(dataLines.join("\n")));
-        } catch {
-          // 忽略不完整或非 JSON 心跳片段
-        }
-      }
-    }
+    attachBatchRecapJob(job.id);
   } catch (error) {
-    if (error.name === "AbortError") {
-      setBatchRecapProgress(
-        `已停止接收后续进度；已成功保存 ${generated} 章，失败 ${failed} 章。已保存内容不会回滚。`,
-        "warning",
-        failureMessages
-      );
+    if (String(error.message || "").includes("已有正在执行")) {
+      await resumeActiveBatchRecap();
     } else {
-      setBatchRecapProgress(
-        error.message || "批量生成中断。",
-        "error",
-        failureMessages
-      );
-    }
-  } finally {
-    state.batchRecapRunning = false;
-    batchRecapAbortController = null;
-
-    if (state.currentProject?.id === projectId) {
-      button.disabled = false;
-      button.textContent = "批量生成回顾";
-      button.classList.remove("danger");
-      overwriteInput.disabled = false;
-      try {
-        await loadChapters();
-      } catch {
-        // 列表刷新失败不影响已经保存的回顾
-      }
+      window.alert(error.message || "创建批量任务失败");
     }
   }
 }

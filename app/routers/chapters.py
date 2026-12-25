@@ -42,6 +42,7 @@ from app.schemas import (
 )
 from app.services import (
     auto_fix_service,
+    batch_recap_service,
     blueprint_service,
     chapter_merge_service,
     draft_service,
@@ -166,9 +167,14 @@ def create_chapter(
     return chapter
 
 
-@router.post("/project/{project_id}/recaps/generate/stream")
-async def batch_generate_chapter_recaps(
+@router.post(
+    "/project/{project_id}/recaps/batch",
+    response_model=JobRead,
+    status_code=202,
+)
+def start_batch_generate_chapter_recaps(
     project_id: str,
+    background_tasks: BackgroundTasks,
     overwrite: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     session: Session = Depends(get_session),
@@ -177,131 +183,27 @@ async def batch_generate_chapter_recaps(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    chapters = session.exec(
-        select(Chapter)
-        .where(Chapter.project_id == project_id)
-        .order_by(Chapter.chapter_no.asc())
-    ).all()
-
-    candidates: list[dict[str, object]] = []
-    skipped_existing = 0
-    skipped_empty = 0
-
-    for chapter in chapters:
-        version = review_service.get_latest_content_version(session, chapter.id)
-        content = (version.content_md or "").strip() if version else ""
-        if not content:
-            skipped_empty += 1
-            continue
-        if not overwrite and (chapter.recap or "").strip():
-            skipped_existing += 1
-            continue
-
-        candidates.append(
-            {
-                "id": chapter.id,
-                "chapter_no": chapter.chapter_no,
-                "title": chapter.title,
-            }
+    active_job = session.exec(
+        select(Job)
+        .where(
+            Job.project_id == project_id,
+            Job.job_type == batch_recap_service.BATCH_RECAP_JOB_TYPE,
+            Job.status.in_(["queued", "running"]),
         )
-        if len(candidates) >= limit:
-            break
+        .order_by(desc(Job.created_at))
+    ).first()
+    if active_job is not None:
+        raise HTTPException(status_code=409, detail="该项目已有正在执行的批量回顾任务")
 
-    async def event_generator():
-        total = len(candidates)
-        yield _sse(
-            "start",
-            {
-                "total": total,
-                "skipped_existing": skipped_existing,
-                "skipped_empty": skipped_empty,
-                "overwrite": overwrite,
-            },
-        )
-
-        generated = 0
-        failed = 0
-
-        for index, item in enumerate(candidates, start=1):
-            chapter_id = str(item["id"])
-            yield _sse(
-                "progress",
-                {
-                    "index": index,
-                    "total": total,
-                    "chapter_id": chapter_id,
-                    "chapter_no": item["chapter_no"],
-                    "title": item["title"],
-                    "status": "running",
-                },
-            )
-
-            try:
-                with Session(engine) as write_session:
-                    chapter = write_session.get(Chapter, chapter_id)
-                    if chapter is None:
-                        raise RuntimeError("章节不存在")
-
-                    version = review_service.get_latest_content_version(
-                        write_session, chapter_id
-                    )
-                    content = (version.content_md or "").strip() if version else ""
-                    if not content:
-                        raise RuntimeError("章节正文为空")
-
-                    result = await recap_service.generate_recap_draft(chapter, content)
-                    chapter.recap = result.recap
-                    chapter.updated_at = datetime.now(timezone.utc)
-                    write_session.add(chapter)
-                    write_session.commit()
-
-                generated += 1
-                yield _sse(
-                    "progress",
-                    {
-                        "index": index,
-                        "total": total,
-                        "chapter_id": chapter_id,
-                        "chapter_no": item["chapter_no"],
-                        "title": item["title"],
-                        "status": "succeeded",
-                    },
-                )
-            except Exception as exc:  # noqa: BLE001 - 单章失败不能中断整批
-                failed += 1
-                yield _sse(
-                    "progress",
-                    {
-                        "index": index,
-                        "total": total,
-                        "chapter_id": chapter_id,
-                        "chapter_no": item["chapter_no"],
-                        "title": item["title"],
-                        "status": "failed",
-                        "error": str(exc),
-                    },
-                )
-
-        yield _sse(
-            "done",
-            {
-                "total": total,
-                "generated": generated,
-                "failed": failed,
-                "skipped_existing": skipped_existing,
-                "skipped_empty": skipped_empty,
-            },
-        )
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    job = job_service.create_job(
+        session,
+        project_id=project_id,
+        job_type=batch_recap_service.BATCH_RECAP_JOB_TYPE,
+        input_data={"overwrite": overwrite, "limit": limit},
+        max_attempts=1,
     )
+    background_tasks.add_task(batch_recap_service.run_batch_recap_job, job.id)
+    return job
 
 
 @router.delete("/{chapter_id}")

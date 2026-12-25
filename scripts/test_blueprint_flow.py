@@ -174,6 +174,35 @@ def approve_latest(client: TestClient, project_id: str, level: str) -> dict:
     return response.json()
 
 
+def run_batch_recap_job(client, project_id: str, params: dict | None = None):
+    response = client.post(
+        f"/api/chapters/project/{project_id}/recaps/batch",
+        params=params or {},
+    )
+    assert response.status_code == 202, response.text
+    job_id = response.json()["id"]
+
+    events_response = client.get(f"/api/jobs/{job_id}/events")
+    assert events_response.status_code == 200, events_response.text
+
+    job_response = client.get(f"/api/jobs/{job_id}")
+    assert job_response.status_code == 200, job_response.text
+    return job_response.json(), events_response.text
+
+
+def parse_sse_done(text: str) -> dict:
+    done_blocks = [
+        block for block in text.split("\n\n") if "event: done" in block
+    ]
+    assert done_blocks, text
+    data_line = next(
+        line[len("data:") :].strip()
+        for line in done_blocks[-1].splitlines()
+        if line.startswith("data:")
+    )
+    return json.loads(data_line)
+
+
 def main() -> None:
     with TestClient(app) as client:
         project = client.post(
@@ -1243,25 +1272,12 @@ def main() -> None:
         assert empty_batch_chapter.status_code == 201, empty_batch_chapter.text
 
         with patch("app.llm.gateway.llm_gateway.chat", fake_recap_chat):
-            batch_response = client.post(
-                f"/api/chapters/project/{batch_project_id}/recaps/generate/stream"
-            )
-        assert batch_response.status_code == 200, batch_response.text
-        assert "event: start" in batch_response.text
-        assert "event: done" in batch_response.text
+            batch_job, batch_events = run_batch_recap_job(client, batch_project_id)
+        assert batch_job["status"] == "succeeded", batch_job
+        assert "event: start" in batch_events
+        assert "event: done" in batch_events
 
-        done_blocks = [
-            block
-            for block in batch_response.text.split("\n\n")
-            if "event: done" in block
-        ]
-        assert done_blocks, batch_response.text
-        done_data_line = next(
-            line[len("data:") :].strip()
-            for line in done_blocks[-1].splitlines()
-            if line.startswith("data:")
-        )
-        done_data = json.loads(done_data_line)
+        done_data = parse_sse_done(batch_events)
         assert done_data["generated"] == 2, done_data
         assert done_data["failed"] == 0, done_data
         assert done_data["skipped_existing"] == 1, done_data
@@ -1308,24 +1324,13 @@ def main() -> None:
             return await fake_recap_chat(messages, **kwargs)
 
         with patch("app.llm.gateway.llm_gateway.chat", flaky_recap_chat):
-            failure_response = client.post(
-                f"/api/chapters/project/{failure_project_id}/recaps/generate/stream"
+            failure_job, failure_events = run_batch_recap_job(
+                client, failure_project_id
             )
 
-        assert failure_response.status_code == 200, failure_response.text
-        assert '"status": "failed"' in failure_response.text
-        failure_done_blocks = [
-            block
-            for block in failure_response.text.split("\n\n")
-            if "event: done" in block
-        ]
-        assert failure_done_blocks, failure_response.text
-        failure_done_line = next(
-            line[len("data:") :].strip()
-            for line in failure_done_blocks[-1].splitlines()
-            if line.startswith("data:")
-        )
-        failure_done = json.loads(failure_done_line)
+        assert failure_job["status"] == "succeeded", failure_job
+        assert '"status": "failed"' in failure_events
+        failure_done = parse_sse_done(failure_events)
         assert failure_done["generated"] == 1, failure_done
         assert failure_done["failed"] == 1, failure_done
 
@@ -1369,23 +1374,14 @@ def main() -> None:
             )
 
         with patch("app.llm.gateway.llm_gateway.chat", overwrite_recap_chat):
-            overwrite_response = client.post(
-                f"/api/chapters/project/{overwrite_project_id}/recaps/generate/stream",
-                params={"overwrite": "true"},
+            overwrite_job, overwrite_events = run_batch_recap_job(
+                client,
+                overwrite_project_id,
+                {"overwrite": "true"},
             )
 
-        assert overwrite_response.status_code == 200, overwrite_response.text
-        overwrite_done_blocks = [
-            block
-            for block in overwrite_response.text.split("\n\n")
-            if "event: done" in block
-        ]
-        overwrite_done_line = next(
-            line[len("data:") :].strip()
-            for line in overwrite_done_blocks[-1].splitlines()
-            if line.startswith("data:")
-        )
-        overwrite_done = json.loads(overwrite_done_line)
+        assert overwrite_job["status"] == "succeeded", overwrite_job
+        overwrite_done = parse_sse_done(overwrite_events)
         assert overwrite_done["generated"] == 1, overwrite_done
         assert overwrite_done["failed"] == 0, overwrite_done
 
@@ -1397,12 +1393,13 @@ def main() -> None:
         assert "旧回顾" not in overwritten_recap
 
         with patch("app.llm.gateway.llm_gateway.chat", fake_recap_chat):
-            skip_response = client.post(
-                f"/api/chapters/project/{overwrite_project_id}/recaps/generate/stream"
+            skip_job, skip_events = run_batch_recap_job(
+                client, overwrite_project_id
             )
-        assert skip_response.status_code == 200, skip_response.text
-        assert '"generated": 0' in skip_response.text
-        assert '"skipped_existing": 1' in skip_response.text
+        assert skip_job["status"] == "succeeded", skip_job
+        skip_done = parse_sse_done(skip_events)
+        assert skip_done["generated"] == 0, skip_done
+        assert skip_done["skipped_existing"] == 1, skip_done
 
     print("BLUEPRINT_FLOW_OK")
 
