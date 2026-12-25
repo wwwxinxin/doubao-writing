@@ -1342,6 +1342,25 @@ def list_versions(chapter_id: str, session: Session = Depends(get_session)):
     return session.exec(statement).all()
 
 
+@router.get(
+    "/{chapter_id}/versions/{version_id}",
+    response_model=ChapterVersionRead,
+)
+def get_chapter_version(
+    chapter_id: str,
+    version_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    version = session.get(ChapterVersion, version_id)
+    if version is None or version.chapter_id != chapter_id:
+        raise HTTPException(status_code=404, detail="版本不存在")
+    return version
+
+
 @router.post(
     "/{chapter_id}/versions/{version_id}/restore",
     response_model=ChapterVersionRead,

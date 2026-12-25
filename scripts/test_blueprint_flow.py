@@ -1321,6 +1321,17 @@ def main() -> None:
         )
         assert unlock_restore_chapter.status_code == 200, unlock_restore_chapter.text
 
+        version_detail = client.get(
+            f"/api/chapters/{restore_chapter_id}/versions/{first_version_data['id']}"
+        )
+        assert version_detail.status_code == 200, version_detail.text
+        assert version_detail.json()["content_md"] == "第一版正文。"
+
+        missing_version_detail = client.get(
+            f"/api/chapters/{restore_chapter_id}/versions/missing-version"
+        )
+        assert missing_version_detail.status_code == 404, missing_version_detail.text
+
         missing_restore = client.post(
             f"/api/chapters/{restore_chapter_id}/versions/missing-version/restore"
         )

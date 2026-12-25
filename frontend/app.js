@@ -1650,17 +1650,28 @@ async function loadVersionHistory() {
             : "恢复为新版本";
         return `
           <div class="version-history-item">
-            <div class="version-history-meta">
-              <span class="version-history-title">v${version.version_no} · ${escapeHtml(version.label || "未命名版本")}</span>
-              <span class="version-history-detail">${escapeHtml(detail)}</span>
+            <div class="version-history-main">
+              <div class="version-history-meta">
+                <span class="version-history-title">v${version.version_no} · ${escapeHtml(version.label || "未命名版本")}</span>
+                <span class="version-history-detail">${escapeHtml(detail)}</span>
+              </div>
+              <div class="version-history-actions">
+                <button
+                  class="ghost"
+                  type="button"
+                  data-preview-version-id="${version.id}"
+                  data-preview-version-no="${version.version_no}"
+                >预览</button>
+                <button
+                  class="secondary"
+                  type="button"
+                  data-restore-version-id="${version.id}"
+                  data-restore-version-no="${version.version_no}"
+                  ${disabled ? "disabled" : ""}
+                >${actionText}</button>
+              </div>
             </div>
-            <button
-              class="secondary"
-              type="button"
-              data-restore-version-id="${version.id}"
-              data-restore-version-no="${version.version_no}"
-              ${disabled ? "disabled" : ""}
-            >${actionText}</button>
+            <pre class="version-preview hidden"></pre>
           </div>
         `;
       })
@@ -1668,6 +1679,43 @@ async function loadVersionHistory() {
   } catch (error) {
     list.innerHTML = `<p class="hint">${escapeHtml(error.message)}</p>`;
   }
+}
+
+async function toggleVersionPreview(button) {
+  const chapter = state.currentChapter;
+  if (!chapter || !button.dataset.previewVersionId) return;
+
+  const item = button.closest(".version-history-item");
+  const preview = item?.querySelector(".version-preview");
+  if (!preview) return;
+
+  const willOpen = preview.classList.contains("hidden");
+  if (!willOpen) {
+    preview.classList.add("hidden");
+    button.textContent = "预览";
+    return;
+  }
+
+  if (!preview.dataset.loaded) {
+    button.disabled = true;
+    button.textContent = "加载中…";
+    try {
+      const version = await request(
+        `/api/chapters/${chapter.id}/versions/${button.dataset.previewVersionId}`
+      );
+      preview.textContent = version.content_md || "该版本没有可预览的正文。";
+      preview.dataset.loaded = "true";
+    } catch (error) {
+      preview.textContent = error.message;
+    } finally {
+      button.disabled = false;
+      button.textContent = "收起";
+    }
+  } else {
+    button.textContent = "收起";
+  }
+
+  preview.classList.remove("hidden");
 }
 
 async function restoreChapterVersion(versionId, versionNo) {
@@ -3656,11 +3704,17 @@ $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("toggleChapterLockBtn").addEventListener("click", toggleChapterLock);
 $("toggleVersionsBtn").addEventListener("click", toggleVersionHistoryPanel);
 $("versionHistoryList").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-restore-version-id]");
-  if (!button || button.disabled) return;
+  const previewButton = event.target.closest("[data-preview-version-id]");
+  if (previewButton && !previewButton.disabled) {
+    void toggleVersionPreview(previewButton);
+    return;
+  }
+
+  const restoreButton = event.target.closest("[data-restore-version-id]");
+  if (!restoreButton || restoreButton.disabled) return;
   void restoreChapterVersion(
-    button.dataset.restoreVersionId,
-    button.dataset.restoreVersionNo
+    restoreButton.dataset.restoreVersionId,
+    restoreButton.dataset.restoreVersionNo
   );
 });
 $("chapterEditor").addEventListener("keydown", (event) => {
