@@ -1338,6 +1338,72 @@ def main() -> None:
         assert not failure_recaps[failure_chapter_ids[0]]
         assert "玄铁令牌" in failure_recaps[failure_chapter_ids[1]]
 
+        overwrite_project = client.post(
+            "/api/projects",
+            json={"title": "批量回顾覆盖测试", "genre": "测试"},
+        )
+        assert overwrite_project.status_code == 201, overwrite_project.text
+        overwrite_project_id = overwrite_project.json()["id"]
+        overwrite_chapter = client.post(
+            f"/api/chapters/project/{overwrite_project_id}",
+            json={"title": "覆盖测试章"},
+        )
+        assert overwrite_chapter.status_code == 201, overwrite_chapter.text
+        overwrite_chapter_id = overwrite_chapter.json()["id"]
+        overwrite_content = client.put(
+            f"/api/chapters/{overwrite_chapter_id}/content",
+            json={"content_md": "覆盖模式正文：林默打开新的密匣。", "label": "手动保存"},
+        )
+        assert overwrite_content.status_code == 200, overwrite_content.text
+        old_recap = client.patch(
+            f"/api/chapters/{overwrite_chapter_id}",
+            json={"recap": "旧回顾，覆盖模式下应被替换。"},
+        )
+        assert old_recap.status_code == 200, old_recap.text
+
+        async def overwrite_recap_chat(messages, **kwargs):
+            assert "覆盖模式正文" in messages[-1]["content"]
+            return (
+                "- 林默打开密匣并发现新的线索。",
+                {"prompt_tokens": 60, "completion_tokens": 40},
+            )
+
+        with patch("app.llm.gateway.llm_gateway.chat", overwrite_recap_chat):
+            overwrite_response = client.post(
+                f"/api/chapters/project/{overwrite_project_id}/recaps/generate/stream",
+                params={"overwrite": "true"},
+            )
+
+        assert overwrite_response.status_code == 200, overwrite_response.text
+        overwrite_done_blocks = [
+            block
+            for block in overwrite_response.text.split("\n\n")
+            if "event: done" in block
+        ]
+        overwrite_done_line = next(
+            line[len("data:") :].strip()
+            for line in overwrite_done_blocks[-1].splitlines()
+            if line.startswith("data:")
+        )
+        overwrite_done = json.loads(overwrite_done_line)
+        assert overwrite_done["generated"] == 1, overwrite_done
+        assert overwrite_done["failed"] == 0, overwrite_done
+
+        overwritten_chapters = client.get(
+            f"/api/chapters/project/{overwrite_project_id}"
+        ).json()
+        overwritten_recap = overwritten_chapters[0]["recap"] or ""
+        assert "密匣" in overwritten_recap
+        assert "旧回顾" not in overwritten_recap
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_recap_chat):
+            skip_response = client.post(
+                f"/api/chapters/project/{overwrite_project_id}/recaps/generate/stream"
+            )
+        assert skip_response.status_code == 200, skip_response.text
+        assert '"generated": 0' in skip_response.text
+        assert '"skipped_existing": 1' in skip_response.text
+
     print("BLUEPRINT_FLOW_OK")
 
 

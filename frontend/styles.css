@@ -1187,10 +1187,35 @@ button:disabled {
   margin: 0;
 }
 
+.batch-recap-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-recap-overwrite {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.batch-recap-overwrite input {
+  margin: 0;
+}
+
 .batch-recap-btn {
   padding: 5px 9px;
   font-size: 12px;
   white-space: nowrap;
+}
+
+.batch-recap-btn.danger {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
 }
 
 .batch-recap-progress {
@@ -1202,6 +1227,7 @@ button:disabled {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
+  white-space: pre-line;
 }
 
 .batch-recap-progress.error {
@@ -1214,4 +1240,10 @@ button:disabled {
   border-color: #bbf7d0;
   background: #f0fdf4;
   color: #166534;
+}
+
+.batch-recap-progress.warning {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
 }

@@ -174,7 +174,13 @@
 
               <div class="chapter-list-head">
                 <h3>章节列表</h3>
-                <button id="batchRecapBtn" class="ghost batch-recap-btn" type="button" disabled>批量生成回顾</button>
+                <div class="batch-recap-actions">
+                  <label class="batch-recap-overwrite" title="勾选后会重新生成并覆盖已有回顾，请谨慎操作">
+                    <input id="batchRecapOverwrite" type="checkbox" disabled />
+                    覆盖已有
+                  </label>
+                  <button id="batchRecapBtn" class="ghost batch-recap-btn" type="button" disabled>批量生成回顾</button>
+                </div>
               </div>
               <div id="batchRecapProgress" class="batch-recap-progress hidden"></div>
               <div id="chapterList" class="chapter-list"></div>
