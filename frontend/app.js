@@ -1547,7 +1547,7 @@ async function createChapter(event) {
 }
 
 async function saveCurrentChapter() {
-  if (!state.currentChapter) return;
+  if (!state.currentChapter || $("saveChapter").disabled) return;
 
   const content = $("chapterEditor").value;
   setInlineStatus("saveStatus", "保存中…");
@@ -3270,6 +3270,12 @@ $("chapterRecapInput").addEventListener("input", () => {
   if (!state.recapSaving) state.recapDirty = true;
 });
 $("saveChapter").addEventListener("click", saveCurrentChapter);
+$("chapterEditor").addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    void saveCurrentChapter();
+  }
+});
 $("generateDraftBtn").addEventListener("click", generateDraft);
 document.querySelectorAll(".stop-generation-btn").forEach((button) => {
   button.addEventListener("click", stopActiveGeneration);
