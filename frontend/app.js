@@ -30,6 +30,7 @@ const state = {
   recapDirty: false,
   recapSaving: false,
   recapGenerating: false,
+  batchRecapRunning: false,
   outlineLevel: "L1",
   outlines: [],
   currentOutline: null,
@@ -459,6 +460,10 @@ function resetChapterPanel() {
   $("saveChapter").disabled = true;
   $("saveStatus").textContent = "";
   resetRecapUI();
+  $("batchRecapBtn").disabled = true;
+  $("batchRecapBtn").textContent = "批量生成回顾";
+  $("batchRecapProgress").className = "batch-recap-progress hidden";
+  $("batchRecapProgress").textContent = "";
   resetBlueprintUI();
   resetReviewUI();
   resetFactUI();
@@ -476,6 +481,9 @@ async function loadChapters() {
     if (freshChapter) state.currentChapter = freshChapter;
   }
   renderChapters();
+  if (!state.batchRecapRunning) {
+    $("batchRecapBtn").disabled = !state.currentProject;
+  }
 }
 
 function renderChapters() {
@@ -673,6 +681,140 @@ async function generateChapterRecap() {
     $("generateRecapBtn").disabled = false;
     $("saveRecapBtn").disabled = false;
     $("generateRecapBtn").textContent = "AI 生成草稿";
+  }
+}
+
+function setBatchRecapProgress(text, type = "") {
+  const panel = $("batchRecapProgress");
+  panel.className = `batch-recap-progress${type ? ` ${type}` : ""}`;
+  panel.textContent = text;
+}
+
+async function batchGenerateRecaps() {
+  if (state.batchRecapRunning) return;
+  if (!state.currentProject) {
+    window.alert("请先选择项目。");
+    return;
+  }
+
+  if (
+    !window.confirm(
+      "将按章节顺序，为有正文且尚无回顾的章节调用模型生成并自动保存回顾。\n\n" +
+        "单章失败会跳过并继续，最多处理 50 章；已有回顾默认不覆盖。确定开始吗？"
+    )
+  ) {
+    return;
+  }
+
+  state.batchRecapRunning = true;
+  const button = $("batchRecapBtn");
+  button.disabled = true;
+  button.textContent = "批量生成中…";
+
+  let total = 0;
+  let processed = 0;
+  let generated = 0;
+  let failed = 0;
+
+  setBatchRecapProgress("正在准备待生成章节…");
+
+  try {
+    const response = await fetch(
+      `/api/chapters/project/${state.currentProject.id}/recaps/generate/stream` +
+        "?overwrite=false&limit=50",
+      { method: "POST" }
+    );
+
+    if (!response.ok || !response.body) {
+      let message = `批量生成失败（${response.status}）`;
+      try {
+        const errorData = await response.json();
+        message = errorData.detail || message;
+      } catch {
+        // 保留默认错误信息
+      }
+      throw new Error(message);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const handleEvent = (eventName, data) => {
+      if (eventName === "start") {
+        total = data.total || 0;
+        setBatchRecapProgress(
+          `开始处理 ${total} 章；跳过已有回顾 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`
+        );
+        if (total === 0) {
+          setBatchRecapProgress("没有需要生成回顾的章节。", "success");
+        }
+      }
+
+      if (eventName === "progress") {
+        const chapterLabel = `第 ${data.chapter_no} 章《${data.title || "未命名"}》`;
+        if (data.status === "running") {
+          setBatchRecapProgress(`正在生成 ${data.index}/${data.total}：${chapterLabel}`);
+        } else if (data.status === "succeeded") {
+          processed += 1;
+          generated += 1;
+          setBatchRecapProgress(
+            `进度 ${processed}/${total} · 已生成 ${generated} 章，失败 ${failed} 章。最新完成：${chapterLabel}`
+          );
+        } else if (data.status === "failed") {
+          processed += 1;
+          failed += 1;
+          setBatchRecapProgress(
+            `进度 ${processed}/${total} · 已生成 ${generated} 章，失败 ${failed} 章。${chapterLabel}失败：${data.error || "未知错误"}`,
+            "error"
+          );
+        }
+      }
+
+      if (eventName === "done") {
+        const text =
+          `批量生成完成：成功 ${data.generated || 0} 章，失败 ${data.failed || 0} 章；` +
+          `跳过已有回顾 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`;
+        setBatchRecapProgress(text, data.failed ? "error" : "success");
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+
+      for (const block of blocks) {
+        let eventName = "message";
+        const dataLines = [];
+
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+
+        if (!dataLines.length) continue;
+        try {
+          handleEvent(eventName, JSON.parse(dataLines.join("\n")));
+        } catch {
+          // 忽略不完整或非 JSON 心跳片段
+        }
+      }
+    }
+
+    await loadChapters();
+  } catch (error) {
+    setBatchRecapProgress(error.message || "批量生成中断。", "error");
+  } finally {
+    state.batchRecapRunning = false;
+    button.disabled = !state.currentProject;
+    button.textContent = "批量生成回顾";
   }
 }
 
@@ -2537,6 +2679,7 @@ $("contentSearchForm").addEventListener("submit", searchProjectContent);
 $("toggleRecapBtn").addEventListener("click", toggleRecapPanel);
 $("saveRecapBtn").addEventListener("click", saveChapterRecap);
 $("generateRecapBtn").addEventListener("click", generateChapterRecap);
+$("batchRecapBtn").addEventListener("click", batchGenerateRecaps);
 $("chapterRecapInput").addEventListener("input", () => {
   if (!state.recapSaving) state.recapDirty = true;
 });

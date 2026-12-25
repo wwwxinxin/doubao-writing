@@ -1201,6 +1201,79 @@ def main() -> None:
         )
         assert empty_recap_response.status_code == 400, empty_recap_response.text
 
+        batch_project = client.post(
+            "/api/projects",
+            json={"title": "批量回顾测试", "genre": "测试"},
+        )
+        assert batch_project.status_code == 201, batch_project.text
+        batch_project_id = batch_project.json()["id"]
+        batch_chapter_ids = []
+
+        for index, content in enumerate(
+            [
+                "第一章正文：林默进入地铁站。",
+                "第二章正文：林默发现玄铁令牌。",
+                "第三章正文：这一章已有回顾。",
+            ],
+            start=1,
+        ):
+            chapter_response = client.post(
+                f"/api/chapters/project/{batch_project_id}",
+                json={"title": f"批量第{index}章"},
+            )
+            assert chapter_response.status_code == 201, chapter_response.text
+            chapter_id = chapter_response.json()["id"]
+            batch_chapter_ids.append(chapter_id)
+            save_response = client.put(
+                f"/api/chapters/{chapter_id}/content",
+                json={"content_md": content, "label": "手动保存"},
+            )
+            assert save_response.status_code == 200, save_response.text
+
+        existing_recap = client.patch(
+            f"/api/chapters/{batch_chapter_ids[2]}",
+            json={"recap": "已有回顾，不应被批量覆盖。"},
+        )
+        assert existing_recap.status_code == 200, existing_recap.text
+
+        empty_batch_chapter = client.post(
+            f"/api/chapters/project/{batch_project_id}",
+            json={"title": "批量空章节"},
+        )
+        assert empty_batch_chapter.status_code == 201, empty_batch_chapter.text
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_recap_chat):
+            batch_response = client.post(
+                f"/api/chapters/project/{batch_project_id}/recaps/generate/stream"
+            )
+        assert batch_response.status_code == 200, batch_response.text
+        assert "event: start" in batch_response.text
+        assert "event: done" in batch_response.text
+
+        done_blocks = [
+            block
+            for block in batch_response.text.split("\n\n")
+            if "event: done" in block
+        ]
+        assert done_blocks, batch_response.text
+        done_data_line = next(
+            line[len("data:") :].strip()
+            for line in done_blocks[-1].splitlines()
+            if line.startswith("data:")
+        )
+        done_data = json.loads(done_data_line)
+        assert done_data["generated"] == 2, done_data
+        assert done_data["failed"] == 0, done_data
+        assert done_data["skipped_existing"] == 1, done_data
+        assert done_data["skipped_empty"] == 1, done_data
+
+        batch_chapters = client.get(
+            f"/api/chapters/project/{batch_project_id}"
+        ).json()
+        recaps_by_id = {item["id"]: item["recap"] for item in batch_chapters}
+        assert "玄铁令牌" in recaps_by_id[batch_chapter_ids[1]]
+        assert recaps_by_id[batch_chapter_ids[2]] == "已有回顾，不应被批量覆盖。"
+
     print("BLUEPRINT_FLOW_OK")
 
 

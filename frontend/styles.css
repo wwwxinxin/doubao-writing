@@ -1174,3 +1174,44 @@ button:disabled {
   justify-content: flex-end;
   margin-top: 8px;
 }
+
+.chapter-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.chapter-list-head h3 {
+  margin: 0;
+}
+
+.batch-recap-btn {
+  padding: 5px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.batch-recap-progress {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #f8fafc;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.batch-recap-progress.error {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.batch-recap-progress.success {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #166534;
+}

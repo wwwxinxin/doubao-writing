@@ -15,7 +15,6 @@ from sqlmodel import Session, desc, func, select
 
 from app.agents.draft_agent import DraftAgent
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
-from app.agents.recap_agent import RecapAgent
 from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine, get_session
 from app.llm.gateway import llm_gateway
@@ -49,6 +48,7 @@ from app.services import (
     fact_service,
     generation_control,
     job_service,
+    recap_service,
     review_config_service,
     review_service,
 )
@@ -164,6 +164,144 @@ def create_chapter(
         raise HTTPException(status_code=409, detail="章节号已存在")
     session.refresh(chapter)
     return chapter
+
+
+@router.post("/project/{project_id}/recaps/generate/stream")
+async def batch_generate_chapter_recaps(
+    project_id: str,
+    overwrite: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    chapters = session.exec(
+        select(Chapter)
+        .where(Chapter.project_id == project_id)
+        .order_by(Chapter.chapter_no.asc())
+    ).all()
+
+    candidates: list[dict[str, object]] = []
+    skipped_existing = 0
+    skipped_empty = 0
+
+    for chapter in chapters:
+        version = review_service.get_latest_content_version(session, chapter.id)
+        content = (version.content_md or "").strip() if version else ""
+        if not content:
+            skipped_empty += 1
+            continue
+        if not overwrite and (chapter.recap or "").strip():
+            skipped_existing += 1
+            continue
+
+        candidates.append(
+            {
+                "id": chapter.id,
+                "chapter_no": chapter.chapter_no,
+                "title": chapter.title,
+            }
+        )
+        if len(candidates) >= limit:
+            break
+
+    async def event_generator():
+        total = len(candidates)
+        yield _sse(
+            "start",
+            {
+                "total": total,
+                "skipped_existing": skipped_existing,
+                "skipped_empty": skipped_empty,
+                "overwrite": overwrite,
+            },
+        )
+
+        generated = 0
+        failed = 0
+
+        for index, item in enumerate(candidates, start=1):
+            chapter_id = str(item["id"])
+            yield _sse(
+                "progress",
+                {
+                    "index": index,
+                    "total": total,
+                    "chapter_id": chapter_id,
+                    "chapter_no": item["chapter_no"],
+                    "title": item["title"],
+                    "status": "running",
+                },
+            )
+
+            try:
+                with Session(engine) as write_session:
+                    chapter = write_session.get(Chapter, chapter_id)
+                    if chapter is None:
+                        raise RuntimeError("章节不存在")
+
+                    version = review_service.get_latest_content_version(
+                        write_session, chapter_id
+                    )
+                    content = (version.content_md or "").strip() if version else ""
+                    if not content:
+                        raise RuntimeError("章节正文为空")
+
+                    result = await recap_service.generate_recap_draft(chapter, content)
+                    chapter.recap = result.recap
+                    chapter.updated_at = datetime.now(timezone.utc)
+                    write_session.add(chapter)
+                    write_session.commit()
+
+                generated += 1
+                yield _sse(
+                    "progress",
+                    {
+                        "index": index,
+                        "total": total,
+                        "chapter_id": chapter_id,
+                        "chapter_no": item["chapter_no"],
+                        "title": item["title"],
+                        "status": "succeeded",
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001 - 单章失败不能中断整批
+                failed += 1
+                yield _sse(
+                    "progress",
+                    {
+                        "index": index,
+                        "total": total,
+                        "chapter_id": chapter_id,
+                        "chapter_no": item["chapter_no"],
+                        "title": item["title"],
+                        "status": "failed",
+                        "error": str(exc),
+                    },
+                )
+
+        yield _sse(
+            "done",
+            {
+                "total": total,
+                "generated": generated,
+                "failed": failed,
+                "skipped_existing": skipped_existing,
+                "skipped_empty": skipped_empty,
+            },
+        )
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.delete("/{chapter_id}")
@@ -288,63 +426,17 @@ async def generate_chapter_recap(
     if not content:
         raise HTTPException(status_code=400, detail="当前章节没有可生成回顾的正文")
 
-    messages = RecapAgent.build_messages(chapter, content)
-    started = time.perf_counter()
-
     try:
-        response_content, usage = await llm_gateway.chat(
-            messages,
-            temperature=0.2,
-            max_tokens=900,
-        )
-    except Exception as exc:
-        record_model_trace(
-            project_id=chapter.project_id,
-            chapter_id=chapter.id,
-            agent_name=RecapAgent.name,
-            prompt_version=RecapAgent.prompt_version,
-            messages=messages,
-            latency_ms=int((time.perf_counter() - started) * 1000),
-            status="failed",
-            error_message=str(exc),
-        )
-        raise HTTPException(status_code=502, detail=f"章节回顾生成失败：{exc}") from exc
-
-    recap = RecapAgent.normalize_recap(response_content)
-    latency_ms = int((time.perf_counter() - started) * 1000)
-
-    if not recap:
-        record_model_trace(
-            project_id=chapter.project_id,
-            chapter_id=chapter.id,
-            agent_name=RecapAgent.name,
-            prompt_version=RecapAgent.prompt_version,
-            messages=messages,
-            response_content=response_content,
-            latency_ms=latency_ms,
-            status="parse_error",
-            error_message="模型未返回有效回顾内容",
-        )
-        raise HTTPException(status_code=502, detail="模型未返回有效回顾内容")
-
-    record_model_trace(
-        project_id=chapter.project_id,
-        chapter_id=chapter.id,
-        agent_name=RecapAgent.name,
-        prompt_version=RecapAgent.prompt_version,
-        messages=messages,
-        response_content=response_content,
-        usage=usage,
-        latency_ms=latency_ms,
-        status="success",
-    )
+        generated = await recap_service.generate_recap_draft(chapter, content)
+    except recap_service.RecapGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return ChapterRecapGenerateResponse(
         chapter_id=chapter.id,
-        recap=recap,
+        recap=generated.recap,
         version_id=version.id if version else None,
-        prompt_version=RecapAgent.prompt_version,
-        model_name=llm_gateway.model,
+        prompt_version=generated.prompt_version,
+        model_name=generated.model_name,
     )
 
 
