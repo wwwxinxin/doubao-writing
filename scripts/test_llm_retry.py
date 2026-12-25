@@ -11,7 +11,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.llm import gateway as gateway_module
-from app.llm.gateway import LLMGateway, format_model_error
+from app.llm.gateway import (
+    LLMGateway,
+    ModelResponseError,
+    format_model_error,
+)
 
 
 SSE_CHUNK = (
@@ -77,6 +81,32 @@ class RetryExhaustedTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.calls += 1
         return httpx.Response(503, headers={"Retry-After": "0"})
+
+
+class InvalidChoiceTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        return httpx.Response(200, json={"ok": True, "data": {}})
+
+
+class StreamErrorEventTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        body = (
+            'data: {"error":{"message":"内容被安全策略拦截","type":"content_filter"}}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=body.encode("utf-8"),
+        )
 
 
 class MidStreamDisconnect(httpx.AsyncByteStream):
@@ -168,6 +198,37 @@ async def main_async() -> None:
         else:
             raise AssertionError("持续 503 应当在重试耗尽后抛出")
     assert exhausted_transport.calls == 3
+
+    # 非流式：200 但响应结构不符合协议时给出明确错误，且不重试。
+    invalid_choice_transport = InvalidChoiceTransport()
+    with patch.object(
+        gateway_module.httpx,
+        "AsyncClient",
+        make_client_class(invalid_choice_transport),
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        try:
+            await gateway.chat(messages)
+        except ModelResponseError as exc:
+            assert "choices" in str(exc)
+        else:
+            raise AssertionError("缺少 choices 的响应应当抛出 ModelResponseError")
+    assert invalid_choice_transport.calls == 1
+
+    # 流式：HTTP 200 的 SSE error 帧应作为协议错误抛出，而不是空正文。
+    stream_error_transport = StreamErrorEventTransport()
+    with patch.object(
+        gateway_module.httpx,
+        "AsyncClient",
+        make_client_class(stream_error_transport),
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        try:
+            async for _ in gateway.chat_stream(messages):
+                pass
+        except ModelResponseError as exc:
+            assert "内容被安全策略拦截" in str(exc)
+        else:
+            raise AssertionError("SSE error 帧应当抛出 ModelResponseError")
+    assert stream_error_transport.calls == 1
 
     # 流式：建连阶段 503 可重试，第二次正常输出。
     stream_transport = StreamRetryTransport()

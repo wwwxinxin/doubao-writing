@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.config import settings
 from app.llm.gateway import (
     ModelNotConfiguredError,
+    ModelResponseError,
     format_model_error,
     llm_gateway,
 )
@@ -96,6 +97,8 @@ async def test_model():
             status_code=400,
             detail=format_model_error(exc),
         ) from exc
+    except ModelResponseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=502,

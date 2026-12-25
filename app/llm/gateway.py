@@ -17,42 +17,53 @@ class ModelNotConfiguredError(RuntimeError):
     pass
 
 
+class ModelResponseError(RuntimeError):
+    """供应商返回了无法按 OpenAI 兼容协议处理的内容。"""
+
+
 RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 8.0
 MAX_PROVIDER_DETAIL_LENGTH = 300
 
 
+def _error_message_from_payload(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+
+    error = payload.get("error")
+    if isinstance(error, dict):
+        message = error.get("message") or error.get("code") or error.get("type")
+        if message:
+            return str(message)
+    elif isinstance(error, str) and error.strip():
+        return error.strip()
+
+    message = payload.get("message") or payload.get("msg")
+    return str(message).strip() if message else ""
+
+
+def _compact_detail(detail: str) -> str:
+    detail = " ".join((detail or "").split())
+    if len(detail) > MAX_PROVIDER_DETAIL_LENGTH:
+        detail = detail[:MAX_PROVIDER_DETAIL_LENGTH] + "…"
+    return detail
+
+
 def _extract_provider_error(response: httpx.Response | None) -> str:
     if response is None:
         return ""
 
-    detail = ""
     try:
         payload = response.json()
     except (json.JSONDecodeError, ValueError):
         payload = None
 
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict):
-            message = error.get("message") or error.get("code") or error.get("type")
-            if message:
-                detail = str(message)
-        elif isinstance(error, str):
-            detail = error
-        if not detail:
-            message = payload.get("message") or payload.get("msg")
-            if message:
-                detail = str(message)
-
+    detail = _error_message_from_payload(payload)
     if not detail:
         detail = (response.text or "").strip()
 
-    detail = " ".join(detail.split())
-    if len(detail) > MAX_PROVIDER_DETAIL_LENGTH:
-        detail = detail[:MAX_PROVIDER_DETAIL_LENGTH] + "…"
-    return detail
+    return _compact_detail(detail)
 
 
 def format_model_error(
@@ -62,7 +73,7 @@ def format_model_error(
     model: str = "",
 ) -> str:
     """把供应商/网络异常转换为可操作的中文提示。"""
-    if isinstance(exc, ModelNotConfiguredError):
+    if isinstance(exc, (ModelNotConfiguredError, ModelResponseError)):
         return str(exc)
 
     if isinstance(exc, httpx.HTTPStatusError):
@@ -237,11 +248,43 @@ class LLMGateway:
                         json=payload,
                     )
                     response.raise_for_status()
-                    data = response.json()
+                    try:
+                        data = response.json()
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        raise ModelResponseError(
+                            "模型接口返回了无法解析的 JSON，请检查 Base URL 是否指向兼容的聊天接口。"
+                        ) from exc
 
-                    content = data["choices"][0]["message"].get("content", "")
-                    usage = data.get("usage", {})
-                    return content, usage
+                    provider_error = _error_message_from_payload(data)
+                    if provider_error:
+                        raise ModelResponseError(
+                            f"模型接口返回错误：{_compact_detail(provider_error)}"
+                        )
+
+                    try:
+                        choice = data["choices"][0]
+                        message = choice.get("message") or {}
+                        content = message.get("content")
+                    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+                        raise ModelResponseError(
+                            "模型响应缺少 choices[0].message.content，可能是接口协议不兼容、"
+                            "返回了任务状态结构，或模型仅返回推理字段。"
+                        ) from exc
+
+                    if content is None or not str(content).strip():
+                        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+                        if finish_reason == "content_filter":
+                            raise ModelResponseError(
+                                "模型未返回正文，内容可能被供应商安全策略拦截（content_filter）。"
+                            )
+                        if finish_reason == "length":
+                            raise ModelResponseError(
+                                "模型输出在产生正文前达到长度上限（finish_reason=length），请增大 max_tokens 或缩短输入。"
+                            )
+                        raise ModelResponseError("模型返回了空正文，请更换模型、调整提示词或稍后重试。")
+
+                    usage = data.get("usage", {}) if isinstance(data, dict) else {}
+                    return str(content), usage if isinstance(usage, dict) else {}
                 except Exception as exc:  # noqa: BLE001 - 需要按类型决定是否重试
                     last_error = exc
                     can_retry = (
@@ -309,22 +352,37 @@ class LLMGateway:
 
                             try:
                                 chunk = json.loads(data)
-                                delta = (
-                                    chunk["choices"][0]
-                                    .get("delta", {})
-                                    .get("content")
-                                )
-                            except (
-                                json.JSONDecodeError,
-                                KeyError,
-                                IndexError,
-                                AttributeError,
-                            ):
+                            except (json.JSONDecodeError, ValueError):
                                 continue
+
+                            provider_error = _error_message_from_payload(chunk)
+                            if provider_error:
+                                raise ModelResponseError(
+                                    "模型流式响应返回错误："
+                                    f"{_compact_detail(provider_error)}"
+                                )
+
+                            choices = chunk.get("choices") if isinstance(chunk, dict) else None
+                            if not choices:
+                                continue
+
+                            choice = choices[0]
+                            delta = (choice.get("delta") or {}).get("content")
+                            finish_reason = choice.get("finish_reason")
 
                             if delta:
                                 emitted = True
                                 yield delta
+                            elif not emitted and finish_reason == "content_filter":
+                                raise ModelResponseError(
+                                    "模型未返回正文，内容可能被供应商安全策略拦截（content_filter）。"
+                                )
+                            elif not emitted and finish_reason == "length":
+                                raise ModelResponseError(
+                                    "模型输出在产生正文前达到长度上限（finish_reason=length），请增大 max_tokens 或缩短输入。"
+                                )
+                if not emitted:
+                    raise ModelResponseError("模型流式响应结束但没有返回正文，请检查模型名、提示词或供应商兼容性。")
                 return
             except Exception as exc:  # noqa: BLE001 - 输出前按类型重试
                 last_error = exc
