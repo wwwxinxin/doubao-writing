@@ -494,6 +494,13 @@ function renderChapters() {
           <span class="chapter-title-row">
             <span class="item-title">第 ${chapter.chapter_no} 章 · ${escapeHtml(chapter.title || "未命名")}</span>
             <span class="chapter-actions">
+              <span
+                class="chapter-rename"
+                role="button"
+                tabindex="0"
+                data-rename-chapter-id="${chapter.id}"
+                title="重命名章节"
+              >改名</span>
               ${mergeAction}
               <span
                 class="chapter-delete"
@@ -512,7 +519,7 @@ function renderChapters() {
 
   list.querySelectorAll("[data-chapter-id]").forEach((button) => {
     button.addEventListener("click", (event) => {
-      if (event.target.closest("[data-delete-chapter-id],[data-merge-source-id]")) return;
+      if (event.target.closest("[data-delete-chapter-id],[data-merge-source-id],[data-rename-chapter-id]")) return;
       selectChapter(button.dataset.chapterId);
     });
   });
@@ -543,6 +550,48 @@ function renderChapters() {
       if (event.key === "Enter" || event.key === " ") handleMerge(event);
     });
   });
+
+  list.querySelectorAll("[data-rename-chapter-id]").forEach((renameButton) => {
+    const handleRename = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      renameChapter(renameButton.dataset.renameChapterId);
+    };
+    renameButton.addEventListener("click", handleRename);
+    renameButton.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") handleRename(event);
+    });
+  });
+}
+
+async function renameChapter(chapterId) {
+  const chapter = state.chapters.find((item) => item.id === chapterId);
+  if (!chapter) return;
+
+  const nextTitle = window.prompt("请输入新的章节标题：", chapter.title || "");
+  if (nextTitle === null) return;
+  const title = nextTitle.trim();
+  if (!title) {
+    window.alert("章节标题不能为空。");
+    return;
+  }
+  if (title === (chapter.title || "")) return;
+
+  try {
+    const updated = await request(`/api/chapters/${chapterId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title }),
+    });
+    await loadChapters();
+    if (state.currentChapter?.id === chapterId) {
+      state.currentChapter.title = updated.title;
+      $("currentChapterTitle").textContent =
+        `第 ${updated.chapter_no} 章 · ${updated.title || "未命名"}`;
+    }
+  } catch (error) {
+    window.alert(error.message);
+  }
 }
 
 async function deleteChapter(chapterId) {

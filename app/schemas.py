@@ -60,6 +60,10 @@ class ChapterCreate(BaseModel):
     title: str | None = None
 
 
+class ChapterUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
 class ChapterRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

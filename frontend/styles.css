@@ -278,7 +278,8 @@ button:disabled {
 }
 
 .chapter-delete,
-.chapter-merge {
+.chapter-merge,
+.chapter-rename {
   color: #9ca3af;
   font-size: 12px;
   line-height: 1.4;
@@ -295,7 +296,9 @@ button:disabled {
 }
 
 .chapter-merge:hover,
-.chapter-merge:focus {
+.chapter-merge:focus,
+.chapter-rename:hover,
+.chapter-rename:focus {
   color: #4f46e5;
   background: #e0e7ff;
   outline: none;

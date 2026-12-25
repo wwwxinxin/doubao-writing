@@ -33,6 +33,7 @@ from app.schemas import (
     ChapterContentRead,
     ChapterCreate,
     ChapterRead,
+    ChapterUpdate,
     ChapterVersionRead,
     ContentSave,
     JobRead,
@@ -231,6 +232,28 @@ def merge_chapters(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return result
+
+
+@router.patch("/{chapter_id}", response_model=ChapterRead)
+def update_chapter(
+    chapter_id: str,
+    payload: ChapterUpdate,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="章节标题不能为空")
+
+    chapter.title = title
+    chapter.updated_at = datetime.now(timezone.utc)
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    return chapter
 
 
 @router.get("/{chapter_id}", response_model=ChapterRead)

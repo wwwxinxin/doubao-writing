@@ -1033,6 +1033,19 @@ def main() -> None:
         assert "后半段正文" in merged_content["content_md"]
         assert client.get(f"/api/chapters/{merge_source_id}").status_code == 404
 
+        rename_response = client.patch(
+            f"/api/chapters/{merge_target_id}",
+            json={"title": "合并后的新标题"},
+        )
+        assert rename_response.status_code == 200, rename_response.text
+        assert rename_response.json()["title"] == "合并后的新标题"
+
+        blank_rename = client.patch(
+            f"/api/chapters/{merge_target_id}",
+            json={"title": "   "},
+        )
+        assert blank_rename.status_code == 400, blank_rename.text
+
         with MergeDbSession(merge_db_engine) as db:
             migrated_fact = db.exec(
                 merge_db_select(MergeFactEvent).where(
