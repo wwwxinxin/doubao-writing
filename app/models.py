@@ -164,13 +164,35 @@ class Job(SQLModel, table=True):
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
-    @property
-    def has_checkpoint(self) -> bool:
+    def _checkpoint_data(self) -> dict | None:
         try:
             data = json.loads(self.checkpoint_json or "{}")
         except (json.JSONDecodeError, TypeError):
-            return False
-        return bool(str(data.get("content") or "").strip())
+            return None
+        if not isinstance(data, dict) or not str(data.get("content") or "").strip():
+            return None
+        return data
+
+    @property
+    def has_checkpoint(self) -> bool:
+        return self._checkpoint_data() is not None
+
+    @property
+    def checkpoint_meta(self) -> dict | None:
+        data = self._checkpoint_data()
+        if data is None:
+            return None
+        content = str(data.get("content") or "")
+        try:
+            length = int(data.get("length") or len(content))
+        except (TypeError, ValueError):
+            length = len(content)
+        return {
+            "phase": str(data.get("phase") or ""),
+            "length": length,
+            "truncated": bool(data.get("truncated")),
+            "updated_at": data.get("updated_at"),
+        }
 
 
 class JobEvent(SQLModel, table=True):

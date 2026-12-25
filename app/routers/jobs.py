@@ -181,6 +181,24 @@ def get_job_checkpoint(job_id: str, session: Session = Depends(get_session)):
     }
 
 
+@router.delete("/{job_id}/checkpoint", response_model=JobRead)
+def delete_job_checkpoint(job_id: str, session: Session = Depends(get_session)) -> Job:
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if job.status not in {"failed", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail="只能丢弃失败、取消或服务中断任务保留的片段",
+        )
+    if not job_service.clear_generation_checkpoint(session, job):
+        raise HTTPException(status_code=404, detail="该任务没有可丢弃的生成片段")
+
+    job_service.append_event(session, job, "checkpoint_discarded", {})
+    session.refresh(job)
+    return job
+
+
 @router.post("/{job_id}/retry", response_model=JobRead, status_code=202)
 def retry_job(
     job_id: str,

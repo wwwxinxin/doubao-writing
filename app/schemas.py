@@ -171,6 +171,7 @@ class JobRead(BaseModel):
     stage_message: str | None
     result_json: str
     has_checkpoint: bool = False
+    checkpoint_meta: dict | None = None
     error_code: str | None
     error_message: str | None
     attempts: int

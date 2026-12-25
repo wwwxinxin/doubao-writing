@@ -195,6 +195,15 @@ def get_generation_checkpoint(job: Job) -> dict[str, Any] | None:
     return data
 
 
+def clear_generation_checkpoint(session: Session, job: Job) -> bool:
+    if get_generation_checkpoint(job) is None:
+        return False
+    job.checkpoint_json = "{}"
+    session.add(job)
+    session.commit()
+    return True
+
+
 def append_event(
     session: Session,
     job: Job,

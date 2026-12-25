@@ -2220,14 +2220,24 @@ function renderJobHistory() {
       !generationBusy &&
       !chapterLocked &&
       (generationAction !== "fix" || Boolean(state.review?.issues?.length));
+    const checkpointMeta = job.checkpoint_meta || null;
+    const checkpointMetaText = job.has_checkpoint && checkpointMeta
+      ? `（约 ${checkpointMeta.length || 0} 字${
+          checkpointMeta.updated_at
+            ? `，更新于 ${formatDateTime(checkpointMeta.updated_at)}`
+            : ""
+        }${checkpointMeta.truncated ? "，仅保留最后部分" : ""}）`
+      : "";
     let recoveryHint = "";
 
     if (generationAction && chapterLocked) {
       recoveryHint = "章节已锁定，不能重新发起正文或修复生成；请先解锁章节。";
     } else if (generationAction && job.has_checkpoint) {
-      recoveryHint = ["draft", "fix"].includes(generationAction)
-        ? "任务保留了最后生成片段，可直接续写，或恢复到编辑器检查后手动保存；检查点不会自动成为正式版本。"
-        : "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。";
+      recoveryHint = `${
+        ["draft", "fix"].includes(generationAction)
+          ? "任务保留了最后生成片段，可直接续写，或恢复到编辑器检查后手动保存；检查点不会自动成为正式版本。"
+          : "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。"
+      }${checkpointMetaText}`;
     } else if (generationAction && job.error_code === "SERVER_RESTARTED") {
       recoveryHint = "服务重启后不会自动续跑；若浏览器保留了中断片段，可先在编辑器恢复并手动保存，也可以重新发起生成。";
     } else if (generationAction && job.status === "cancelled") {
@@ -2260,10 +2270,14 @@ function renderJobHistory() {
       generationAction &&
       generationTerminal &&
       job.has_checkpoint &&
+      !generationBusy &&
       !chapterLocked
     ) {
       actions.push(
         `<button class="ghost" type="button" data-job-action="restore-checkpoint" data-job-id="${job.id}">恢复到编辑器</button>`
+      );
+      actions.push(
+        `<button class="ghost" type="button" data-job-action="discard-checkpoint" data-job-id="${job.id}">丢弃片段</button>`
       );
     }
     actions.push(
@@ -2409,6 +2423,24 @@ async function handleJobHistoryAction(event) {
 
   if (jobAction === "restore-checkpoint") {
     await restoreJobCheckpoint(jobId, button);
+    return;
+  }
+
+  if (jobAction === "discard-checkpoint") {
+    if (!window.confirm("确定丢弃该任务保留的生成片段吗？此操作不会影响已保存版本，且丢弃后不能续写或恢复。")) {
+      return;
+    }
+    const originalText = button.textContent;
+    button.disabled = true;
+    button.textContent = "丢弃中…";
+    try {
+      await request(`/api/jobs/${jobId}/checkpoint`, { method: "DELETE" });
+      await loadJobHistory();
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = originalText;
+      window.alert(error.message || "丢弃生成片段失败");
+    }
     return;
   }
 

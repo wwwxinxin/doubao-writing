@@ -1041,6 +1041,34 @@ def main() -> None:
             if job["id"] == interrupted_job_id
         )
         assert interrupted_job_read["has_checkpoint"] is True
+        assert interrupted_job_read["checkpoint_meta"] is not None
+        assert interrupted_job_read["checkpoint_meta"]["length"] >= len(
+            "未完成的正文片段，等待恢复。"
+        )
+        assert "content" not in interrupted_job_read["checkpoint_meta"]
+
+        discard_response = client.delete(f"/api/jobs/{interrupted_job_id}/checkpoint")
+        assert discard_response.status_code == 200, discard_response.text
+        discarded_job = discard_response.json()
+        assert discarded_job["has_checkpoint"] is False
+        assert discarded_job["checkpoint_meta"] is None
+
+        discarded_checkpoint_response = client.get(
+            f"/api/jobs/{interrupted_job_id}/checkpoint"
+        )
+        assert discarded_checkpoint_response.status_code == 404
+
+        discard_again_response = client.delete(
+            f"/api/jobs/{interrupted_job_id}/checkpoint"
+        )
+        assert discard_again_response.status_code == 404
+
+        discard_events = client.get(f"/api/jobs/{interrupted_job_id}/event-records")
+        assert discard_events.status_code == 200
+        assert any(
+            event["event_type"] == "checkpoint_discarded"
+            for event in discard_events.json()
+        )
 
         missing_checkpoint_response = client.get(
             f"/api/jobs/{blueprint_job_id}/checkpoint"
