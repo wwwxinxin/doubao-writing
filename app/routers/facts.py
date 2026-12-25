@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlmodel import Session, desc, select
+from urllib.parse import quote
 
 from app.database import get_session
 from app.models import Chapter, FactEvent, Job, Project
@@ -13,6 +15,7 @@ from app.schemas import (
     JobRead,
 )
 from app.services import (
+    export_service,
     fact_batch_service,
     fact_extraction_service,
     fact_service,
@@ -34,6 +37,28 @@ def list_project_facts(
     statement = statement.order_by(desc(FactEvent.created_at)).limit(300)
     facts = session.exec(statement).all()
     return [fact_service.fact_to_dict(item) for item in facts]
+
+
+@router.get("/projects/{project_id}/facts/export")
+def export_project_facts(
+    project_id: str,
+    status: str | None = Query(default=None, pattern="^(proposed|confirmed|rejected)$"),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    content = export_service.build_fact_ledger_markdown(session, project, status)
+    filename = export_service.safe_export_filename(
+        f"{project.title}_事实账本", "md"
+    )
+    disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": disposition},
+    )
 
 
 @router.post("/projects/{project_id}/facts", response_model=FactRead, status_code=201)

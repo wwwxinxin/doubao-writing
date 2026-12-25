@@ -683,6 +683,16 @@ function downloadCurrentChapterMarkdown() {
   link.remove();
 }
 
+function downloadFactLedger() {
+  if (!state.currentProject) return;
+  const link = document.createElement("a");
+  link.href = `/api/projects/${state.currentProject.id}/facts/export`;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function hasActiveChapterGeneration() {
   return Boolean(state.draftStreaming || state.fixStreaming);
 }
@@ -783,6 +793,7 @@ function resetChapterPanel() {
 
 async function loadChapters() {
   if (!state.currentProject) return;
+  $("exportFactsBtn").disabled = false;
   state.chapters = await request(
     `/api/chapters/project/${state.currentProject.id}`
   );
@@ -3607,6 +3618,7 @@ function resetFactUI() {
   $("addFactBtn").disabled = true;
   $("extractFactsBtn").disabled = true;
   $("extractFactsBtn").textContent = "提取本章事实";
+  $("exportFactsBtn").disabled = !state.currentProject;
 }
 
 function updateFactButton() {
@@ -4182,6 +4194,7 @@ $("cancelReviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);
 $("extractFactsBtn").addEventListener("click", extractFacts);
+$("exportFactsBtn").addEventListener("click", downloadFactLedger);
 $("batchExtractFactsBtn").addEventListener("click", batchExtractFacts);
 $("retryFactBatchBtn").addEventListener("click", retryFailedFactBatch);
 $("addFactBtn").addEventListener("click", () => openManualFactForm());

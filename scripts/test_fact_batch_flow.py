@@ -183,6 +183,26 @@ def main() -> None:
         assert fact_count(chapter_ids[1]) == 0
         assert fact_count(chapter_ids[2]) == 1
 
+        export_response = client.get(
+            f"/api/projects/{project_id}/facts/export"
+        )
+        assert export_response.status_code == 200, export_response.text
+        assert "事实账本" in export_response.text
+        assert "状态变化" in export_response.text
+        assert "线索1指向废弃地铁站" in export_response.text
+        assert "attachment" in export_response.headers.get("content-disposition", "")
+
+        filtered_response = client.get(
+            f"/api/projects/{project_id}/facts/export?status=confirmed"
+        )
+        assert filtered_response.status_code == 200
+        assert "暂无符合条件的事实记录" in filtered_response.text
+
+        invalid_response = client.get(
+            f"/api/projects/{project_id}/facts/export?status=bad"
+        )
+        assert invalid_response.status_code == 422
+
         # 已有运行中任务时返回 409。
         with Session(engine) as session:
             blocking = job_service.create_job(

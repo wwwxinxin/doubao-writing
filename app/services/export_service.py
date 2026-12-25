@@ -199,6 +199,130 @@ def build_markdown_export(session: Session, project: Project) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+FACT_EVENT_TYPE_TEXT = {
+    "fact": "事实",
+    "state_change": "状态变化",
+    "foreshadow_plant": "伏笔埋设",
+    "foreshadow_advance": "伏笔推进",
+    "foreshadow_recover": "伏笔回收",
+}
+
+FACT_STATUS_TEXT = {
+    "proposed": "待确认",
+    "confirmed": "已确认",
+    "rejected": "已忽略",
+}
+
+
+def _markdown_inline(value: Any) -> str:
+    text = str(value or "").strip()
+    return re.sub(r"\s+", " ", text).replace("|", "\\|")
+
+
+def build_fact_ledger_markdown(
+    session: Session,
+    project: Project,
+    status: str | None = None,
+) -> str:
+    """按章节顺序导出事实、状态变化和伏笔账本。"""
+    chapters = session.exec(
+        select(Chapter)
+        .where(Chapter.project_id == project.id)
+        .order_by(Chapter.chapter_no.asc())
+    ).all()
+    chapter_map = {chapter.id: chapter for chapter in chapters}
+
+    statement = select(FactEvent).where(FactEvent.project_id == project.id)
+    if status:
+        statement = statement.where(FactEvent.status == status)
+    facts = session.exec(
+        statement.order_by(FactEvent.chapter_id.asc(), FactEvent.created_at.asc())
+    ).all()
+
+    def sort_key(fact: FactEvent) -> tuple[int, str]:
+        chapter = chapter_map.get(fact.chapter_id)
+        return (chapter.chapter_no if chapter else 10**9, fact.created_at.isoformat())
+
+    facts = sorted(facts, key=sort_key)
+    status_counts = {
+        item_status: sum(fact.status == item_status for fact in facts)
+        for item_status in ("confirmed", "proposed", "rejected")
+    }
+
+    lines = [
+        f"# {project.title} · 事实账本",
+        "",
+        f"> 由豆包写作导出 · {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        "",
+        "## 统计",
+        "",
+        f"- 总计：{len(facts)} 条",
+        f"- 已确认：{status_counts['confirmed']} 条",
+        f"- 待确认：{status_counts['proposed']} 条",
+        f"- 已忽略：{status_counts['rejected']} 条",
+        "",
+    ]
+
+    if status:
+        lines.extend([f"_仅导出状态：{FACT_STATUS_TEXT.get(status, status)}_", ""])
+
+    if not facts:
+        lines.extend(["## 明细", "", "（暂无符合条件的事实记录）", ""])
+        return "\n".join(lines).strip() + "\n"
+
+    grouped: list[tuple[str, list[FactEvent]]] = []
+    current_title: str | None = None
+    current_items: list[FactEvent] = []
+
+    for fact in facts:
+        chapter = chapter_map.get(fact.chapter_id)
+        if chapter is None:
+            title = "未绑定章节"
+        else:
+            title = chapter_export_title(chapter)
+
+        if title != current_title:
+            if current_title is not None:
+                grouped.append((current_title, current_items))
+            current_title = title
+            current_items = []
+        current_items.append(fact)
+
+    if current_title is not None:
+        grouped.append((current_title, current_items))
+
+    lines.extend(["## 明细", ""])
+    for title, items in grouped:
+        lines.extend([f"### {title}", ""])
+        for fact in items:
+            event_text = FACT_EVENT_TYPE_TEXT.get(fact.event_type, fact.event_type)
+            status_text = FACT_STATUS_TEXT.get(fact.status, fact.status)
+            source_text = "人工" if fact.source == "manual" else "AI"
+            entity = _markdown_inline(fact.entity_name) or "未命名实体"
+            lines.append(
+                f"- **[{event_text}]** {entity} · {status_text} · {source_text}"
+            )
+            lines.append(f"  - {_markdown_inline(fact.content)}")
+
+            try:
+                payload = json.loads(fact.payload_json or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            if isinstance(payload, dict):
+                meta_parts = []
+                if payload.get("foreshadow_title"):
+                    meta_parts.append(f"伏笔：{_markdown_inline(payload['foreshadow_title'])}")
+                if payload.get("foreshadow_key"):
+                    meta_parts.append(f"键：`{_markdown_inline(payload['foreshadow_key'])}`")
+                if fact.confidence is not None:
+                    meta_parts.append(f"置信度：{fact.confidence:.2f}")
+                if meta_parts:
+                    lines.append(f"  - {' · '.join(meta_parts)}")
+        lines.append("")
+
+    return "\n".join(lines).strip() + "\n"
+
+
 def chapter_export_title(chapter: Chapter) -> str:
     title = chapter.title or "未命名"
     return f"第 {chapter.chapter_no} 章 {title}"
