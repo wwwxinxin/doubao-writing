@@ -95,6 +95,14 @@ class ContentSave(BaseModel):
     label: str | None = None
 
 
+class ChapterRecapGenerateResponse(BaseModel):
+    chapter_id: str
+    recap: str
+    version_id: str | None
+    prompt_version: str
+    model_name: str | None
+
+
 class ChapterVersionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -15,6 +15,7 @@ from sqlmodel import Session, desc, func, select
 
 from app.agents.draft_agent import DraftAgent
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
+from app.agents.recap_agent import RecapAgent
 from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine, get_session
 from app.llm.gateway import llm_gateway
@@ -33,6 +34,7 @@ from app.schemas import (
     ChapterContentRead,
     ChapterCreate,
     ChapterRead,
+    ChapterRecapGenerateResponse,
     ChapterUpdate,
     ChapterVersionRead,
     ContentSave,
@@ -267,6 +269,83 @@ def update_chapter(
     session.commit()
     session.refresh(chapter)
     return chapter
+
+
+@router.post(
+    "/{chapter_id}/recap/generate",
+    response_model=ChapterRecapGenerateResponse,
+)
+async def generate_chapter_recap(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    version = review_service.get_latest_content_version(session, chapter_id)
+    content = (version.content_md or "").strip() if version else ""
+    if not content:
+        raise HTTPException(status_code=400, detail="当前章节没有可生成回顾的正文")
+
+    messages = RecapAgent.build_messages(chapter, content)
+    started = time.perf_counter()
+
+    try:
+        response_content, usage = await llm_gateway.chat(
+            messages,
+            temperature=0.2,
+            max_tokens=900,
+        )
+    except Exception as exc:
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter.id,
+            agent_name=RecapAgent.name,
+            prompt_version=RecapAgent.prompt_version,
+            messages=messages,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="failed",
+            error_message=str(exc),
+        )
+        raise HTTPException(status_code=502, detail=f"章节回顾生成失败：{exc}") from exc
+
+    recap = RecapAgent.normalize_recap(response_content)
+    latency_ms = int((time.perf_counter() - started) * 1000)
+
+    if not recap:
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter.id,
+            agent_name=RecapAgent.name,
+            prompt_version=RecapAgent.prompt_version,
+            messages=messages,
+            response_content=response_content,
+            latency_ms=latency_ms,
+            status="parse_error",
+            error_message="模型未返回有效回顾内容",
+        )
+        raise HTTPException(status_code=502, detail="模型未返回有效回顾内容")
+
+    record_model_trace(
+        project_id=chapter.project_id,
+        chapter_id=chapter.id,
+        agent_name=RecapAgent.name,
+        prompt_version=RecapAgent.prompt_version,
+        messages=messages,
+        response_content=response_content,
+        usage=usage,
+        latency_ms=latency_ms,
+        status="success",
+    )
+
+    return ChapterRecapGenerateResponse(
+        chapter_id=chapter.id,
+        recap=recap,
+        version_id=version.id if version else None,
+        prompt_version=RecapAgent.prompt_version,
+        model_name=llm_gateway.model,
+    )
 
 
 @router.get("/{chapter_id}", response_model=ChapterRead)

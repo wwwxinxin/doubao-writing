@@ -1125,6 +1125,24 @@ def main() -> None:
         )
         assert save_previous_content.status_code == 200, save_previous_content.text
 
+        async def fake_recap_chat(messages, **kwargs):
+            assert "章节回顾整理器" in messages[0]["content"]
+            return (
+                "```markdown\n- 林默在废弃地铁站获得玄铁令牌。\n- 地铁站入口关闭，他已无退路。\n```",
+                {"prompt_tokens": 80, "completion_tokens": 60},
+            )
+
+        with patch("app.llm.gateway.llm_gateway.chat", fake_recap_chat):
+            generate_recap = client.post(
+                f"/api/chapters/{recap_previous_id}/recap/generate"
+            )
+        assert generate_recap.status_code == 200, generate_recap.text
+        generated_recap = generate_recap.json()
+        assert "玄铁令牌" in generated_recap["recap"]
+        assert generated_recap["prompt_version"] == "recap_v1"
+        assert generated_recap["version_id"] is not None
+        assert client.get(f"/api/chapters/{recap_previous_id}").json()["recap"] is None
+
         recap_text = "林默在废弃地铁站获得刻有妹妹记号的玄铁令牌。"
         save_recap = client.patch(
             f"/api/chapters/{recap_previous_id}",
@@ -1158,6 +1176,16 @@ def main() -> None:
             json={},
         )
         assert empty_update.status_code == 400, empty_update.text
+
+        empty_recap_chapter = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "无正文回顾章节"},
+        )
+        assert empty_recap_chapter.status_code == 201, empty_recap_chapter.text
+        empty_recap_response = client.post(
+            f"/api/chapters/{empty_recap_chapter.json()['id']}/recap/generate"
+        )
+        assert empty_recap_response.status_code == 400, empty_recap_response.text
 
     print("BLUEPRINT_FLOW_OK")
 

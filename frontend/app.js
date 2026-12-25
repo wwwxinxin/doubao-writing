@@ -29,6 +29,7 @@ const state = {
   chapterDirty: false,
   recapDirty: false,
   recapSaving: false,
+  recapGenerating: false,
   outlineLevel: "L1",
   outlines: [],
   currentOutline: null,
@@ -576,11 +577,14 @@ function renderChapters() {
 function resetRecapUI() {
   state.recapDirty = false;
   state.recapSaving = false;
+  state.recapGenerating = false;
   $("toggleRecapBtn").disabled = true;
   $("toggleRecapBtn").textContent = "章节回顾";
   $("chapterRecapPanel").classList.add("hidden");
   $("chapterRecapInput").value = "";
   $("chapterRecapInput").disabled = true;
+  $("generateRecapBtn").disabled = true;
+  $("generateRecapBtn").textContent = "AI 生成草稿";
   $("saveRecapBtn").disabled = true;
   setInlineStatus("recapSaveStatus", "");
 }
@@ -588,11 +592,14 @@ function resetRecapUI() {
 function populateRecapUI(chapter) {
   state.recapDirty = false;
   state.recapSaving = false;
+  state.recapGenerating = false;
   $("toggleRecapBtn").disabled = !chapter;
   $("toggleRecapBtn").textContent = chapter?.recap ? "章节回顾 ✓" : "章节回顾";
   $("chapterRecapPanel").classList.add("hidden");
   $("chapterRecapInput").value = chapter?.recap || "";
   $("chapterRecapInput").disabled = !chapter;
+  $("generateRecapBtn").disabled = !chapter;
+  $("generateRecapBtn").textContent = "AI 生成草稿";
   $("saveRecapBtn").disabled = !chapter;
   setInlineStatus("recapSaveStatus", "");
 }
@@ -610,6 +617,7 @@ async function saveChapterRecap() {
   const recap = $("chapterRecapInput").value;
   state.recapSaving = true;
   $("saveRecapBtn").disabled = true;
+  $("generateRecapBtn").disabled = true;
   setInlineStatus("recapSaveStatus", "保存中…");
 
   try {
@@ -628,6 +636,43 @@ async function saveChapterRecap() {
   } finally {
     state.recapSaving = false;
     $("saveRecapBtn").disabled = false;
+    $("generateRecapBtn").disabled = false;
+  }
+}
+
+async function generateChapterRecap() {
+  if (!state.currentChapter || state.recapGenerating || state.recapSaving) return;
+
+  const currentDraft = $("chapterRecapInput").value.trim();
+  if (
+    currentDraft &&
+    !window.confirm("AI 草稿会替换当前输入框中的内容；生成后仍需手动保存。确定继续吗？")
+  ) {
+    return;
+  }
+
+  state.recapGenerating = true;
+  $("generateRecapBtn").disabled = true;
+  $("saveRecapBtn").disabled = true;
+  $("generateRecapBtn").textContent = "生成中…";
+  setInlineStatus("recapSaveStatus", "正在根据最新正文生成回顾草稿…");
+
+  try {
+    const data = await request(
+      `/api/chapters/${state.currentChapter.id}/recap/generate`,
+      { method: "POST" }
+    );
+    $("chapterRecapInput").value = data.recap || "";
+    state.recapDirty = true;
+    $("chapterRecapPanel").classList.remove("hidden");
+    setInlineStatus("recapSaveStatus", "草稿已生成，可编辑后点击保存回顾", "success");
+  } catch (error) {
+    setInlineStatus("recapSaveStatus", error.message, "error");
+  } finally {
+    state.recapGenerating = false;
+    $("generateRecapBtn").disabled = false;
+    $("saveRecapBtn").disabled = false;
+    $("generateRecapBtn").textContent = "AI 生成草稿";
   }
 }
 
@@ -2491,6 +2536,7 @@ $("cancelManuscriptImportBtn").addEventListener("click", cancelManuscriptImport)
 $("contentSearchForm").addEventListener("submit", searchProjectContent);
 $("toggleRecapBtn").addEventListener("click", toggleRecapPanel);
 $("saveRecapBtn").addEventListener("click", saveChapterRecap);
+$("generateRecapBtn").addEventListener("click", generateChapterRecap);
 $("chapterRecapInput").addEventListener("input", () => {
   if (!state.recapSaving) state.recapDirty = true;
 });
