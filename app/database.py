@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 
+from sqlalchemy import inspect, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from app.config import settings
@@ -26,6 +27,19 @@ def init_db() -> None:
     import app.models  # noqa: F401
 
     SQLModel.metadata.create_all(engine)
+    _ensure_legacy_columns()
+
+
+def _ensure_legacy_columns() -> None:
+    """为尚无 Alembic 的本地 SQLite 开发库补齐新增列。"""
+    inspector = inspect(engine)
+    if "chapters" not in inspector.get_table_names():
+        return
+
+    columns = {column["name"] for column in inspector.get_columns("chapters")}
+    with engine.begin() as connection:
+        if "recap" not in columns:
+            connection.execute(text("ALTER TABLE chapters ADD COLUMN recap TEXT"))
 
 
 def get_session() -> Generator[Session, None, None]:

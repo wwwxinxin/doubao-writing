@@ -303,14 +303,25 @@ def _previous_chapter_tail(session: Session, chapter: Chapter, tail_chars: int =
     if previous is None:
         return None
 
+    parts: list[str] = []
+    if previous.recap:
+        recap = re.sub(r"\s+", " ", previous.recap).strip()
+        if recap:
+            parts.append(f"章节回顾：{recap}")
+
     version = get_latest_content_version(session, previous.id)
-    if version is None or not version.content_md:
+    if version is not None and version.content_md:
+        text = re.sub(r"\s+", " ", version.content_md).strip()
+        if text:
+            if len(text) > tail_chars:
+                text = "……" + text[-tail_chars:]
+            parts.append(f"结尾：{text}")
+
+    if not parts:
         return None
 
-    text = re.sub(r"\s+", " ", version.content_md).strip()
-    if len(text) > tail_chars:
-        text = "……" + text[-tail_chars:]
-    return f"第 {previous.chapter_no} 章《{previous.title or '未命名'}》结尾：{text}"
+    heading = f"第 {previous.chapter_no} 章《{previous.title or '未命名'}》"
+    return heading + "\n" + "\n".join(parts)
 
 
 def _chapter_number_map(session: Session, project_id: str) -> dict[str, tuple[int, str | None]]:
@@ -731,6 +742,7 @@ def build_continuity_bundle(
         [
             chapter.title or "",
             chapter.summary or "",
+            chapter.recap or "",
             _latest_blueprint_text(session, chapter.id),
         ]
     )
@@ -840,6 +852,7 @@ def build_continuity_bundle(
         "max_chars": max_chars,
         "total_chars": len(context),
         "previous_tail_included": bool(previous_tail),
+        "previous_recap_included": bool(previous_tail and "章节回顾：" in previous_tail),
         "history_scanned_chapters": history["scanned_chapters"],
         "history_candidates": history["candidates"],
         "history_included": history_included,

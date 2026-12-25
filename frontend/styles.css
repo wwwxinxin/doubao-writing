@@ -1136,3 +1136,41 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+.chapter-recap-panel {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fbfbff;
+}
+
+.chapter-recap-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.chapter-recap-input {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font: inherit;
+  line-height: 1.6;
+  background: #fff;
+}
+
+.chapter-recap-input:focus {
+  outline: 2px solid rgba(79, 70, 229, 0.16);
+  border-color: var(--primary);
+}
+
+.chapter-recap-actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}

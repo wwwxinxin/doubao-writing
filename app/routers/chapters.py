@@ -244,12 +244,25 @@ def update_chapter(
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
 
-    title = payload.title.strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="章节标题不能为空")
+    provided_fields = payload.model_fields_set
+    if "title" not in provided_fields and "recap" not in provided_fields:
+        raise HTTPException(status_code=400, detail="没有需要更新的章节字段")
 
-    chapter.title = title
-    chapter.updated_at = datetime.now(timezone.utc)
+    changed = False
+    if "title" in provided_fields:
+        title = (payload.title or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="章节标题不能为空")
+        chapter.title = title
+        changed = True
+
+    if "recap" in provided_fields:
+        recap = (payload.recap or "").strip()
+        chapter.recap = recap or None
+        changed = True
+
+    if changed:
+        chapter.updated_at = datetime.now(timezone.utc)
     session.add(chapter)
     session.commit()
     session.refresh(chapter)

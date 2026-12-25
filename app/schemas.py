@@ -61,7 +61,8 @@ class ChapterCreate(BaseModel):
 
 
 class ChapterUpdate(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    recap: str | None = Field(default=None, max_length=4000)
 
 
 class ChapterRead(BaseModel):
@@ -74,6 +75,7 @@ class ChapterRead(BaseModel):
     status: str
     word_count: int
     summary: str | None
+    recap: str | None
     current_version_id: str | None
     blueprint_status: str
     locked: bool

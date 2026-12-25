@@ -66,6 +66,7 @@ class Chapter(SQLModel, table=True):
     status: str = Field(default="planned", index=True)
     word_count: int = Field(default=0)
     summary: str | None = None
+    recap: str | None = None
     current_version_id: str | None = None
     blueprint_json: str = Field(default="{}")
     blueprint_status: str = Field(default="empty")

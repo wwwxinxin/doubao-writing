@@ -1113,6 +1113,52 @@ def main() -> None:
             assert retained_job is not None
             assert retained_job.chapter_id is None
 
+        recap_previous = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "回顾注入上一章"},
+        )
+        assert recap_previous.status_code == 201, recap_previous.text
+        recap_previous_id = recap_previous.json()["id"]
+        save_previous_content = client.put(
+            f"/api/chapters/{recap_previous_id}/content",
+            json={"content_md": "林默握紧玄铁令牌，身后的地铁站入口缓缓关闭。"},
+        )
+        assert save_previous_content.status_code == 200, save_previous_content.text
+
+        recap_text = "林默在废弃地铁站获得刻有妹妹记号的玄铁令牌。"
+        save_recap = client.patch(
+            f"/api/chapters/{recap_previous_id}",
+            json={"recap": recap_text},
+        )
+        assert save_recap.status_code == 200, save_recap.text
+        assert save_recap.json()["recap"] == recap_text
+
+        recap_next = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "回顾注入下一章"},
+        )
+        assert recap_next.status_code == 201, recap_next.text
+        recap_next_id = recap_next.json()["id"]
+
+        context_response = client.get(f"/api/chapters/{recap_next_id}/context")
+        assert context_response.status_code == 200, context_response.text
+        context_data = context_response.json()
+        assert "玄铁令牌" in context_data["continuity_context"]
+        assert context_data["context_stats"]["previous_recap_included"] is True
+
+        clear_recap = client.patch(
+            f"/api/chapters/{recap_previous_id}",
+            json={"recap": "   "},
+        )
+        assert clear_recap.status_code == 200, clear_recap.text
+        assert clear_recap.json()["recap"] is None
+
+        empty_update = client.patch(
+            f"/api/chapters/{recap_previous_id}",
+            json={},
+        )
+        assert empty_update.status_code == 400, empty_update.text
+
     print("BLUEPRINT_FLOW_OK")
 
 

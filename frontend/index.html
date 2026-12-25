@@ -184,9 +184,27 @@
                 </div>
                 <div class="editor-actions">
                   <span id="saveStatus" class="save-status"></span>
+                  <button id="toggleRecapBtn" class="ghost" type="button" disabled>章节回顾</button>
                   <button id="generateDraftBtn" class="secondary" type="button" disabled>AI 写正文</button>
                   <button class="stop-generation-btn danger hidden" type="button">停止生成</button>
                   <button id="saveChapter" class="primary" type="button" disabled>保存版本</button>
+                </div>
+              </div>
+
+              <div id="chapterRecapPanel" class="chapter-recap-panel hidden">
+                <div class="chapter-recap-header">
+                  <strong>章节回顾</strong>
+                  <span class="hint">记录本章实际发生的关键情节，后续生成时会优先注入上一章回顾与结尾。</span>
+                </div>
+                <textarea
+                  id="chapterRecapInput"
+                  class="chapter-recap-input"
+                  maxlength="4000"
+                  placeholder="例如：主角在祠堂发现玄铁令牌，与二叔冲突后连夜离开青石镇……"
+                ></textarea>
+                <div class="editor-actions chapter-recap-actions">
+                  <span id="recapSaveStatus" class="save-status"></span>
+                  <button id="saveRecapBtn" class="secondary" type="button" disabled>保存回顾</button>
                 </div>
               </div>
 

@@ -27,6 +27,8 @@ const state = {
   contentSearching: false,
   currentChapter: null,
   chapterDirty: false,
+  recapDirty: false,
+  recapSaving: false,
   outlineLevel: "L1",
   outlines: [],
   currentOutline: null,
@@ -455,6 +457,7 @@ function resetChapterPanel() {
   $("chapterEditor").disabled = true;
   $("saveChapter").disabled = true;
   $("saveStatus").textContent = "";
+  resetRecapUI();
   resetBlueprintUI();
   resetReviewUI();
   resetFactUI();
@@ -465,6 +468,12 @@ async function loadChapters() {
   state.chapters = await request(
     `/api/chapters/project/${state.currentProject.id}`
   );
+  if (state.currentChapter) {
+    const freshChapter = state.chapters.find(
+      (chapter) => chapter.id === state.currentChapter.id
+    );
+    if (freshChapter) state.currentChapter = freshChapter;
+  }
   renderChapters();
 }
 
@@ -562,6 +571,64 @@ function renderChapters() {
       if (event.key === "Enter" || event.key === " ") handleRename(event);
     });
   });
+}
+
+function resetRecapUI() {
+  state.recapDirty = false;
+  state.recapSaving = false;
+  $("toggleRecapBtn").disabled = true;
+  $("toggleRecapBtn").textContent = "章节回顾";
+  $("chapterRecapPanel").classList.add("hidden");
+  $("chapterRecapInput").value = "";
+  $("chapterRecapInput").disabled = true;
+  $("saveRecapBtn").disabled = true;
+  setInlineStatus("recapSaveStatus", "");
+}
+
+function populateRecapUI(chapter) {
+  state.recapDirty = false;
+  state.recapSaving = false;
+  $("toggleRecapBtn").disabled = !chapter;
+  $("toggleRecapBtn").textContent = chapter?.recap ? "章节回顾 ✓" : "章节回顾";
+  $("chapterRecapPanel").classList.add("hidden");
+  $("chapterRecapInput").value = chapter?.recap || "";
+  $("chapterRecapInput").disabled = !chapter;
+  $("saveRecapBtn").disabled = !chapter;
+  setInlineStatus("recapSaveStatus", "");
+}
+
+function toggleRecapPanel() {
+  if (!state.currentChapter) return;
+  const panel = $("chapterRecapPanel");
+  const willOpen = panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !willOpen);
+  if (willOpen) $("chapterRecapInput").focus();
+}
+
+async function saveChapterRecap() {
+  if (!state.currentChapter || state.recapSaving) return;
+  const recap = $("chapterRecapInput").value;
+  state.recapSaving = true;
+  $("saveRecapBtn").disabled = true;
+  setInlineStatus("recapSaveStatus", "保存中…");
+
+  try {
+    const updated = await request(`/api/chapters/${state.currentChapter.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ recap }),
+    });
+    state.currentChapter.recap = updated.recap;
+    const listChapter = state.chapters.find((item) => item.id === updated.id);
+    if (listChapter) listChapter.recap = updated.recap;
+    state.recapDirty = false;
+    $("toggleRecapBtn").textContent = updated.recap ? "章节回顾 ✓" : "章节回顾";
+    setInlineStatus("recapSaveStatus", "已保存，将用于后续章节上下文", "success");
+  } catch (error) {
+    setInlineStatus("recapSaveStatus", error.message, "error");
+  } finally {
+    state.recapSaving = false;
+    $("saveRecapBtn").disabled = false;
+  }
 }
 
 async function renameChapter(chapterId) {
@@ -769,7 +836,10 @@ async function searchProjectContent(event) {
 }
 
 async function selectChapter(chapterId) {
-  if (state.chapterDirty && !window.confirm("当前章节有未保存修改，切换后将丢失，确定继续吗？")) {
+  if (
+    (state.chapterDirty || state.recapDirty) &&
+    !window.confirm("当前章节有未保存修改，切换后将丢失，确定继续吗？")
+  ) {
     return;
   }
 
@@ -792,6 +862,7 @@ async function selectChapter(chapterId) {
 
   $("currentChapterTitle").textContent =
     `第 ${state.currentChapter.chapter_no} 章 · ${state.currentChapter.title || "未命名"}`;
+  populateRecapUI(state.currentChapter);
   $("chapterEditor").disabled = true;
   $("chapterEditor").value = "加载中…";
   $("saveChapter").disabled = true;
@@ -2418,6 +2489,11 @@ $("importManuscriptInput").addEventListener("change", handleManuscriptSelected);
 $("confirmManuscriptImportBtn").addEventListener("click", confirmManuscriptImport);
 $("cancelManuscriptImportBtn").addEventListener("click", cancelManuscriptImport);
 $("contentSearchForm").addEventListener("submit", searchProjectContent);
+$("toggleRecapBtn").addEventListener("click", toggleRecapPanel);
+$("saveRecapBtn").addEventListener("click", saveChapterRecap);
+$("chapterRecapInput").addEventListener("input", () => {
+  if (!state.recapSaving) state.recapDirty = true;
+});
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("generateDraftBtn").addEventListener("click", generateDraft);
 document.querySelectorAll(".stop-generation-btn").forEach((button) => {

@@ -171,7 +171,9 @@ def build_markdown_export(session: Session, project: Project) -> str:
             ]
         )
         if chapter.summary:
-            lines.extend([f"> {chapter.summary}", ""])
+            lines.extend([f"> 规划摘要：{chapter.summary}", ""])
+        if chapter.recap:
+            lines.extend([f"> 章节回顾：{chapter.recap}", ""])
         if version is not None:
             lines.append(
                 f"_导出版本 v{version.version_no} · {version.kind} · {chapter.word_count} 字_"
