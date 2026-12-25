@@ -20,6 +20,7 @@ async def lifespan(app: FastAPI):
     init_db()
     with Session(engine) as session:
         job_service.mark_interrupted_jobs(session)
+        job_service.recover_interrupted_blueprint_chapters(session)
     yield
 
 

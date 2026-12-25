@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import Session, desc, select
 
 from app.models import Chapter, Job, JobEvent, utcnow
@@ -184,6 +184,22 @@ def list_events(
     )
 
 
+def _fallback_blueprint_status(chapter: Chapter) -> str:
+    if chapter.blueprint_json and chapter.blueprint_json != "{}":
+        return "draft"
+    return "empty"
+
+
+def _fallback_blueprint_chapter_status(chapter: Chapter) -> str:
+    if chapter.current_version_id:
+        return "draft_ready"
+    if chapter.blueprint_status == "approved":
+        return "ready_for_draft"
+    if chapter.blueprint_status != "empty":
+        return "blueprint_waiting_user"
+    return "planned"
+
+
 def _restore_interrupted_blueprint_chapter(
     session: Session,
     job: Job,
@@ -204,23 +220,53 @@ def _restore_interrupted_blueprint_chapter(
     previous_blueprint_status = input_data.get("previous_blueprint_status")
     if previous_blueprint_status in _RESTORABLE_BLUEPRINT_STATUSES:
         chapter.blueprint_status = previous_blueprint_status
-    elif chapter.blueprint_json and chapter.blueprint_json != "{}":
-        chapter.blueprint_status = "draft"
     else:
-        chapter.blueprint_status = "empty"
+        chapter.blueprint_status = _fallback_blueprint_status(chapter)
 
     previous_chapter_status = input_data.get("previous_chapter_status")
     if previous_chapter_status in _RESTORABLE_CHAPTER_STATUSES:
         chapter.status = previous_chapter_status
     elif chapter.status == "blueprint_generating":
-        chapter.status = (
-            "blueprint_waiting_user"
-            if chapter.blueprint_status != "empty"
-            else "planned"
-        )
+        chapter.status = _fallback_blueprint_chapter_status(chapter)
 
     session.add(chapter)
     return True
+
+
+def recover_interrupted_blueprint_chapters(session: Session) -> int:
+    """恢复没有对应活动 Job 的孤儿“蓝图生成中”章节状态。"""
+    statement = select(Chapter).where(
+        or_(
+            Chapter.blueprint_status == "generating",
+            Chapter.status == "blueprint_generating",
+        )
+    )
+    chapters = list(session.exec(statement).all())
+    recovered = 0
+
+    for chapter in chapters:
+        active_job = get_active_chapter_job(
+            session, chapter.id, BLUEPRINT_GENERATE_JOB_TYPE
+        )
+        if active_job is not None:
+            continue
+
+        changed = False
+        if chapter.blueprint_status == "generating":
+            chapter.blueprint_status = _fallback_blueprint_status(chapter)
+            changed = True
+
+        if chapter.status == "blueprint_generating":
+            chapter.status = _fallback_blueprint_chapter_status(chapter)
+            changed = True
+
+        if changed:
+            session.add(chapter)
+            recovered += 1
+
+    if recovered:
+        session.commit()
+    return recovered
 
 
 def mark_interrupted_jobs(session: Session) -> int:

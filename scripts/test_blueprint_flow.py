@@ -846,7 +846,20 @@ def main() -> None:
             assert recovery_chapter.blueprint_status == "approved"
             assert recovery_chapter.status == "ready_for_draft"
 
-            # 恢复主冒烟流程后续依赖的已批准蓝图和正文状态。
+            # 即使任务记录缺失，启动扫描也应恢复孤儿生成状态。
+            recovery_chapter.blueprint_status = "generating"
+            recovery_chapter.status = "blueprint_generating"
+            db_session.add(recovery_chapter)
+            db_session.commit()
+            recovered_count = (
+                persisted_job_service.recover_interrupted_blueprint_chapters(db_session)
+            )
+            assert recovered_count >= 1
+            db_session.refresh(recovery_chapter)
+            assert recovery_chapter.blueprint_status == "draft"
+            assert recovery_chapter.status == "draft_ready"
+
+            # 恢复主冒烟流程后续依赖的蓝图和正文状态。
             recovery_chapter.blueprint_status = "approved"
             recovery_chapter.status = "draft_ready"
             db_session.add(recovery_chapter)
