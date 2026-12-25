@@ -1406,12 +1406,16 @@ function attachFactBatchJob(jobId) {
         `空正文 ${data.skipped_empty || 0} 章。` +
         (failures.length ? `\n最近失败：\n${failures.slice(-5).join("\n")}` : "");
       const type = data.fatal_error || data.failed ? "error" : data.cancelled ? "warning" : "success";
+      const processedCount = (data.succeeded || 0) + (data.failed || 0);
+      const hasUnfinished = Boolean(
+        data.fatal_error ||
+          (data.failed || 0) > 0 ||
+          (data.cancelled && processedCount < (data.total || 0))
+      );
       setFactBatchProgress(text, type);
       closeFactBatchEventSource();
       setFactBatchIdleUI();
-      setFactBatchRetryVisible(
-        Boolean(data.fatal_error || data.failed > 0 || data.cancelled)
-      );
+      setFactBatchRetryVisible(hasUnfinished);
 
       if (state.currentChapter && state.currentProject?.id === projectId) {
         loadFacts(state.currentChapter.id).catch(() => {});
@@ -1456,15 +1460,15 @@ function attachFactBatchJob(jobId) {
 async function resumeActiveFactBatch() {
   if (state.factBatchRunning || !state.currentProject) return;
   try {
-    for (const status of ["running", "queued"]) {
-      const jobs = await request(
-        `/api/jobs?project_id=${state.currentProject.id}` +
-          `&job_type=chapter_fact_batch&status=${status}&limit=1`
-      );
-      if (jobs.length) {
-        attachFactBatchJob(jobs[0].id);
-        return;
-      }
+    const jobs = await request(
+      `/api/jobs?project_id=${state.currentProject.id}` +
+        "&job_type=chapter_fact_batch&limit=1"
+    );
+    if (!jobs.length) return;
+
+    const latestJob = jobs[0];
+    if (["running", "queued", "failed", "cancelled"].includes(latestJob.status)) {
+      attachFactBatchJob(latestJob.id);
     }
   } catch {
     // 恢复失败不阻塞页面
