@@ -1284,6 +1284,69 @@ def main() -> None:
             assert retained_job is not None
             assert retained_job.chapter_id is None
 
+        restore_chapter = client.post(
+            f"/api/chapters/project/{project_id}",
+            json={"title": "版本恢复测试"},
+        )
+        assert restore_chapter.status_code == 201, restore_chapter.text
+        restore_chapter_id = restore_chapter.json()["id"]
+
+        first_version = client.put(
+            f"/api/chapters/{restore_chapter_id}/content",
+            json={"content_md": "第一版正文。", "label": "第一版"},
+        )
+        assert first_version.status_code == 200, first_version.text
+        first_version_data = first_version.json()
+
+        second_version = client.put(
+            f"/api/chapters/{restore_chapter_id}/content",
+            json={"content_md": "第二版覆盖正文。", "label": "第二版"},
+        )
+        assert second_version.status_code == 200, second_version.text
+
+        lock_restore_chapter = client.put(
+            f"/api/chapters/{restore_chapter_id}/lock",
+            json={"locked": True},
+        )
+        assert lock_restore_chapter.status_code == 200, lock_restore_chapter.text
+        blocked_restore = client.post(
+            f"/api/chapters/{restore_chapter_id}/versions/"
+            f"{first_version_data['id']}/restore"
+        )
+        assert blocked_restore.status_code == 409, blocked_restore.text
+
+        unlock_restore_chapter = client.put(
+            f"/api/chapters/{restore_chapter_id}/lock",
+            json={"locked": False},
+        )
+        assert unlock_restore_chapter.status_code == 200, unlock_restore_chapter.text
+
+        missing_restore = client.post(
+            f"/api/chapters/{restore_chapter_id}/versions/missing-version/restore"
+        )
+        assert missing_restore.status_code == 404, missing_restore.text
+
+        restore_response = client.post(
+            f"/api/chapters/{restore_chapter_id}/versions/"
+            f"{first_version_data['id']}/restore"
+        )
+        assert restore_response.status_code == 200, restore_response.text
+        restored_version = restore_response.json()
+        assert restored_version["version_no"] == 3
+        assert restored_version["kind"] == "manual_save"
+        assert restored_version["label"] == "恢复自 v1"
+        assert restored_version["content_md"] == "第一版正文。"
+
+        restored_content = client.get(f"/api/chapters/{restore_chapter_id}/content")
+        assert restored_content.status_code == 200
+        assert restored_content.json()["content_md"] == "第一版正文。"
+        assert restored_content.json()["version_id"] == restored_version["id"]
+
+        restore_versions = client.get(
+            f"/api/chapters/{restore_chapter_id}/versions"
+        ).json()
+        assert [version["version_no"] for version in restore_versions] == [3, 2, 1]
+
         recap_older = client.post(
             f"/api/chapters/project/{project_id}",
             json={"title": "更早章节回顾"},

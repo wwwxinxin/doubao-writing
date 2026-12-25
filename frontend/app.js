@@ -759,6 +759,7 @@ function resetChapterPanel() {
   $("toggleChapterLockBtn").disabled = true;
   $("toggleChapterLockBtn").textContent = "锁定章节";
   $("saveStatus").textContent = "";
+  resetVersionHistoryUI();
   resetRecapUI();
   resetBlueprintUI();
   resetReviewUI();
@@ -1528,6 +1529,7 @@ async function selectChapter(chapterId) {
   $("saveChapter").disabled = true;
   $("toggleChapterLockBtn").disabled = true;
   $("saveStatus").textContent = "";
+  resetVersionHistoryUI();
   resetBlueprintUI();
   resetReviewUI();
   resetFactUI();
@@ -1583,11 +1585,128 @@ function renderChapterLock() {
   button.disabled = false;
   button.textContent = locked ? "解锁章节" : "锁定章节";
   editor.readOnly = locked;
+  $("toggleVersionsBtn").disabled = false;
   $("saveChapter").disabled =
     locked ||
     editor.disabled ||
     state.draftStreaming ||
     state.fixStreaming;
+}
+
+const VERSION_KIND_LABELS = {
+  manual_save: "手动保存",
+  ai_generated: "AI 正文",
+  ai_fixed: "AI 修复",
+};
+
+function resetVersionHistoryUI() {
+  $("toggleVersionsBtn").disabled = true;
+  $("toggleVersionsBtn").textContent = "历史版本";
+  $("versionHistoryPanel").classList.add("hidden");
+  $("versionHistoryList").innerHTML = "";
+}
+
+async function toggleVersionHistoryPanel() {
+  if (!state.currentChapter) return;
+  const panel = $("versionHistoryPanel");
+  const willOpen = panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !willOpen);
+  if (willOpen) await loadVersionHistory();
+}
+
+async function loadVersionHistory() {
+  const chapter = state.currentChapter;
+  if (!chapter) return;
+
+  const list = $("versionHistoryList");
+  list.innerHTML = '<p class="hint">加载中…</p>';
+  try {
+    const versions = await request(`/api/chapters/${chapter.id}/versions`);
+    const restorable = versions.filter(
+      (version) =>
+        ["manual_save", "ai_generated", "ai_fixed"].includes(version.kind) &&
+        (version.content_md || "").trim()
+    );
+
+    if (!restorable.length) {
+      list.innerHTML = '<p class="hint">暂无可恢复的正文版本。</p>';
+      return;
+    }
+
+    const busy = state.draftStreaming || state.fixStreaming;
+    list.innerHTML = restorable
+      .map((version) => {
+        const isCurrent = version.id === chapter.current_version_id;
+        const disabled = chapter.locked || busy || isCurrent;
+        const detail = [
+          VERSION_KIND_LABELS[version.kind] || version.kind,
+          formatDateTime(version.created_at),
+          `${(version.content_md || "").length.toLocaleString("zh-CN")} 字符`,
+        ].join(" · ");
+        const actionText = isCurrent
+          ? "当前版本"
+          : chapter.locked
+            ? "已锁定"
+            : "恢复为新版本";
+        return `
+          <div class="version-history-item">
+            <div class="version-history-meta">
+              <span class="version-history-title">v${version.version_no} · ${escapeHtml(version.label || "未命名版本")}</span>
+              <span class="version-history-detail">${escapeHtml(detail)}</span>
+            </div>
+            <button
+              class="secondary"
+              type="button"
+              data-restore-version-id="${version.id}"
+              data-restore-version-no="${version.version_no}"
+              ${disabled ? "disabled" : ""}
+            >${actionText}</button>
+          </div>
+        `;
+      })
+      .join("");
+  } catch (error) {
+    list.innerHTML = `<p class="hint">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+async function restoreChapterVersion(versionId, versionNo) {
+  const chapter = state.currentChapter;
+  if (!chapter || !versionId) return;
+  if (!ensureChapterWritable()) return;
+  if (state.draftStreaming || state.fixStreaming) {
+    window.alert("当前章节仍有生成任务，请等待结束或取消后再恢复版本。");
+    return;
+  }
+  if (
+    state.chapterDirty &&
+    !window.confirm("当前编辑器有未保存修改，恢复旧版本会丢弃这些未保存内容。确定继续吗？")
+  ) {
+    return;
+  }
+  if (!window.confirm(`将把 v${versionNo} 的内容复制为一个新的手动保存版本，确定恢复吗？`)) {
+    return;
+  }
+
+  try {
+    const restored = await request(
+      `/api/chapters/${chapter.id}/versions/${versionId}/restore`,
+      { method: "POST" }
+    );
+    clearEditorRecovery(chapter.id);
+    state.chapterDirty = false;
+    await selectChapter(chapter.id);
+    $("versionHistoryPanel").classList.remove("hidden");
+    await loadVersionHistory();
+    setInlineStatus(
+      "saveStatus",
+      `已从 v${versionNo} 恢复并保存为 v${restored.version_no}`,
+      "success"
+    );
+  } catch (error) {
+    window.alert(error.message);
+    await loadVersionHistory();
+  }
 }
 
 function ensureChapterWritable() {
@@ -1623,6 +1742,9 @@ async function toggleChapterLock() {
     renderChapterLock();
     renderBlueprint();
     updateReviewButtons();
+    if (!$("versionHistoryPanel").classList.contains("hidden")) {
+      await loadVersionHistory();
+    }
     setInlineStatus(
       "saveStatus",
       nextLocked ? "章节已锁定，AI 生成和保存已禁用" : "章节已解锁",
@@ -3532,6 +3654,15 @@ $("chapterRecapInput").addEventListener("input", () => {
 });
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("toggleChapterLockBtn").addEventListener("click", toggleChapterLock);
+$("toggleVersionsBtn").addEventListener("click", toggleVersionHistoryPanel);
+$("versionHistoryList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-restore-version-id]");
+  if (!button || button.disabled) return;
+  void restoreChapterVersion(
+    button.dataset.restoreVersionId,
+    button.dataset.restoreVersionNo
+  );
+});
 $("chapterEditor").addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();

@@ -201,6 +201,7 @@
                 <div class="editor-actions">
                   <span id="saveStatus" class="save-status"></span>
                   <button id="toggleChapterLockBtn" class="ghost" type="button" disabled>锁定章节</button>
+                  <button id="toggleVersionsBtn" class="ghost" type="button" disabled>历史版本</button>
                   <button id="toggleRecapBtn" class="ghost" type="button" disabled>章节回顾</button>
                   <button id="generateDraftBtn" class="secondary" type="button" disabled>AI 写正文</button>
                   <button class="stop-generation-btn danger hidden" type="button">停止生成</button>
@@ -214,6 +215,14 @@
                   <button id="restoreEditorRecoveryBtn" class="secondary" type="button">恢复本地草稿</button>
                   <button id="discardEditorRecoveryBtn" class="ghost" type="button">丢弃</button>
                 </div>
+              </div>
+
+              <div id="versionHistoryPanel" class="version-history-panel hidden">
+                <div class="version-history-header">
+                  <strong>历史版本</strong>
+                  <span class="hint">恢复旧稿会复制为新的手动保存版本，不会删除或覆盖已有版本。</span>
+                </div>
+                <div id="versionHistoryList" class="version-history-list"></div>
               </div>
 
               <div id="chapterRecapPanel" class="chapter-recap-panel hidden">

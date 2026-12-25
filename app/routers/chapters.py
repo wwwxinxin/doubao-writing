@@ -1340,3 +1340,73 @@ def list_versions(chapter_id: str, session: Session = Depends(get_session)):
         .order_by(desc(ChapterVersion.version_no))
     )
     return session.exec(statement).all()
+
+
+@router.post(
+    "/{chapter_id}/versions/{version_id}/restore",
+    response_model=ChapterVersionRead,
+)
+def restore_chapter_version(
+    chapter_id: str,
+    version_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+    _ensure_chapter_writable(chapter)
+    _ensure_chapter_not_running(session, chapter_id)
+
+    source_version = session.get(ChapterVersion, version_id)
+    if (
+        source_version is None
+        or source_version.chapter_id != chapter_id
+        or source_version.kind not in review_service.CONTENT_VERSION_KINDS
+        or not (source_version.content_md or "").strip()
+    ):
+        raise HTTPException(status_code=404, detail="没有可恢复的正文版本")
+
+    latest = session.exec(
+        select(ChapterVersion)
+        .where(ChapterVersion.chapter_id == chapter_id)
+        .order_by(desc(ChapterVersion.version_no))
+    ).first()
+    next_version_no = (latest.version_no + 1) if latest else 1
+    content_md = source_version.content_md or ""
+    content_hash = hashlib.sha256(content_md.encode("utf-8")).hexdigest()
+
+    restored_version = ChapterVersion(
+        chapter_id=chapter_id,
+        version_no=next_version_no,
+        parent_version_id=latest.id if latest else None,
+        kind="manual_save",
+        label=f"恢复自 v{source_version.version_no}",
+        content_md=content_md,
+        content_hash=content_hash,
+        source="manual",
+        structured_json=json.dumps(
+            {
+                "generator": "version_restore",
+                "restored_from_version_id": source_version.id,
+                "restored_from_version_no": source_version.version_no,
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+    chapter.word_count = count_words(content_md)
+    chapter.current_version_id = restored_version.id
+    chapter.updated_at = datetime.now(timezone.utc)
+    if chapter.status in {
+        "planned",
+        "blueprint_generating",
+        "blueprint_waiting_user",
+        "ready_for_draft",
+    }:
+        chapter.status = "draft_ready"
+
+    session.add(restored_version)
+    session.add(chapter)
+    session.commit()
+    session.refresh(restored_version)
+    return restored_version
