@@ -32,6 +32,8 @@ const state = {
   recapGenerating: false,
   batchRecapRunning: false,
   batchRecapJobId: null,
+  factBatchRunning: false,
+  factBatchJobId: null,
   outlineLevel: "L1",
   outlines: [],
   currentOutline: null,
@@ -63,6 +65,7 @@ const state = {
 
 let blueprintPollTimer = null;
 let batchRecapEventSource = null;
+let factBatchEventSource = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -731,6 +734,7 @@ async function selectProject(projectId) {
   resetEditorRecoverySession();
   resetManuscriptPreview();
   resetBatchRecapUI();
+  resetFactBatchUI();
 
   if (!state.currentProject) return;
 
@@ -804,6 +808,13 @@ async function loadChapters() {
     $("batchRecapBtn").classList.remove("danger");
     $("batchRecapOverwrite").disabled = false;
     void resumeActiveBatchRecap();
+  }
+  if (!state.factBatchRunning) {
+    $("batchExtractFactsBtn").disabled = false;
+    $("batchExtractFactsBtn").textContent = "批量提取事实";
+    $("batchExtractFactsBtn").classList.remove("danger");
+    $("batchFactOverwrite").disabled = false;
+    void resumeActiveFactBatch();
   }
 }
 
@@ -1275,6 +1286,226 @@ async function batchGenerateRecaps() {
       await resumeActiveBatchRecap();
     } else {
       window.alert(error.message || "创建批量任务失败");
+    }
+  }
+}
+
+function setFactBatchProgress(text, type = "") {
+  const panel = $("factBatchProgress");
+  panel.className = `batch-recap-progress${type ? ` ${type}` : ""}`;
+  panel.textContent = text;
+}
+
+function closeFactBatchEventSource() {
+  if (factBatchEventSource) {
+    factBatchEventSource.close();
+    factBatchEventSource = null;
+  }
+}
+
+function resetFactBatchUI() {
+  closeFactBatchEventSource();
+  state.factBatchRunning = false;
+  state.factBatchJobId = null;
+
+  const button = $("batchExtractFactsBtn");
+  button.disabled = !state.currentProject;
+  button.textContent = "批量提取事实";
+  button.classList.remove("danger");
+  $("batchFactOverwrite").disabled = !state.currentProject;
+
+  const panel = $("factBatchProgress");
+  panel.className = "batch-recap-progress hidden";
+  panel.textContent = "";
+}
+
+function setFactBatchRunningUI(jobId) {
+  state.factBatchRunning = true;
+  state.factBatchJobId = jobId;
+  const button = $("batchExtractFactsBtn");
+  button.disabled = false;
+  button.textContent = "停止提取";
+  button.classList.add("danger");
+  $("batchFactOverwrite").disabled = true;
+}
+
+function setFactBatchIdleUI() {
+  state.factBatchRunning = false;
+  state.factBatchJobId = null;
+  const button = $("batchExtractFactsBtn");
+  button.disabled = !state.currentProject;
+  button.textContent = "批量提取事实";
+  button.classList.remove("danger");
+  $("batchFactOverwrite").disabled = !state.currentProject;
+}
+
+function attachFactBatchJob(jobId) {
+  if (!jobId) return;
+  if (state.factBatchJobId === jobId && factBatchEventSource) return;
+
+  closeFactBatchEventSource();
+  setFactBatchRunningUI(jobId);
+
+  const projectId = state.currentProject?.id;
+  const failures = [];
+  let total = 0;
+  let processed = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let createdFacts = 0;
+  let receivedDone = false;
+
+  setFactBatchProgress("正在连接批量事实提取任务…");
+  const eventSource = new EventSource(`/api/jobs/${jobId}/events`);
+  factBatchEventSource = eventSource;
+
+  const handleEvent = (eventName, data) => {
+    if (eventName === "start") {
+      total = data.total || 0;
+      const skipText = data.overwrite
+        ? `空正文跳过 ${data.skipped_empty || 0} 章。`
+        : `跳过已提取 ${data.skipped_existing || 0} 章、无正文 ${data.skipped_empty || 0} 章。`;
+      setFactBatchProgress(`开始处理 ${total} 章；${skipText}`);
+    }
+
+    if (eventName === "progress") {
+      const label = `第 ${data.chapter_no} 章《${data.title || "未命名"}》`;
+      if (data.status === "running") {
+        setFactBatchProgress(`正在提取 ${data.index}/${data.total}：${label}`);
+      } else if (data.status === "succeeded") {
+        processed += 1;
+        succeeded += 1;
+        createdFacts += data.facts_created || 0;
+        setFactBatchProgress(
+          `进度 ${processed}/${total} · 成功 ${succeeded} 章 · 新增 ${createdFacts} 条事实，失败 ${failed} 章。`
+        );
+      } else if (data.status === "failed") {
+        processed += 1;
+        failed += 1;
+        failures.push(`${label}：${data.error || "未知错误"}`);
+        setFactBatchProgress(
+          `进度 ${processed}/${total} · 成功 ${succeeded} 章，失败 ${failed} 章。`,
+          "error"
+        );
+      }
+    }
+
+    if (eventName === "done") {
+      receivedDone = true;
+      const prefix = data.cancelled ? "任务已停止：" : "批量事实提取完成：";
+      const text =
+        `${prefix}成功 ${data.succeeded || 0} 章，新增 ${data.created_facts || 0} 条，` +
+        `失败 ${data.failed || 0} 章；跳过已提取 ${data.skipped_existing || 0} 章、` +
+        `空正文 ${data.skipped_empty || 0} 章。` +
+        (failures.length ? `\n最近失败：\n${failures.slice(-5).join("\n")}` : "");
+      const type = data.fatal_error || data.failed ? "error" : data.cancelled ? "warning" : "success";
+      setFactBatchProgress(text, type);
+      closeFactBatchEventSource();
+      setFactBatchIdleUI();
+
+      if (state.currentChapter && state.currentProject?.id === projectId) {
+        loadFacts(state.currentChapter.id).catch(() => {});
+        refreshOverviewIfOpen();
+      }
+    }
+  };
+
+  for (const eventName of ["start", "progress", "done"]) {
+    eventSource.addEventListener(eventName, (event) => {
+      try {
+        handleEvent(eventName, JSON.parse(event.data));
+      } catch {
+        // 忽略不完整事件
+      }
+    });
+  }
+
+  eventSource.addEventListener("end", (event) => {
+    if (receivedDone) return;
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      // 使用默认中断提示
+    }
+    setFactBatchProgress(
+      data.error_message || "批量事实提取任务已中断，可稍后重新发起。",
+      "error"
+    );
+    closeFactBatchEventSource();
+    setFactBatchIdleUI();
+  });
+
+  eventSource.onerror = () => {
+    if (eventSource.readyState === EventSource.CLOSED) return;
+    setFactBatchProgress("连接中断，浏览器正在自动重连并回放进度…", "warning");
+  };
+}
+
+async function resumeActiveFactBatch() {
+  if (state.factBatchRunning || !state.currentProject) return;
+  try {
+    for (const status of ["running", "queued"]) {
+      const jobs = await request(
+        `/api/jobs?project_id=${state.currentProject.id}` +
+          `&job_type=chapter_fact_batch&status=${status}&limit=1`
+      );
+      if (jobs.length) {
+        attachFactBatchJob(jobs[0].id);
+        return;
+      }
+    }
+  } catch {
+    // 恢复失败不阻塞页面
+  }
+}
+
+async function cancelFactBatch() {
+  if (!state.factBatchJobId) return;
+  const button = $("batchExtractFactsBtn");
+  button.disabled = true;
+  button.textContent = "正在停止…";
+  try {
+    await request(`/api/jobs/${state.factBatchJobId}/cancel`, { method: "POST" });
+  } catch (error) {
+    window.alert(error.message || "停止任务失败");
+    button.disabled = false;
+    button.textContent = "停止提取";
+  }
+}
+
+async function batchExtractFacts() {
+  if (state.factBatchRunning) {
+    await cancelFactBatch();
+    return;
+  }
+  if (!state.currentProject) {
+    window.alert("请先选择项目。");
+    return;
+  }
+
+  const overwrite = $("batchFactOverwrite").checked;
+  const message = overwrite
+    ? "将重新扫描有正文的章节并调用模型提取事实。\n\n已确认、已忽略和人工事实不会被覆盖，重复内容会自动去重；最多处理 100 章。确定开始吗？"
+    : "将按章节顺序为尚未提取过 AI 事实的正文章节批量提取事实，最多处理 100 章。确定开始吗？";
+
+  if (!window.confirm(message)) return;
+
+  try {
+    const params = new URLSearchParams({
+      overwrite: String(overwrite),
+      limit: "100",
+    });
+    const job = await request(
+      `/api/projects/${state.currentProject.id}/facts/extract-batch?${params}`,
+      { method: "POST" }
+    );
+    attachFactBatchJob(job.id);
+  } catch (error) {
+    if (String(error.message || "").includes("已有正在执行")) {
+      await resumeActiveFactBatch();
+    } else {
+      window.alert(error.message || "创建批量事实提取任务失败");
     }
   }
 }
@@ -2052,6 +2283,7 @@ const JOB_TYPE_TEXT = {
   fix_generate: "审稿修复",
   auto_fix_generate: "自动审稿修复",
   chapter_recap_batch: "批量章节回顾",
+  chapter_fact_batch: "批量事实提取",
 };
 
 const JOB_STATUS_TEXT = {
@@ -3921,6 +4153,7 @@ $("cancelReviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("fixDraftBtn").addEventListener("click", fixDraft);
 $("autoFixDraftBtn").addEventListener("click", runAutoFixLoop);
 $("extractFactsBtn").addEventListener("click", extractFacts);
+$("batchExtractFactsBtn").addEventListener("click", batchExtractFacts);
 $("addFactBtn").addEventListener("click", () => openManualFactForm());
 $("manualFactForm").addEventListener("submit", submitManualFactForm);
 $("cancelManualFactBtn").addEventListener("click", closeManualFactForm);

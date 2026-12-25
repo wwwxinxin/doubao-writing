@@ -347,8 +347,14 @@
                   <button id="continuityOverviewBtn" class="ghost" type="button">状态/伏笔总览</button>
                   <button id="addFactBtn" class="secondary" type="button" disabled>新增事实</button>
                   <button id="extractFactsBtn" class="secondary" type="button" disabled>提取本章事实</button>
+                  <label class="batch-recap-overwrite" title="勾选后会重新调用模型扫描已有 AI 事实的章节；已确认、已忽略和人工事实不会被覆盖">
+                    <input id="batchFactOverwrite" type="checkbox" disabled />
+                    重跑已有
+                  </label>
+                  <button id="batchExtractFactsBtn" class="ghost" type="button" disabled>批量提取事实</button>
                 </div>
               </div>
+              <div id="factBatchProgress" class="batch-recap-progress hidden"></div>
 
               <div id="continuityPanel" class="review-panel continuity-panel hidden">
                 <div id="contextBudgetInfo" class="continuity-meta context-budget-info"></div>

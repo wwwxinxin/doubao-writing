@@ -13,6 +13,7 @@ from app.schemas import JobRead
 from app.services import (
     batch_recap_service,
     blueprint_service,
+    fact_batch_service,
     job_control,
     job_service,
 )
@@ -262,7 +263,11 @@ def cancel_job(job_id: str, session: Session = Depends(get_session)) -> Job:
         raise HTTPException(status_code=404, detail="任务不存在")
 
     if job.status == "running":
-        if job.job_type == batch_recap_service.BATCH_RECAP_JOB_TYPE:
+        cancellable_batch_types = {
+            batch_recap_service.BATCH_RECAP_JOB_TYPE,
+            fact_batch_service.BATCH_FACT_JOB_TYPE,
+        }
+        if job.job_type in cancellable_batch_types:
             if job_control.request_cancel(job.id):
                 job.stage_message = "正在停止，将在当前章节结束后退出"
                 session.add(job)
