@@ -2,28 +2,74 @@ from __future__ import annotations
 
 import httpx
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, field_validator
 
 from app.config import settings
 from app.llm.gateway import ModelNotConfiguredError, llm_gateway
+from app.services import model_config_service
 
 router = APIRouter()
 
 
+class ModelConfigUpdate(BaseModel):
+    api_key: str | None = Field(default=None, max_length=500)
+    base_url: str = Field(min_length=8, max_length=500)
+    model: str = Field(min_length=1, max_length=200)
+    timeout: int = Field(default=120, ge=5, le=600)
+
+    @field_validator("api_key", "base_url", "model")
+    @classmethod
+    def strip_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        value = value.rstrip("/")
+        if not (value.startswith("http://") or value.startswith("https://")):
+            raise ValueError("Base URL 必须以 http:// 或 https:// 开头")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        if not value:
+            raise ValueError("模型名称不能为空")
+        return value
+
+
 @router.get("/status")
 def model_status():
-    return {
-        "configured": bool(settings.openai_api_key and settings.default_model),
-        "base_url": settings.openai_base_url,
-        "model": settings.default_model or None,
-    }
+    return model_config_service.get_config_status()
+
+
+@router.put("/config")
+def update_model_config(payload: ModelConfigUpdate):
+    try:
+        return model_config_service.save_config(
+            api_key=payload.api_key or None,
+            base_url=payload.base_url,
+            model=payload.model,
+            timeout=payload.timeout,
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"写入 .env 失败：{exc}") from exc
 
 
 @router.post("/test")
 async def test_model():
     if not settings.openai_api_key:
-        raise HTTPException(status_code=400, detail="未配置 OPENAI_API_KEY，请先复制 .env.example 为 .env 并填写密钥。")
+        raise HTTPException(
+            status_code=400,
+            detail="未配置 API Key，请点击“模型设置”填写，或在 .env 中配置 OPENAI_API_KEY。",
+        )
     if not settings.default_model:
-        raise HTTPException(status_code=400, detail="未配置 DEFAULT_MODEL，请在 .env 中填写模型名称。")
+        raise HTTPException(
+            status_code=400,
+            detail="未配置模型名称，请点击“模型设置”填写 DEFAULT_MODEL。",
+        )
 
     try:
         content, usage = await llm_gateway.chat(

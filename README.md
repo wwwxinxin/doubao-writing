@@ -7,7 +7,7 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 - FastAPI 本地后端；
 - SQLite 数据库与自动建表；
 - 项目、大纲、章节、章节版本、异步任务、模型 Trace 数据模型；
-- 模型连通性测试接口；
+- 应用内模型配置、`.env` 持久化、运行时热更新与连通性测试；
 - L1 总纲 AI 生成、版本列表、编辑保存、批准锁定；
 - L2 卷纲生成与批准，且强制依赖已批准 L1；
 - 章节规划生成、批准，并安全同步到章节列表；
@@ -99,7 +99,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 
 ## 模型配置
 
-复制环境变量模板：
+可直接点击顶栏“模型设置”，填写 OpenAI 兼容接口地址、模型名、API Key 和超时时间。保存后会写入本机 `.env` 并在当前运行中热更新，无需重启；API Key 不会明文回显，编辑时留空表示保留原密钥。也可以手动复制环境变量模板：
 
 ```powershell
 Copy-Item .env.example .env
@@ -111,7 +111,10 @@ Copy-Item .env.example .env
 OPENAI_API_KEY=你的密钥
 OPENAI_BASE_URL=兼容接口地址
 DEFAULT_MODEL=模型名称
+MODEL_TIMEOUT=120
 ```
+
+若系统环境变量中已存在同名配置，其优先级高于 `.env`，界面会提示存在环境变量覆盖。模型密钥只保存在本机 `.env`，不会进入 JSON 备份或 Markdown 导出。
 
 未配置模型时，项目管理和章节编辑功能仍可使用，AI 生成接口会返回“模型未配置”。
 

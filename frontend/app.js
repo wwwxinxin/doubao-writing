@@ -139,12 +139,119 @@ async function testModel() {
     const result = await request("/api/model/test", { method: "POST" });
     setStatus("modelStatus", `模型可用：${result.model}`, "");
     window.alert(`模型连接成功。\n回复：${result.reply || "pong"}`);
+    return true;
   } catch (error) {
     setStatus("modelStatus", "模型不可用", "error");
     window.alert(error.message);
+    return false;
   } finally {
     button.disabled = false;
     button.textContent = "测试模型";
+  }
+}
+
+function setModelConfigHint(text, type = "") {
+  const hint = $("modelConfigHint");
+  hint.textContent = text;
+  hint.style.color = type === "error" ? "#b91c1c" : "";
+}
+
+async function openModelSettings() {
+  const modal = $("modelSettingsModal");
+  modal.classList.remove("hidden");
+  setModelConfigHint("正在读取本地配置…");
+  $("modelApiKeyInput").value = "";
+
+  try {
+    const config = await request("/api/model/status");
+    $("modelBaseUrlInput").value = config.base_url || "";
+    $("modelNameInput").value = config.model || "";
+    $("modelTimeoutInput").value = config.timeout || 120;
+    $("modelApiKeyInput").placeholder = config.has_api_key
+      ? `已保存 ${config.api_key_masked || ""}；留空表示不修改`
+      : "请输入 API Key";
+
+    const overrideNames = {
+      api_key: "API Key",
+      base_url: "Base URL",
+      model: "模型名",
+      timeout: "超时时间",
+    };
+    const overridden = Object.entries(config.env_overrides || {})
+      .filter(([, active]) => active)
+      .map(([key]) => overrideNames[key] || key);
+
+    setModelConfigHint(
+      overridden.length
+        ? `检测到系统环境变量覆盖：${overridden.join("、")}。当前运行会使用刚保存的配置，但重启后环境变量仍可能覆盖 .env。`
+        : `配置保存在本机：${config.env_path || ".env"}`
+    );
+  } catch (error) {
+    setModelConfigHint(error.message || "读取模型配置失败。", "error");
+  }
+}
+
+function closeModelSettings() {
+  $("modelSettingsModal").classList.add("hidden");
+}
+
+async function saveModelConfig({ andTest = false } = {}) {
+  const baseUrl = $("modelBaseUrlInput").value.trim();
+  const model = $("modelNameInput").value.trim();
+  const apiKey = $("modelApiKeyInput").value.trim();
+  const timeout = Number($("modelTimeoutInput").value);
+
+  if (!baseUrl || !/^https?:\/\//.test(baseUrl)) {
+    setModelConfigHint("Base URL 必须以 http:// 或 https:// 开头。", "error");
+    return;
+  }
+  if (!model) {
+    setModelConfigHint("请填写模型名称。", "error");
+    return;
+  }
+  if (!Number.isInteger(timeout) || timeout < 5 || timeout > 600) {
+    setModelConfigHint("超时时间需为 5–600 秒之间的整数。", "error");
+    return;
+  }
+
+  const payload = { base_url: baseUrl, model, timeout };
+  if (apiKey) payload.api_key = apiKey;
+
+  const saveButton = $("saveModelConfigBtn");
+  const testButton = $("saveTestModelConfigBtn");
+  saveButton.disabled = true;
+  testButton.disabled = true;
+  setModelConfigHint("正在保存配置…");
+
+  try {
+    const config = await request("/api/model/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+
+    $("modelApiKeyInput").value = "";
+    $("modelApiKeyInput").placeholder = config.has_api_key
+      ? `已保存 ${config.api_key_masked || ""}；留空表示不修改`
+      : "请输入 API Key";
+    setStatus(
+      "modelStatus",
+      config.configured ? `模型：${config.model}` : "未配置模型",
+      config.configured ? "" : "muted"
+    );
+    setModelConfigHint("配置已保存并在当前运行中生效。");
+
+    if (andTest) {
+      const ok = await testModel();
+      if (ok) closeModelSettings();
+    } else {
+      window.alert("模型配置已保存。");
+      closeModelSettings();
+    }
+  } catch (error) {
+    setModelConfigHint(error.message || "保存模型配置失败。", "error");
+  } finally {
+    saveButton.disabled = false;
+    testButton.disabled = false;
   }
 }
 
@@ -2823,6 +2930,15 @@ $("chapterEditor").addEventListener("input", () => {
 $("tabOutline").addEventListener("click", () => switchTab("outline"));
 $("tabWriting").addEventListener("click", () => switchTab("writing"));
 $("testModelBtn").addEventListener("click", testModel);
+$("modelSettingsBtn").addEventListener("click", openModelSettings);
+$("closeModelSettingsBtn").addEventListener("click", closeModelSettings);
+$("saveModelConfigBtn").addEventListener("click", () => saveModelConfig());
+$("saveTestModelConfigBtn").addEventListener("click", () =>
+  saveModelConfig({ andTest: true })
+);
+$("modelSettingsModal").addEventListener("click", (event) => {
+  if (event.target === $("modelSettingsModal")) closeModelSettings();
+});
 $("generateOutlineBtn").addEventListener("click", generateOutline);
 $("saveOutlineBtn").addEventListener("click", saveOutline);
 $("approveOutlineBtn").addEventListener("click", approveOutline);

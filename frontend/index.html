@@ -19,6 +19,7 @@
       <div class="status-group">
         <span id="apiStatus" class="badge">检查服务中…</span>
         <span id="modelStatus" class="badge muted">模型检查中…</span>
+        <button id="modelSettingsBtn" class="badge-button" type="button">模型设置</button>
         <button id="testModelBtn" class="badge-button" type="button">测试模型</button>
       </div>
     </header>
@@ -375,6 +376,39 @@
         </div>
       </section>
     </main>
+
+    <div id="modelSettingsModal" class="modal-overlay hidden">
+      <div class="modal-card model-settings-card">
+        <div class="modal-head">
+          <h3>模型设置</h3>
+          <button id="closeModelSettingsBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">
+          配置 OpenAI 兼容接口。密钥仅保存在本机项目目录的 <code>.env</code>，不会进入 JSON 备份。
+        </p>
+        <label>
+          API Base URL
+          <input id="modelBaseUrlInput" placeholder="https://api.openai.com/v1" />
+        </label>
+        <label>
+          模型名称
+          <input id="modelNameInput" placeholder="例如：gpt-4o-mini、deepseek-chat" />
+        </label>
+        <label>
+          API Key
+          <input id="modelApiKeyInput" type="password" autocomplete="off" placeholder="已保存；留空表示不修改" />
+        </label>
+        <label>
+          超时时间（秒）
+          <input id="modelTimeoutInput" type="number" min="5" max="600" step="5" />
+        </label>
+        <div id="modelConfigHint" class="hint"></div>
+        <div class="modal-actions">
+          <button id="saveModelConfigBtn" class="secondary" type="button">保存配置</button>
+          <button id="saveTestModelConfigBtn" class="primary" type="button">保存并测试</button>
+        </div>
+      </div>
+    </div>
 
     <script src="/app.js"></script>
   </body>
