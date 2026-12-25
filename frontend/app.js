@@ -1854,6 +1854,10 @@ function renderJobEventRecords(events) {
   return events
     .map((event) => {
       const summary = summarizeJobEvent(event);
+      const hasData = event.data && Object.keys(event.data).length > 0;
+      const rawData = hasData
+        ? escapeHtml(JSON.stringify(event.data, null, 2))
+        : "";
       return `
         <div class="job-event-item">
           <div class="job-event-head">
@@ -1861,6 +1865,12 @@ function renderJobEventRecords(events) {
             <span class="job-event-time">#${event.sequence} · ${formatDateTime(event.created_at)}</span>
           </div>
           ${summary ? `<p class="job-event-message">${escapeHtml(summary)}</p>` : ""}
+          ${hasData ? `
+            <details class="job-event-details">
+              <summary>原始数据</summary>
+              <pre>${rawData}</pre>
+            </details>
+          ` : ""}
         </div>
       `;
     })
@@ -1967,6 +1977,7 @@ function renderJobHistory() {
         ${recoveryHint ? `<p class="job-history-message job-recovery-hint">${escapeHtml(recoveryHint)}</p>` : ""}
         <div class="job-history-meta">
           ${escapeHtml(timeText)} · 尝试 ${job.attempts || 0}/${job.max_attempts || 3}
+          ${job.error_code ? ` · <code class="job-error-code">${escapeHtml(job.error_code)}</code>` : ""}
         </div>
         ${actions.length ? `<div class="job-history-actions">${actions.join("")}</div>` : ""}
         <div class="job-event-list hidden"></div>

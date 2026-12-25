@@ -787,6 +787,40 @@ button:disabled {
   font-size: 12px;
 }
 
+.job-event-details {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.job-event-details summary {
+  cursor: pointer;
+  color: #6366f1;
+  user-select: none;
+}
+
+.job-event-details pre {
+  margin: 6px 0 2px;
+  padding: 7px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  color: #374151;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.job-error-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  color: #6b7280;
+  font-size: 11px;
+}
+
 .blueprint-actions {
   display: flex;
   gap: 8px;
