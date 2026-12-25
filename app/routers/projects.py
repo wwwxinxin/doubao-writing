@@ -16,6 +16,8 @@ from app.schemas import (
     ProjectUpdate,
     ReviewConfigRead,
     ReviewConfigUpdate,
+    ReverseAnalysisReportRead,
+    ReverseAnalysisReportSummary,
     ReverseAnalysisResponse,
 )
 from app.services import (
@@ -266,6 +268,58 @@ async def generate_reverse_analysis(
         return await reverse_analysis_service.generate_reverse_analysis(session, project)
     except reverse_analysis_service.ReverseAnalysisError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get(
+    "/{project_id}/reverse-analysis/reports",
+    response_model=list[ReverseAnalysisReportSummary],
+)
+def list_reverse_analysis_reports(
+    project_id: str,
+    session: Session = Depends(get_session),
+):
+    if not session.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    reports = reverse_analysis_service.list_reports(session, project_id)
+    return [
+        reverse_analysis_service.report_to_dict(report, include_content=False)
+        for report in reports
+    ]
+
+
+@router.get(
+    "/{project_id}/reverse-analysis/reports/{report_id}",
+    response_model=ReverseAnalysisReportRead,
+)
+def get_reverse_analysis_report(
+    project_id: str,
+    report_id: str,
+    session: Session = Depends(get_session),
+):
+    if not session.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    report = reverse_analysis_service.get_report(session, project_id, report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="拆书报告不存在")
+    return reverse_analysis_service.report_to_dict(report)
+
+
+@router.delete(
+    "/{project_id}/reverse-analysis/reports/{report_id}",
+    status_code=204,
+)
+def delete_reverse_analysis_report(
+    project_id: str,
+    report_id: str,
+    session: Session = Depends(get_session),
+):
+    if not session.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    report = reverse_analysis_service.get_report(session, project_id, report_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="拆书报告不存在")
+    reverse_analysis_service.delete_report(session, report)
+    return Response(status_code=204)
 
 
 @router.patch("/{project_id}", response_model=ProjectRead)

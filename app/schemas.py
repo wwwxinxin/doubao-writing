@@ -55,10 +55,18 @@ class ProjectRead(BaseModel):
     updated_at: datetime
 
 
-class ReverseAnalysisResponse(BaseModel):
-    markdown: str
+class ReverseAnalysisReportSummary(BaseModel):
+    id: str
     prompt_version: str
-    stats: dict[str, int]
+    stats: dict[str, int] = {}
+    created_at: datetime
+
+
+class ReverseAnalysisReportRead(ReverseAnalysisReportSummary):
+    markdown: str
+
+
+class ReverseAnalysisResponse(ReverseAnalysisReportRead):
     usage: dict[str, Any] = {}
 
 

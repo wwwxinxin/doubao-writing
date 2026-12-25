@@ -22,11 +22,13 @@ for suffix in ("-wal", "-shm"):
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB.as_posix()}"
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlmodel import Session, SQLModel  # noqa: E402
+from sqlmodel import Session, SQLModel, select  # noqa: E402
 
 from app.database import engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Chapter, Project  # noqa: E402
+from app.models import Chapter, Project, ReverseAnalysisReport  # noqa: E402
+from app.services.export_service import build_full_export  # noqa: E402
+from app.services.import_service import import_full_export  # noqa: E402
 
 
 async def fake_chat(messages, **kwargs):
@@ -81,6 +83,42 @@ def main() -> None:
         assert data["stats"]["chapter_count"] == 1
         assert data["stats"]["recap_count"] == 1
         assert data["usage"]["total_tokens"] == 409
+        report_id = data["id"]
+
+        listing = client.get(f"/api/projects/{ready_id}/reverse-analysis/reports")
+        assert listing.status_code == 200, listing.text
+        summaries = listing.json()
+        assert len(summaries) == 1
+        assert summaries[0]["id"] == report_id
+        assert "markdown" not in summaries[0]
+
+        detail = client.get(
+            f"/api/projects/{ready_id}/reverse-analysis/reports/{report_id}"
+        )
+        assert detail.status_code == 200, detail.text
+        assert "反向拆书报告" in detail.json()["markdown"]
+
+        with Session(engine) as session:
+            project = session.get(Project, ready_id)
+            backup = build_full_export(session, project)
+            assert len(backup["reverse_analysis_reports"]) == 1
+
+            imported = import_full_export(session, backup)
+            assert imported["counts"]["reverse_analysis_reports"] == 1
+            imported_report = session.exec(
+                select(ReverseAnalysisReport).where(
+                    ReverseAnalysisReport.project_id == imported["project"].id
+                )
+            ).one()
+            assert "废弃地铁站" in imported_report.content_md
+            assert imported_report.prompt_version == "reverse_analysis_v1"
+
+        deleted = client.delete(
+            f"/api/projects/{ready_id}/reverse-analysis/reports/{report_id}"
+        )
+        assert deleted.status_code == 204, deleted.text
+        after_delete = client.get(f"/api/projects/{ready_id}/reverse-analysis/reports")
+        assert after_delete.json() == []
 
     print("reverse analysis flow smoke test passed")
 

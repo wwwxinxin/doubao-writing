@@ -14,6 +14,7 @@ from app.models import (
     ModelTrace,
     Outline,
     Project,
+    ReverseAnalysisReport,
     new_id,
 )
 from app.services.export_service import EXPORT_FORMAT, EXPORT_VERSION
@@ -64,6 +65,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     job_rows = _rows(payload, "jobs")
     job_event_rows = _rows(payload, "job_events")
     trace_rows = _rows(payload, "model_traces")
+    reverse_report_rows = _rows(payload, "reverse_analysis_reports")
 
     old_project_id = str(project_row["id"])
     new_project_id = new_id()
@@ -229,6 +231,15 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             )
         )
 
+    for row in reverse_report_rows:
+        objects.append(
+            _instantiate(
+                ReverseAnalysisReport,
+                row,
+                {"id": new_id(), "project_id": new_project_id},
+            )
+        )
+
     try:
         session.add_all(objects)
         session.commit()
@@ -248,5 +259,6 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "jobs": len(job_rows),
             "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),
+            "reverse_analysis_reports": len(reverse_report_rows),
         },
     }

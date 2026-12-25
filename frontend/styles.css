@@ -1525,6 +1525,32 @@ button:disabled {
   width: min(900px, 100%);
 }
 
+.reverse-analysis-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.reverse-analysis-toolbar label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.reverse-analysis-toolbar select {
+  width: 100%;
+}
+
+.reverse-analysis-toolbar .danger {
+  color: #b91c1c;
+}
+
 .reverse-analysis-content {
   max-height: 62vh;
   overflow: auto;

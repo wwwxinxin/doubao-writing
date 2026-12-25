@@ -459,11 +459,20 @@
           <h3>AI 反向拆书报告</h3>
           <button id="closeReverseAnalysisBtn" class="ghost" type="button">关闭</button>
         </div>
+        <div class="reverse-analysis-toolbar">
+          <label>
+            历史报告
+            <select id="reverseAnalysisHistorySelect" disabled>
+              <option value="">暂无报告</option>
+            </select>
+          </label>
+          <button id="deleteReverseAnalysisReportBtn" class="ghost danger" type="button" disabled>删除当前报告</button>
+        </div>
         <p id="reverseAnalysisMeta" class="hint"></p>
-        <pre id="reverseAnalysisContent" class="reverse-analysis-content">正在聚合章节回顾、事实和伏笔资料…</pre>
+        <pre id="reverseAnalysisContent" class="reverse-analysis-content">点击“生成新报告”后，将基于章节回顾、事实和伏笔资料生成分析。</pre>
         <div class="modal-actions">
           <button id="downloadReverseAnalysisReportBtn" class="secondary" type="button" disabled>下载 Markdown</button>
-          <button id="regenerateReverseAnalysisBtn" class="primary" type="button">重新生成</button>
+          <button id="regenerateReverseAnalysisBtn" class="primary" type="button">生成新报告</button>
         </div>
       </div>
     </div>

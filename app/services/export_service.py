@@ -17,6 +17,7 @@ from app.models import (
     ModelTrace,
     Outline,
     Project,
+    ReverseAnalysisReport,
 )
 from app.services.fact_service import build_continuity_overview
 from app.services.review_service import (
@@ -106,6 +107,11 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(ModelTrace.project_id == project.id)
         .order_by(ModelTrace.created_at.asc())
     ).all()
+    reverse_reports = session.exec(
+        select(ReverseAnalysisReport)
+        .where(ReverseAnalysisReport.project_id == project.id)
+        .order_by(ReverseAnalysisReport.created_at.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -120,6 +126,7 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "jobs": _jsonable_rows(jobs),
         "job_events": _jsonable_rows(job_events),
         "model_traces": _jsonable_rows(traces),
+        "reverse_analysis_reports": _jsonable_rows(reverse_reports),
     }
 
 

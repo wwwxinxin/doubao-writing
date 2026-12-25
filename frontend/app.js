@@ -63,6 +63,8 @@ const state = {
   overviewOpen: false,
   reverseAnalysisLoading: false,
   reverseAnalysisMarkdown: "",
+  reverseAnalysisReportId: "",
+  reverseAnalysisReports: [],
 };
 
 let blueprintPollTimer = null;
@@ -685,20 +687,111 @@ function downloadReverseAnalysisExport() {
   link.remove();
 }
 
+function reverseAnalysisStatsText(stats = {}) {
+  return (
+    `基于 ${stats.chapter_count || 0} 章、${stats.recap_count || 0} 条回顾、` +
+    `${stats.summary_count || 0} 条规划摘要、${stats.foreshadow_count || 0} 条伏笔生成。`
+  );
+}
+
+function renderReverseAnalysisHistory(selectedId = "") {
+  const select = $("reverseAnalysisHistorySelect");
+  const reports = state.reverseAnalysisReports || [];
+  select.innerHTML = "";
+
+  if (!reports.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "暂无报告";
+    select.appendChild(option);
+    select.disabled = true;
+  } else {
+    for (const report of reports) {
+      const option = document.createElement("option");
+      option.value = report.id;
+      option.textContent = formatDateTime(report.created_at);
+      select.appendChild(option);
+    }
+    select.value = selectedId || reports[0].id;
+    select.disabled = state.reverseAnalysisLoading;
+  }
+
+  $("deleteReverseAnalysisReportBtn").disabled =
+    state.reverseAnalysisLoading || !state.reverseAnalysisReportId;
+}
+
+function resetReverseAnalysisView(message) {
+  state.reverseAnalysisReportId = "";
+  state.reverseAnalysisMarkdown = "";
+  $("reverseAnalysisMeta").textContent = "";
+  $("reverseAnalysisContent").textContent = message;
+  $("downloadReverseAnalysisReportBtn").disabled = true;
+  renderReverseAnalysisHistory();
+}
+
+function applyReverseAnalysisReport(report) {
+  state.reverseAnalysisReportId = report.id;
+  state.reverseAnalysisMarkdown = report.markdown || "";
+  $("reverseAnalysisMeta").textContent =
+    `${formatDateTime(report.created_at)} · ${reverseAnalysisStatsText(report.stats)}`;
+  $("reverseAnalysisContent").textContent = state.reverseAnalysisMarkdown;
+  $("downloadReverseAnalysisReportBtn").disabled = !state.reverseAnalysisMarkdown;
+  renderReverseAnalysisHistory(report.id);
+}
+
 function setReverseAnalysisLoading(loading) {
   state.reverseAnalysisLoading = loading;
   $("generateReverseAnalysisBtn").disabled = loading || !state.currentProject;
   $("regenerateReverseAnalysisBtn").disabled = loading || !state.currentProject;
   $("closeReverseAnalysisBtn").disabled = false;
-  if (loading) {
-    $("downloadReverseAnalysisReportBtn").disabled = true;
-  } else {
-    $("downloadReverseAnalysisReportBtn").disabled = !state.reverseAnalysisMarkdown;
-  }
+  $("reverseAnalysisHistorySelect").disabled =
+    loading || !(state.reverseAnalysisReports || []).length;
+  $("deleteReverseAnalysisReportBtn").disabled =
+    loading || !state.reverseAnalysisReportId;
+  $("downloadReverseAnalysisReportBtn").disabled =
+    loading || !state.reverseAnalysisMarkdown;
 }
 
-function openReverseAnalysisModal() {
+async function refreshReverseAnalysisHistory(selectedId = "") {
+  if (!state.currentProject) return;
+  const reports = await request(
+    `/api/projects/${state.currentProject.id}/reverse-analysis/reports`,
+  );
+  state.reverseAnalysisReports = Array.isArray(reports) ? reports : [];
+  renderReverseAnalysisHistory(selectedId || state.reverseAnalysisReportId);
+}
+
+async function loadReverseAnalysisReport(reportId) {
+  if (!state.currentProject || !reportId) return;
+  const report = await request(
+    `/api/projects/${state.currentProject.id}/reverse-analysis/reports/${reportId}`,
+  );
+  applyReverseAnalysisReport(report);
+}
+
+async function openReverseAnalysisModal() {
+  if (!state.currentProject) return;
   $("reverseAnalysisModal").classList.remove("hidden");
+  setReverseAnalysisLoading(true);
+  $("reverseAnalysisContent").textContent = "正在加载历史拆书报告…";
+
+  try {
+    await refreshReverseAnalysisHistory();
+    const selectedId = $("reverseAnalysisHistorySelect").value;
+    if (selectedId) {
+      if (selectedId !== state.reverseAnalysisReportId || !state.reverseAnalysisMarkdown) {
+        await loadReverseAnalysisReport(selectedId);
+      }
+    } else {
+      resetReverseAnalysisView(
+        "暂无已保存报告。点击“生成新报告”后，将基于章节回顾、事实和伏笔资料生成分析。",
+      );
+    }
+  } catch (error) {
+    resetReverseAnalysisView(error.message || "历史报告加载失败。");
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
 }
 
 function closeReverseAnalysisModal() {
@@ -709,8 +802,9 @@ function closeReverseAnalysisModal() {
 async function generateReverseAnalysis() {
   if (!state.currentProject || state.reverseAnalysisLoading) return;
 
-  openReverseAnalysisModal();
+  $("reverseAnalysisModal").classList.remove("hidden");
   state.reverseAnalysisMarkdown = "";
+  state.reverseAnalysisReportId = "";
   $("reverseAnalysisMeta").textContent = "正在聚合章节摘要、回顾、实体、伏笔和时间线，并调用模型生成报告…";
   $("reverseAnalysisContent").textContent = "生成中，请稍候。章节资料较多时可能需要数十秒。";
   setReverseAnalysisLoading(true);
@@ -721,17 +815,48 @@ async function generateReverseAnalysis() {
       { method: "POST" },
     );
     state.reverseAnalysisMarkdown = result.markdown || "";
-    const stats = result.stats || {};
-    $("reverseAnalysisMeta").textContent =
-      `基于 ${stats.chapter_count || 0} 章、${stats.recap_count || 0} 条回顾、` +
-      `${stats.summary_count || 0} 条规划摘要、${stats.foreshadow_count || 0} 条伏笔生成。`;
+    state.reverseAnalysisReportId = result.id;
+    $("reverseAnalysisMeta").textContent = reverseAnalysisStatsText(result.stats);
     $("reverseAnalysisContent").textContent = state.reverseAnalysisMarkdown;
+    await refreshReverseAnalysisHistory(result.id);
     $("downloadReverseAnalysisReportBtn").disabled = !state.reverseAnalysisMarkdown;
   } catch (error) {
-    state.reverseAnalysisMarkdown = "";
     $("reverseAnalysisMeta").textContent = "生成失败";
     $("reverseAnalysisContent").textContent = error.message || "反向拆书分析失败。";
     $("downloadReverseAnalysisReportBtn").disabled = true;
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
+}
+
+async function deleteCurrentReverseAnalysisReport() {
+  if (
+    !state.currentProject ||
+    !state.reverseAnalysisReportId ||
+    state.reverseAnalysisLoading
+  ) {
+    return;
+  }
+  if (!window.confirm("确定删除当前 AI 拆书报告吗？此操作不可恢复。")) return;
+
+  const reportId = state.reverseAnalysisReportId;
+  setReverseAnalysisLoading(true);
+  try {
+    await request(
+      `/api/projects/${state.currentProject.id}/reverse-analysis/reports/${reportId}`,
+      { method: "DELETE" },
+    );
+    state.reverseAnalysisMarkdown = "";
+    state.reverseAnalysisReportId = "";
+    await refreshReverseAnalysisHistory();
+    const nextId = $("reverseAnalysisHistorySelect").value;
+    if (nextId) {
+      await loadReverseAnalysisReport(nextId);
+    } else {
+      resetReverseAnalysisView("报告已删除。点击“生成新报告”可重新分析。");
+    }
+  } catch (error) {
+    window.alert(error.message || "删除失败。");
   } finally {
     setReverseAnalysisLoading(false);
   }
@@ -800,6 +925,9 @@ async function selectProject(projectId) {
 
   state.currentProject = state.projects.find((p) => p.id === projectId) || null;
   state.currentChapter = null;
+  state.reverseAnalysisReportId = "";
+  state.reverseAnalysisMarkdown = "";
+  state.reverseAnalysisReports = [];
   state.chapterDirty = false;
   state.outlineLevel = "L1";
   state.outlines = [];
@@ -4244,10 +4372,19 @@ $("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
 $("exportReverseAnalysisBtn").addEventListener("click", downloadReverseAnalysisExport);
-$("generateReverseAnalysisBtn").addEventListener("click", generateReverseAnalysis);
+$("generateReverseAnalysisBtn").addEventListener("click", openReverseAnalysisModal);
 $("regenerateReverseAnalysisBtn").addEventListener("click", generateReverseAnalysis);
 $("closeReverseAnalysisBtn").addEventListener("click", closeReverseAnalysisModal);
 $("downloadReverseAnalysisReportBtn").addEventListener("click", downloadCurrentReverseAnalysisReport);
+$("deleteReverseAnalysisReportBtn").addEventListener("click", deleteCurrentReverseAnalysisReport);
+$("reverseAnalysisHistorySelect").addEventListener("change", async (event) => {
+  if (!event.target.value || state.reverseAnalysisLoading) return;
+  try {
+    await loadReverseAnalysisReport(event.target.value);
+  } catch (error) {
+    window.alert(error.message || "报告加载失败。");
+  }
+});
 $("reverseAnalysisModal").addEventListener("click", (event) => {
   if (event.target === $("reverseAnalysisModal")) closeReverseAnalysisModal();
 });

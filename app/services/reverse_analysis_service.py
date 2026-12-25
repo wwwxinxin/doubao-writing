@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -7,7 +8,7 @@ from sqlmodel import Session, select
 
 from app.agents.reverse_analysis_agent import ReverseAnalysisAgent
 from app.llm.gateway import llm_gateway
-from app.models import Chapter, Project
+from app.models import Chapter, Project, ReverseAnalysisReport
 from app.services.fact_service import build_continuity_overview
 from app.services.trace_service import record_model_trace
 
@@ -129,6 +130,53 @@ def has_analysis_material(stats: dict[str, int]) -> bool:
     )
 
 
+def report_to_dict(report: ReverseAnalysisReport, *, include_content: bool = True) -> dict[str, Any]:
+    try:
+        stats = json.loads(report.stats_json or "{}")
+    except (json.JSONDecodeError, TypeError):
+        stats = {}
+    if not isinstance(stats, dict):
+        stats = {}
+
+    data: dict[str, Any] = {
+        "id": report.id,
+        "prompt_version": report.prompt_version,
+        "stats": stats,
+        "created_at": report.created_at,
+    }
+    if include_content:
+        data["markdown"] = report.content_md
+    return data
+
+
+def list_reports(session: Session, project_id: str) -> list[ReverseAnalysisReport]:
+    return list(
+        session.exec(
+            select(ReverseAnalysisReport)
+            .where(ReverseAnalysisReport.project_id == project_id)
+            .order_by(ReverseAnalysisReport.created_at.desc())
+        ).all()
+    )
+
+
+def get_report(
+    session: Session,
+    project_id: str,
+    report_id: str,
+) -> ReverseAnalysisReport | None:
+    return session.exec(
+        select(ReverseAnalysisReport).where(
+            ReverseAnalysisReport.id == report_id,
+            ReverseAnalysisReport.project_id == project_id,
+        )
+    ).first()
+
+
+def delete_report(session: Session, report: ReverseAnalysisReport) -> None:
+    session.delete(report)
+    session.commit()
+
+
 async def generate_reverse_analysis(
     session: Session,
     project: Project,
@@ -174,6 +222,7 @@ async def generate_reverse_analysis(
         )
         raise ReverseAnalysisError("模型未返回有效的拆书报告")
 
+    latency_ms = int((time.perf_counter() - started) * 1000)
     record_model_trace(
         project_id=project.id,
         agent_name=ReverseAnalysisAgent.name,
@@ -181,13 +230,21 @@ async def generate_reverse_analysis(
         messages=messages,
         response_content=markdown,
         usage=usage,
-        latency_ms=int((time.perf_counter() - started) * 1000),
+        latency_ms=latency_ms,
         status="success",
     )
 
-    return {
-        "markdown": markdown,
-        "prompt_version": ReverseAnalysisAgent.prompt_version,
-        "stats": stats,
-        "usage": usage or {},
-    }
+    report = ReverseAnalysisReport(
+        project_id=project.id,
+        prompt_version=ReverseAnalysisAgent.prompt_version,
+        content_md=markdown,
+        stats_json=json.dumps(stats, ensure_ascii=False),
+        usage_json=json.dumps(usage or {}, ensure_ascii=False),
+    )
+    session.add(report)
+    session.commit()
+    session.refresh(report)
+
+    result = report_to_dict(report)
+    result["usage"] = usage or {}
+    return result
