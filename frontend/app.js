@@ -1525,7 +1525,7 @@ async function selectChapter(chapterId) {
   renderReview();
   refreshOverviewIfOpen();
   loadReviewConfig();
-  void resumeActiveDraftGeneration(chapterId);
+  void resumeActiveChapterGeneration(chapterId);
 }
 
 async function createChapter(event) {
@@ -2127,7 +2127,7 @@ async function generateDraft() {
   }
 }
 
-async function resumeActiveDraftGeneration(chapterId) {
+async function resumeActiveChapterGeneration(chapterId) {
   if (!chapterId || state.draftStreaming || state.fixStreaming) return;
 
   let active;
@@ -2137,22 +2137,31 @@ async function resumeActiveDraftGeneration(chapterId) {
     return;
   }
 
+  const operation = active?.operation;
   if (
     !active?.active ||
-    active.operation !== "draft" ||
+    !["draft", "fix"].includes(operation) ||
     state.currentChapter?.id !== chapterId
   ) {
     return;
   }
 
+  const isFix = operation === "fix";
   const editor = $("chapterEditor");
-  state.draftStreaming = true;
+  if (isFix) {
+    state.fixStreaming = true;
+  } else {
+    state.draftStreaming = true;
+  }
   state.chapterDirty = false;
   clearEditorRecovery(chapterId);
   editor.value = "";
   editor.disabled = false;
   $("saveChapter").disabled = true;
-  setInlineStatus("saveStatus", "已接回正在生成的正文流…");
+  setInlineStatus(
+    "saveStatus",
+    isFix ? "已接回正在生成的修复流…" : "已接回正在生成的正文流…"
+  );
   renderBlueprint();
   updateReviewButtons();
 
@@ -2169,7 +2178,10 @@ async function resumeActiveDraftGeneration(chapterId) {
       flushEditorRecovery("interrupted");
       setInlineStatus(
         "saveStatus",
-        data.message || "生成已停止；当前片段未保存为新版本，可手动保存。",
+        data.message ||
+          (isFix
+            ? "修复已停止；当前片段未保存为新版本，可手动保存。"
+            : "生成已停止；当前片段未保存为新版本，可手动保存。"),
         "warning"
       );
       return;
@@ -2177,9 +2189,10 @@ async function resumeActiveDraftGeneration(chapterId) {
 
     state.chapterDirty = false;
     clearEditorRecovery(chapterId);
+    const savedLabel = isFix ? "AI 修复稿已保存" : "AI 正文已自动保存";
     setInlineStatus(
       "saveStatus",
-      `AI 正文已自动保存为 v${data.version_no} · ${data.word_count} 字`,
+      `${savedLabel}为 v${data.version_no} · ${data.word_count} 字`,
       "success"
     );
     $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
@@ -2193,6 +2206,7 @@ async function resumeActiveDraftGeneration(chapterId) {
   } finally {
     if (state.currentChapter?.id === chapterId) {
       state.draftStreaming = false;
+      state.fixStreaming = false;
       state.generationStopping = false;
       $("saveChapter").disabled = false;
       renderBlueprint();

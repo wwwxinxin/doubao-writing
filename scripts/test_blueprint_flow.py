@@ -363,6 +363,16 @@ def main() -> None:
             assert fix_response.status_code == 200, fix_response.text
             assert "event: done" in fix_response.text
 
+        fix_active = client.get(f"/api/chapters/{chapter_id}/generation")
+        assert fix_active.status_code == 200
+        assert fix_active.json()["active"] is False
+
+        fix_replay = client.get(f"/api/chapters/{chapter_id}/generation/stream")
+        assert fix_replay.status_code == 200, fix_replay.text
+        assert '"operation": "fix"' in fix_replay.text
+        assert "event: snapshot" in fix_replay.text
+        assert "event: done" in fix_replay.text
+
         fixed_content = client.get(f"/api/chapters/{chapter_id}/content")
         assert fixed_content.status_code == 200
         assert "旧手机" in fixed_content.json()["content_md"]

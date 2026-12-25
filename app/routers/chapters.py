@@ -974,10 +974,17 @@ async def fix_chapter_stream(
         generation_control.unregister(chapter_id, cancel_token)
         raise
 
-    async def event_generator():
+    hub_session = generation_hub.create(
+        chapter_id=chapter_id,
+        job_id=generation_job.id,
+        operation="fix",
+        cancel_token=cancel_token,
+    )
+
+    async def run_fix_generation() -> None:
         started = time.perf_counter()
         chunks: list[str] = []
-        yield _sse(
+        hub_session.publish(
             "start",
             {
                 "chapter_id": chapter_id,
@@ -990,7 +997,8 @@ async def fix_chapter_stream(
             async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
-                yield _sse("delta", {"text": delta})
+                hub_session.append_content(delta)
+                hub_session.publish("delta", {"text": delta})
 
             cancel_token.raise_if_cancelled()
             content = "".join(chunks).strip()
@@ -1032,6 +1040,13 @@ async def fix_chapter_stream(
                 status="success",
             )
 
+            done_data = {
+                "version_id": version_id,
+                "version_no": version_no,
+                "word_count": word_count,
+                "review_id": review_id,
+                "job_id": generation_job.id,
+            }
             _finish_generation_job(
                 generation_job.id,
                 "succeeded",
@@ -1043,31 +1058,18 @@ async def fix_chapter_stream(
                 },
                 message=f"修复稿已保存为 v{version_no}",
             )
-            yield _sse(
-                "done",
-                {
-                    "version_id": version_id,
-                    "version_no": version_no,
-                    "word_count": word_count,
-                    "review_id": review_id,
-                    "job_id": generation_job.id,
-                },
-            )
+            hub_session.publish("done", done_data)
         except generation_control.GenerationCancelled:
             _finish_generation_job(
                 generation_job.id,
                 "cancelled",
                 message="修复生成已取消，未保存新的修复版本",
             )
-            yield _sse("cancelled", {"message": "修复生成已取消，未保存新的修复版本。"})
-        except asyncio.CancelledError:
-            _finish_generation_job(
-                generation_job.id,
+            hub_session.publish(
                 "cancelled",
-                message="客户端连接中断，修复生成停止",
+                {"message": "修复生成已取消，未保存新的修复版本。"},
             )
-            raise
-        except Exception as exc:  # noqa: BLE001 - SSE 错误需要发送到前端
+        except Exception as exc:  # noqa: BLE001 - 终态需要发送给所有订阅连接
             _finish_generation_job(generation_job.id, "failed", error=str(exc))
             record_model_trace(
                 project_id=chapter.project_id,
@@ -1079,19 +1081,12 @@ async def fix_chapter_stream(
                 status="failed",
                 error_message=str(exc),
             )
-            yield _sse("error", {"message": str(exc)})
+            hub_session.publish("error", {"message": str(exc)})
         finally:
             generation_control.unregister(chapter_id, cancel_token)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    hub_session.task = asyncio.create_task(run_fix_generation())
+    return _generation_stream_response(hub_session)
 
 
 @router.post("/{chapter_id}/auto-fix/stream")
