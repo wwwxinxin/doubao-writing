@@ -18,7 +18,10 @@ from app.models import (
     Outline,
     Project,
 )
-from app.services.review_service import get_latest_content_version
+from app.services.review_service import (
+    CONTENT_VERSION_KINDS,
+    get_latest_content_version,
+)
 
 EXPORT_FORMAT = "doubao_writing_full_backup"
 EXPORT_VERSION = 1
@@ -45,11 +48,16 @@ def _latest_outlines(session: Session, project_id: str) -> list[Outline]:
 def _chapter_content(session: Session, chapter: Chapter) -> tuple[str, ChapterVersion | None]:
     if chapter.current_version_id:
         version = session.get(ChapterVersion, chapter.current_version_id)
-        if version is not None and version.content_md:
+        if (
+            version is not None
+            and version.chapter_id == chapter.id
+            and version.kind in CONTENT_VERSION_KINDS
+            and (version.content_md or "").strip()
+        ):
             return version.content_md, version
 
     version = get_latest_content_version(session, chapter.id)
-    if version is not None and version.content_md:
+    if version is not None and (version.content_md or "").strip():
         return version.content_md, version
     return "", None
 
@@ -191,11 +199,32 @@ def build_markdown_export(session: Session, project: Project) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def chapter_export_title(chapter: Chapter) -> str:
+    title = chapter.title or "未命名"
+    return f"第 {chapter.chapter_no} 章 {title}"
+
+
+def build_chapter_markdown(session: Session, chapter: Chapter) -> str:
+    content, _ = _chapter_content(session, chapter)
+    body = content.strip() if content else ""
+    return f"# {chapter_export_title(chapter)}\n\n{body}\n"
+
+
 def safe_export_filename(project_title: str, extension: str) -> str:
     base = re.sub(r'[\\/:*?"<>|\s]+', "_", (project_title or "novel").strip())
     base = base.strip("_.")[:60] or "novel"
     date_text = datetime.now(timezone.utc).strftime("%Y%m%d")
     return f"{base}_{date_text}.{extension}"
+
+
+def safe_chapter_export_filename(chapter: Chapter, extension: str = "md") -> str:
+    base = re.sub(
+        r'[\\/:*?"<>|\s]+',
+        "_",
+        chapter_export_title(chapter).strip(),
+    )
+    base = base.strip("_.")[:80] or f"chapter_{chapter.chapter_no}"
+    return f"{base}.{extension}"
 
 
 def encode_json_export(payload: dict[str, Any]) -> str:

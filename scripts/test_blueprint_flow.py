@@ -300,6 +300,20 @@ def main() -> None:
         assert content_before_draft.json()["version_id"] is None
         assert content_before_draft.json()["version_no"] is None
 
+        # 异常旧数据可能把 current 指针留在蓝图版本上，导出仍只能取正文版本。
+        from app.database import Session as PointerSession, engine as pointer_engine
+        from app.models import Chapter as PointerChapter
+
+        with PointerSession(pointer_engine) as db:
+            chapter_row = db.get(PointerChapter, chapter_id)
+            chapter_row.current_version_id = blueprint_versions[-1]["id"]
+            db.add(chapter_row)
+            db.commit()
+
+        export_with_blueprint_pointer = client.get(f"/api/chapters/{chapter_id}/export")
+        assert export_with_blueprint_pointer.status_code == 200
+        assert "建立日常与妹妹失踪背景" not in export_with_blueprint_pointer.text
+
         chapter_detail = client.get(f"/api/chapters/{chapter_id}")
         assert chapter_detail.status_code == 200
         assert chapter_detail.json()["status"] == "ready_for_draft"
@@ -336,6 +350,13 @@ def main() -> None:
         chapter_after_save = client.get(f"/api/chapters/{chapter_id}")
         assert chapter_after_save.status_code == 200
         assert chapter_after_save.json()["status"] == "draft_ready"
+
+        chapter_export = client.get(f"/api/chapters/{chapter_id}/export")
+        assert chapter_export.status_code == 200, chapter_export.text
+        assert chapter_export.headers["content-type"].startswith("text/markdown")
+        assert "attachment" in chapter_export.headers["content-disposition"]
+        assert "林默走进地铁站" in chapter_export.text
+        assert chapter_export.text.startswith("# 第")
 
         with patch("app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream):
             stream_response = client.post(f"/api/chapters/{chapter_id}/draft/stream")

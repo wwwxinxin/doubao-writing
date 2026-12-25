@@ -670,6 +670,16 @@ function downloadProjectExport(format) {
   link.remove();
 }
 
+function downloadCurrentChapterMarkdown() {
+  if (!state.currentChapter) return;
+  const link = document.createElement("a");
+  link.href = `/api/chapters/${state.currentChapter.id}/export`;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function hasActiveChapterGeneration() {
   return Boolean(state.draftStreaming || state.fixStreaming);
 }
@@ -758,6 +768,7 @@ function resetChapterPanel() {
   $("saveChapter").disabled = true;
   $("toggleChapterLockBtn").disabled = true;
   $("toggleChapterLockBtn").textContent = "锁定章节";
+  $("exportChapterBtn").disabled = true;
   $("saveStatus").textContent = "";
   resetVersionHistoryUI();
   resetRecapUI();
@@ -1528,6 +1539,7 @@ async function selectChapter(chapterId) {
   $("chapterEditor").value = "加载中…";
   $("saveChapter").disabled = true;
   $("toggleChapterLockBtn").disabled = true;
+  $("exportChapterBtn").disabled = true;
   $("saveStatus").textContent = "";
   resetVersionHistoryUI();
   resetBlueprintUI();
@@ -1586,6 +1598,7 @@ function renderChapterLock() {
   button.textContent = locked ? "解锁章节" : "锁定章节";
   editor.readOnly = locked;
   $("toggleVersionsBtn").disabled = false;
+  $("exportChapterBtn").disabled = false;
   $("saveChapter").disabled =
     locked ||
     editor.disabled ||
@@ -3708,6 +3721,7 @@ $("chapterRecapInput").addEventListener("input", () => {
 $("saveChapter").addEventListener("click", saveCurrentChapter);
 $("toggleChapterLockBtn").addEventListener("click", toggleChapterLock);
 $("toggleVersionsBtn").addEventListener("click", toggleVersionHistoryPanel);
+$("exportChapterBtn").addEventListener("click", downloadCurrentChapterMarkdown);
 $("versionHistoryList").addEventListener("click", (event) => {
   const previewButton = event.target.closest("[data-preview-version-id]");
   if (previewButton && !previewButton.disabled) {

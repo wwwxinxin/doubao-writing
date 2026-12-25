@@ -7,9 +7,10 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
@@ -47,6 +48,7 @@ from app.services import (
     blueprint_service,
     chapter_merge_service,
     draft_service,
+    export_service,
     fact_service,
     generation_control,
     job_service,
@@ -421,6 +423,25 @@ def get_chapter_content(
         version_id=version.id if version else None,
         version_no=version.version_no if version else None,
         word_count=chapter.word_count,
+    )
+
+
+@router.get("/{chapter_id}/export")
+def export_chapter_markdown(
+    chapter_id: str,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    content = export_service.build_chapter_markdown(session, chapter)
+    filename = export_service.safe_chapter_export_filename(chapter)
+    disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": disposition},
     )
 
 
