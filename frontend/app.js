@@ -806,16 +806,22 @@ function renderChapters() {
     .map((chapter, index) => {
       const active = state.currentChapter?.id === chapter.id ? "active" : "";
       const previousChapter = index > 0 ? state.chapters[index - 1] : null;
+      const mergeLocked = Boolean(chapter.locked || previousChapter?.locked);
+      const mergeTitle = mergeLocked
+        ? "源章节或目标章节已锁定，请先解锁后再合并"
+        : "合并到上一章";
       const mergeAction = previousChapter
         ? `<span
-             class="chapter-merge"
+             class="chapter-merge${mergeLocked ? " is-action-disabled" : ""}"
              role="button"
              tabindex="0"
+             aria-disabled="${mergeLocked}"
              data-merge-source-id="${chapter.id}"
              data-merge-target-id="${previousChapter.id}"
-             title="合并到上一章"
+             title="${mergeTitle}"
            >合并</span>`
         : "";
+      const deleteTitle = chapter.locked ? "章节已锁定，请先解锁后再删除" : "删除章节";
       return `
         <button class="chapter-item ${active}" data-chapter-id="${chapter.id}">
           <span class="chapter-title-row">
@@ -830,15 +836,16 @@ function renderChapters() {
               >改名</span>
               ${mergeAction}
               <span
-                class="chapter-delete"
+                class="chapter-delete${chapter.locked ? " is-action-disabled" : ""}"
                 role="button"
                 tabindex="0"
+                aria-disabled="${Boolean(chapter.locked)}"
                 data-delete-chapter-id="${chapter.id}"
-                title="删除章节"
+                title="${deleteTitle}"
               >删除</span>
             </span>
           </span>
-          <span class="item-meta">${chapter.word_count || 0} 字 · ${escapeHtml(chapter.status)}</span>
+          <span class="item-meta">${chapter.word_count || 0} 字 · ${escapeHtml(chapter.status)}${chapter.locked ? " · 已锁定" : ""}</span>
         </button>
       `;
     })
@@ -1293,6 +1300,10 @@ async function renameChapter(chapterId) {
 async function deleteChapter(chapterId) {
   const chapter = state.chapters.find((item) => item.id === chapterId);
   if (!chapter) return;
+  if (chapter.locked) {
+    window.alert("章节已锁定，请先解锁后再删除。");
+    return;
+  }
 
   const isCurrent = state.currentChapter?.id === chapterId;
   if (isCurrent && warnIfChapterGenerationActive()) return;
@@ -1333,6 +1344,11 @@ async function mergeChapterIntoPrevious(sourceId, targetId) {
   const source = state.chapters.find((item) => item.id === sourceId);
   const target = state.chapters.find((item) => item.id === targetId);
   if (!source || !target) return;
+
+  if (source.locked || target.locked) {
+    window.alert("合并源章节或目标章节已锁定，请先解锁后再合并。");
+    return;
+  }
 
   const involvesCurrent = [sourceId, targetId].includes(state.currentChapter?.id);
   if (involvesCurrent && warnIfChapterGenerationActive()) return;

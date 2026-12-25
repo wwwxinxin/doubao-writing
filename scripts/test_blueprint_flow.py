@@ -1128,6 +1128,38 @@ def main() -> None:
             json={"content_md": "后半段正文。", "label": "手动保存"},
         )
 
+        lock_merge_target = client.put(
+            f"/api/chapters/{merge_target_id}/lock",
+            json={"locked": True},
+        )
+        assert lock_merge_target.status_code == 200, lock_merge_target.text
+        blocked_target_merge = client.post(
+            f"/api/chapters/{merge_source_id}/merge-into/{merge_target_id}"
+        )
+        assert blocked_target_merge.status_code == 409, blocked_target_merge.text
+        unlock_merge_target = client.put(
+            f"/api/chapters/{merge_target_id}/lock",
+            json={"locked": False},
+        )
+        assert unlock_merge_target.status_code == 200, unlock_merge_target.text
+
+        lock_merge_source = client.put(
+            f"/api/chapters/{merge_source_id}/lock",
+            json={"locked": True},
+        )
+        assert lock_merge_source.status_code == 200, lock_merge_source.text
+        blocked_source_merge = client.post(
+            f"/api/chapters/{merge_source_id}/merge-into/{merge_target_id}"
+        )
+        assert blocked_source_merge.status_code == 409, blocked_source_merge.text
+        unlock_merge_source = client.put(
+            f"/api/chapters/{merge_source_id}/lock",
+            json={"locked": False},
+        )
+        assert unlock_merge_source.status_code == 200, unlock_merge_source.text
+        assert client.get(f"/api/chapters/{merge_source_id}").status_code == 200
+        assert client.get(f"/api/chapters/{merge_target_id}").status_code == 200
+
         from sqlmodel import Session as MergeDbSession, select as merge_db_select
 
         from app.database import engine as merge_db_engine
@@ -1193,6 +1225,20 @@ def main() -> None:
             json={"content_md": "这是一个稍后删除的测试章节。", "label": "手动保存"},
         )
         assert save_deletable.status_code == 200, save_deletable.text
+
+        lock_deletable = client.put(
+            f"/api/chapters/{delete_chapter_id}/lock",
+            json={"locked": True},
+        )
+        assert lock_deletable.status_code == 200, lock_deletable.text
+        blocked_delete = client.delete(f"/api/chapters/{delete_chapter_id}")
+        assert blocked_delete.status_code == 409, blocked_delete.text
+        assert client.get(f"/api/chapters/{delete_chapter_id}").status_code == 200
+        unlock_deletable = client.put(
+            f"/api/chapters/{delete_chapter_id}/lock",
+            json={"locked": False},
+        )
+        assert unlock_deletable.status_code == 200, unlock_deletable.text
 
         from sqlmodel import Session as DbSession, select as db_select
 

@@ -304,6 +304,18 @@ button:disabled {
   outline: none;
 }
 
+.chapter-delete.is-action-disabled,
+.chapter-delete.is-action-disabled:hover,
+.chapter-delete.is-action-disabled:focus,
+.chapter-merge.is-action-disabled,
+.chapter-merge.is-action-disabled:hover,
+.chapter-merge.is-action-disabled:focus {
+  color: #d1d5db;
+  background: transparent;
+  cursor: not-allowed;
+  outline: none;
+}
+
 .item-title {
   display: block;
   font-weight: 700;

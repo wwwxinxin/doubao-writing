@@ -74,12 +74,16 @@ def count_words(text: str) -> int:
     return len(re.sub(r"\s+", "", text))
 
 
-def _ensure_chapter_writable(chapter: Chapter) -> None:
+def _ensure_chapter_unlocked(chapter: Chapter, action: str) -> None:
     if chapter.locked:
         raise HTTPException(
             status_code=409,
-            detail="章节已锁定，请先解锁后再修改或重新生成正文",
+            detail=f"章节已锁定，请先解锁后再{action}",
         )
+
+
+def _ensure_chapter_writable(chapter: Chapter) -> None:
+    _ensure_chapter_unlocked(chapter, "修改或重新生成正文")
 
 
 def _start_generation_job(
@@ -247,6 +251,7 @@ def delete_chapter(chapter_id: str, session: Session = Depends(get_session)):
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
 
+    _ensure_chapter_unlocked(chapter, "删除章节")
     _ensure_chapter_not_running(session, chapter_id)
 
     versions = session.exec(
@@ -296,6 +301,8 @@ def merge_chapters(
     if source is None or target is None:
         raise HTTPException(status_code=404, detail="章节不存在")
 
+    _ensure_chapter_unlocked(source, "合并章节")
+    _ensure_chapter_unlocked(target, "合并章节")
     _ensure_chapter_not_running(session, source_id)
     _ensure_chapter_not_running(session, target_id)
 
