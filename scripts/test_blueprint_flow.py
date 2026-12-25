@@ -717,6 +717,15 @@ def main() -> None:
             assert interrupted_job.error_code == "SERVER_RESTARTED"
             assert interrupted_job.finished_at is not None
 
+            interrupted_events = persisted_job_service.list_events(
+                db_session, interrupted_job_id
+            )
+            assert any(event.event_type == "error" for event in interrupted_events)
+            assert any(
+                "SERVER_RESTARTED" in event.data_json
+                for event in interrupted_events
+            )
+
         review_config_response = client.put(
             f"/api/projects/{project_id}/review-config",
             json={

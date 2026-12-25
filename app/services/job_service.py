@@ -192,6 +192,16 @@ def mark_interrupted_jobs(session: Session) -> int:
         job.lease_until = None
         session.add(job)
 
+        append_event(
+            session,
+            job,
+            "error",
+            {
+                "code": "SERVER_RESTARTED",
+                "message": job.error_message,
+            },
+        )
+
     if jobs:
         session.commit()
     return len(jobs)
