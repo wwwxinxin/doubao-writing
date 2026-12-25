@@ -298,6 +298,29 @@ def main() -> None:
         assert chapter_detail.status_code == 200
         assert chapter_detail.json()["status"] == "ready_for_draft"
 
+        lock_response = client.put(
+            f"/api/chapters/{chapter_id}/lock",
+            json={"locked": True},
+        )
+        assert lock_response.status_code == 200, lock_response.text
+        assert lock_response.json()["locked"] is True
+
+        locked_content = client.put(
+            f"/api/chapters/{chapter_id}/content",
+            json={"content_md": "锁定后不应写入", "label": None},
+        )
+        assert locked_content.status_code == 409, locked_content.text
+        assert client.post(f"/api/chapters/{chapter_id}/draft/stream").status_code == 409
+        assert client.post(f"/api/chapters/{chapter_id}/fix/stream").status_code == 409
+        assert client.post(f"/api/chapters/{chapter_id}/auto-fix/stream").status_code == 409
+
+        unlock_response = client.put(
+            f"/api/chapters/{chapter_id}/lock",
+            json={"locked": False},
+        )
+        assert unlock_response.status_code == 200, unlock_response.text
+        assert unlock_response.json()["locked"] is False
+
         manual_content = client.put(
             f"/api/chapters/{chapter_id}/content",
             json={"content_md": "林默走进地铁站，站台灯光忽明忽暗。", "label": None},

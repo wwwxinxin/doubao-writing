@@ -754,7 +754,10 @@ function resetChapterPanel() {
   $("versionInfo").textContent = "";
   $("chapterEditor").value = "";
   $("chapterEditor").disabled = true;
+  $("chapterEditor").readOnly = false;
   $("saveChapter").disabled = true;
+  $("toggleChapterLockBtn").disabled = true;
+  $("toggleChapterLockBtn").textContent = "锁定章节";
   $("saveStatus").textContent = "";
   resetRecapUI();
   resetBlueprintUI();
@@ -782,6 +785,7 @@ async function loadChapters() {
     }
   }
   renderChapters();
+  if (state.currentChapter) renderChapterLock();
   if (!state.batchRecapRunning) {
     $("batchRecapBtn").disabled = false;
     $("batchRecapBtn").textContent = "批量生成回顾";
@@ -1503,8 +1507,10 @@ async function selectChapter(chapterId) {
     `第 ${state.currentChapter.chapter_no} 章 · ${state.currentChapter.title || "未命名"}`;
   populateRecapUI(state.currentChapter);
   $("chapterEditor").disabled = true;
+  $("chapterEditor").readOnly = false;
   $("chapterEditor").value = "加载中…";
   $("saveChapter").disabled = true;
+  $("toggleChapterLockBtn").disabled = true;
   $("saveStatus").textContent = "";
   resetBlueprintUI();
   resetReviewUI();
@@ -1518,7 +1524,7 @@ async function selectChapter(chapterId) {
   ]);
   $("chapterEditor").value = content.content_md || "";
   $("chapterEditor").disabled = false;
-  $("saveChapter").disabled = false;
+  renderChapterLock();
   offerEditorRecovery(chapterId, content.content_md || "");
   $("versionInfo").textContent = content.version_no
     ? `正文版本 v${content.version_no} · ${content.word_count} 字`
@@ -1547,8 +1553,74 @@ async function createChapter(event) {
   await selectChapter(chapter.id);
 }
 
+function renderChapterLock() {
+  const button = $("toggleChapterLockBtn");
+  const editor = $("chapterEditor");
+  if (!state.currentChapter) {
+    button.disabled = true;
+    button.textContent = "锁定章节";
+    editor.readOnly = false;
+    return;
+  }
+
+  const locked = Boolean(state.currentChapter.locked);
+  button.disabled = false;
+  button.textContent = locked ? "解锁章节" : "锁定章节";
+  editor.readOnly = locked;
+  $("saveChapter").disabled =
+    locked ||
+    editor.disabled ||
+    state.draftStreaming ||
+    state.fixStreaming;
+}
+
+function ensureChapterWritable() {
+  if (state.currentChapter?.locked) {
+    window.alert("章节已锁定，请先点击“解锁章节”后再修改或重新生成。");
+    return false;
+  }
+  return true;
+}
+
+async function toggleChapterLock() {
+  const chapter = state.currentChapter;
+  if (!chapter) return;
+
+  const nextLocked = !chapter.locked;
+  if (
+    nextLocked &&
+    state.chapterDirty &&
+    !window.confirm("当前有未保存修改。锁定后仍可查看和复制，但需解锁才能保存，确定锁定吗？")
+  ) {
+    return;
+  }
+
+  const button = $("toggleChapterLockBtn");
+  button.disabled = true;
+  try {
+    const updated = await request(`/api/chapters/${chapter.id}/lock`, {
+      method: "PUT",
+      body: JSON.stringify({ locked: nextLocked }),
+    });
+    state.currentChapter = { ...chapter, ...updated };
+    await loadChapters();
+    renderChapterLock();
+    renderBlueprint();
+    updateReviewButtons();
+    setInlineStatus(
+      "saveStatus",
+      nextLocked ? "章节已锁定，AI 生成和保存已禁用" : "章节已解锁",
+      nextLocked ? "warning" : "success"
+    );
+  } catch (error) {
+    window.alert(error.message);
+    button.disabled = false;
+  }
+}
+
 async function saveCurrentChapter() {
   if (!state.currentChapter || $("saveChapter").disabled) return;
+  if (!ensureChapterWritable()) return;
 
   const content = $("chapterEditor").value;
   setInlineStatus("saveStatus", "保存中…");
@@ -1650,7 +1722,8 @@ function renderBlueprint() {
   $("jobHistoryBtn").textContent = state.jobHistoryOpen ? "收起任务历史" : "任务历史";
 
   const draftButton = $("generateDraftBtn");
-  draftButton.disabled = !approved || activeJob || state.draftStreaming;
+  draftButton.disabled =
+    !approved || activeJob || state.draftStreaming || Boolean(state.currentChapter?.locked);
   draftButton.textContent = state.draftStreaming ? "正文生成中…" : "AI 写正文";
 
   $("blueprintPanel").classList.toggle("hidden", !state.blueprintEditing);
@@ -2231,6 +2304,7 @@ async function stopActiveGeneration() {
 
 async function generateDraft() {
   if (!state.currentChapter || state.draftStreaming) return;
+  if (!ensureChapterWritable()) return;
 
   const editor = $("chapterEditor");
   const hasText = editor.value.trim().length > 0;
@@ -2511,12 +2585,14 @@ function updateReviewButtons() {
   const hasFixableIssues = Boolean(
     state.review && !state.review.passed && state.review.issues?.length
   );
+  const chapterLocked = Boolean(state.currentChapter.locked);
 
   $("reviewDraftBtn").disabled = !hasDraft || !blueprintApproved || busy;
   $("reviewDraftBtn").textContent = state.reviewLoading ? "审稿中…" : "审稿当前正文";
-  $("fixDraftBtn").disabled = !hasFixableIssues || busy;
+  $("fixDraftBtn").disabled = !hasFixableIssues || busy || chapterLocked;
   $("fixDraftBtn").textContent = state.fixStreaming ? "修复生成中…" : "按意见修复";
-  $("autoFixDraftBtn").disabled = !hasDraft || !blueprintApproved || busy;
+  $("autoFixDraftBtn").disabled =
+    !hasDraft || !blueprintApproved || busy || chapterLocked;
   $("autoFixScope").disabled = busy;
   $("autoFixDraftBtn").textContent = state.fixStreaming
     ? "自动审稿修复中…"
@@ -2786,6 +2862,7 @@ async function runReview() {
 
 async function fixDraft() {
   if (!state.currentChapter || state.fixStreaming || !state.review?.issues?.length) return;
+  if (!ensureChapterWritable()) return;
   if (!window.confirm("将根据最新审稿意见流式生成完整修复稿，并自动保存为新版本。确定继续吗？")) return;
 
   const editor = $("chapterEditor");
@@ -2840,6 +2917,7 @@ async function fixDraft() {
 
 async function runAutoFixLoop() {
   if (!state.currentChapter || state.fixStreaming) return;
+  if (!ensureChapterWritable()) return;
   const fixScope = $("autoFixScope").value || "blocker_major";
   if (!window.confirm("将自动执行“审稿 → 修复 → 复审”，最多修复 2 轮；每轮都会保存独立版本。确定继续吗？")) {
     return;
@@ -3437,6 +3515,7 @@ $("chapterRecapInput").addEventListener("input", () => {
   if (!state.recapSaving) state.recapDirty = true;
 });
 $("saveChapter").addEventListener("click", saveCurrentChapter);
+$("toggleChapterLockBtn").addEventListener("click", toggleChapterLock);
 $("chapterEditor").addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();

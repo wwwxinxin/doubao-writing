@@ -32,6 +32,7 @@ from app.schemas import (
     BlueprintSaveRequest,
     ChapterContentRead,
     ChapterCreate,
+    ChapterLockUpdate,
     ChapterRead,
     ChapterRecapGenerateResponse,
     ChapterUpdate,
@@ -71,6 +72,14 @@ def count_words(text: str) -> int:
     if not text:
         return 0
     return len(re.sub(r"\s+", "", text))
+
+
+def _ensure_chapter_writable(chapter: Chapter) -> None:
+    if chapter.locked:
+        raise HTTPException(
+            status_code=409,
+            detail="章节已锁定，请先解锁后再修改或重新生成正文",
+        )
 
 
 def _start_generation_job(
@@ -414,8 +423,7 @@ def save_chapter_content(
     chapter = session.get(Chapter, chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
-    if chapter.locked:
-        raise HTTPException(status_code=409, detail="章节已锁定，不能直接覆盖")
+    _ensure_chapter_writable(chapter)
 
     latest = session.exec(
         select(ChapterVersion)
@@ -453,6 +461,27 @@ def save_chapter_content(
     session.commit()
     session.refresh(version)
     return version
+
+
+@router.put("/{chapter_id}/lock", response_model=ChapterRead)
+def set_chapter_locked(
+    chapter_id: str,
+    payload: ChapterLockUpdate,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    if payload.locked:
+        _ensure_chapter_not_running(session, chapter_id)
+
+    chapter.locked = payload.locked
+    chapter.updated_at = datetime.now(timezone.utc)
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    return chapter
 
 
 def _latest_blueprint_version(session: Session, chapter_id: str) -> ChapterVersion | None:
@@ -658,6 +687,7 @@ async def stream_ai_draft(
     chapter = session.get(Chapter, chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
+    _ensure_chapter_writable(chapter)
 
     blueprint_version = _latest_blueprint_version(session, chapter_id)
     blueprint_data = _blueprint_read(chapter, blueprint_version).blueprint
@@ -941,6 +971,7 @@ async def fix_chapter_stream(
     chapter = session.get(Chapter, chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
+    _ensure_chapter_writable(chapter)
 
     draft_version = review_service.get_latest_content_version(session, chapter_id)
     draft_text = (draft_version.content_md or "").strip() if draft_version else ""
@@ -1129,6 +1160,7 @@ async def auto_fix_stream(
     chapter = session.get(Chapter, chapter_id)
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
+    _ensure_chapter_writable(chapter)
 
     draft_version = review_service.get_latest_content_version(session, chapter_id)
     draft_text = (draft_version.content_md or "").strip() if draft_version else ""

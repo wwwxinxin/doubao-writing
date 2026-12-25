@@ -65,6 +65,10 @@ class ChapterUpdate(BaseModel):
     recap: str | None = Field(default=None, max_length=4000)
 
 
+class ChapterLockUpdate(BaseModel):
+    locked: bool
+
+
 class ChapterRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
