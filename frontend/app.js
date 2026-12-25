@@ -1778,6 +1778,7 @@ const JOB_TYPE_TEXT = {
   draft_generate: "正文生成",
   fix_generate: "审稿修复",
   auto_fix_generate: "自动审稿修复",
+  chapter_recap_batch: "批量章节回顾",
 };
 
 const JOB_STATUS_TEXT = {
@@ -1914,6 +1915,27 @@ function renderJobHistory() {
     const timeText = job.finished_at
       ? `完成于 ${formatDateTime(job.finished_at)}`
       : `创建于 ${formatDateTime(job.created_at)}`;
+    const generationActionMap = {
+      draft_generate: "draft",
+      fix_generate: "fix",
+      auto_fix_generate: "auto_fix",
+    };
+    const generationAction = generationActionMap[job.job_type] || "";
+    const generationTerminal = ["failed", "cancelled"].includes(job.status);
+    const generationBusy = state.draftStreaming || state.fixStreaming;
+    const canRegenerate =
+      generationAction &&
+      generationTerminal &&
+      !generationBusy &&
+      (generationAction !== "fix" || Boolean(state.review?.issues?.length));
+    let recoveryHint = "";
+
+    if (generationAction && job.error_code === "SERVER_RESTARTED") {
+      recoveryHint = "服务重启后不会自动续跑；若浏览器保留了中断片段，可先在编辑器恢复并手动保存，也可以重新发起生成。";
+    } else if (generationAction && job.status === "cancelled") {
+      recoveryHint = "已停止的生成不会保存未完成版本；当前片段可手动保存，或重新发起生成。";
+    }
+
     const actions = [];
     if (job.status === "failed" && job.job_type === "blueprint_generate") {
       actions.push(
@@ -1923,6 +1945,12 @@ function renderJobHistory() {
     if (job.status === "queued" && job.job_type === "blueprint_generate") {
       actions.push(
         `<button class="ghost" type="button" data-job-action="cancel" data-job-id="${job.id}">取消排队</button>`
+      );
+    }
+    if (canRegenerate) {
+      const buttonText = job.error_code === "SERVER_RESTARTED" ? "重新发起" : "重新生成";
+      actions.push(
+        `<button class="secondary" type="button" data-job-action="regenerate" data-generation-type="${generationAction}" data-job-id="${job.id}">${buttonText}</button>`
       );
     }
     actions.push(
@@ -1936,6 +1964,7 @@ function renderJobHistory() {
           <span class="job-history-meta">${escapeHtml(JOB_STATUS_TEXT[job.status] || job.status)} · ${job.progress || 0}%</span>
         </div>
         ${message ? `<p class="job-history-message ${job.error_message ? "error" : ""}">${escapeHtml(message)}</p>` : ""}
+        ${recoveryHint ? `<p class="job-history-message job-recovery-hint">${escapeHtml(recoveryHint)}</p>` : ""}
         <div class="job-history-meta">
           ${escapeHtml(timeText)} · 尝试 ${job.attempts || 0}/${job.max_attempts || 3}
         </div>
@@ -2002,6 +2031,14 @@ async function handleJobHistoryAction(event) {
   const { jobAction, jobId } = button.dataset;
   if (jobAction === "events") {
     await toggleJobEventRecords(jobId, button);
+    return;
+  }
+
+  if (jobAction === "regenerate") {
+    const generationType = button.dataset.generationType;
+    if (generationType === "draft") void generateDraft();
+    if (generationType === "fix") void fixDraft();
+    if (generationType === "auto_fix") void runAutoFixLoop();
     return;
   }
 
