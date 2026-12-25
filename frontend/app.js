@@ -2127,6 +2127,87 @@ async function generateDraft() {
   }
 }
 
+function handleAutoFixStreamEvent(chapterId, editor) {
+  return (event, data) => {
+    if (event === "review_start") {
+      setInlineStatus(
+        "saveStatus",
+        data.fix_count > 0
+          ? `正在进行第 ${data.fix_count + 1} 轮复审…`
+          : "正在进行第 1 轮审稿…"
+      );
+    } else if (event === "review") {
+      state.review = data;
+      renderReview();
+    } else if (event === "fix_start") {
+      clearEditorRecovery(chapterId);
+      editor.value = "";
+      setInlineStatus(
+        "saveStatus",
+        `第 ${data.round_no} 轮审稿发现 ${data.actionable_issue_count || 0} 个可自动修复问题，正在生成第 ${data.fix_round} 轮修复稿…`
+      );
+    } else if (event === "fix_skipped") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || "当前问题不在自动修复范围内，已保留给人工处理。"
+      );
+    } else if (event === "fix_saved") {
+      clearEditorRecovery(chapterId);
+      setInlineStatus(
+        "saveStatus",
+        `第 ${data.fix_round} 轮修复稿已保存为 v${data.version_no}，准备复审…`,
+        "success"
+      );
+      $("versionInfo").textContent =
+        `正文版本 v${data.version_no} · ${data.word_count} 字`;
+    }
+  };
+}
+
+async function finalizeAutoFixStream(finalData, chapterId) {
+  if (finalData?.cancelled) {
+    state.chapterDirty = true;
+    flushEditorRecovery("interrupted");
+    setInlineStatus(
+      "saveStatus",
+      finalData.message || "已停止自动审稿修复；已完成并保存的修复版本会保留。",
+      "warning"
+    );
+    await loadReviews(chapterId);
+    return;
+  }
+
+  const reasonText = {
+    passed: `自动闭环完成：第 ${finalData.round_no} 轮审稿通过，共修复 ${finalData.fix_count} 轮。`,
+    no_actionable_issues: `自动闭环结束：第 ${finalData.round_no} 轮未发现需要修复的问题。`,
+    fix_policy_skip:
+      `自动闭环结束：剩余 ${finalData.skipped_issue_count || 0} 个问题不在所选修复范围内，已保留给人工处理。`,
+    max_fix_rounds_reached:
+      finalData.message || "已达到最大修复轮数，仍需人工查看剩余问题。",
+  };
+
+  setInlineStatus(
+    "saveStatus",
+    reasonText[finalData.reason] || "自动审稿修复结束。",
+    finalData.reason === "max_fix_rounds_reached"
+      ? "error"
+      : finalData.reason === "fix_policy_skip"
+        ? "warning"
+        : "success"
+  );
+  if (finalData.review) {
+    state.review = finalData.review;
+    renderReview();
+  }
+  if (finalData.version_no) {
+    clearEditorRecovery(chapterId);
+    $("versionInfo").textContent = `正文版本 v${finalData.version_no}`;
+  }
+
+  await loadChapters();
+  await loadReviews(chapterId);
+}
+
 async function resumeActiveChapterGeneration(chapterId) {
   if (!chapterId || state.draftStreaming || state.fixStreaming) return;
 
@@ -2140,15 +2221,16 @@ async function resumeActiveChapterGeneration(chapterId) {
   const operation = active?.operation;
   if (
     !active?.active ||
-    !["draft", "fix"].includes(operation) ||
+    !["draft", "fix", "auto_fix"].includes(operation) ||
     state.currentChapter?.id !== chapterId
   ) {
     return;
   }
 
   const isFix = operation === "fix";
+  const isAutoFix = operation === "auto_fix";
   const editor = $("chapterEditor");
-  if (isFix) {
+  if (isFix || isAutoFix) {
     state.fixStreaming = true;
   } else {
     state.draftStreaming = true;
@@ -2160,7 +2242,11 @@ async function resumeActiveChapterGeneration(chapterId) {
   $("saveChapter").disabled = true;
   setInlineStatus(
     "saveStatus",
-    isFix ? "已接回正在生成的修复流…" : "已接回正在生成的正文流…"
+    isAutoFix
+      ? "已接回自动审稿修复闭环…"
+      : isFix
+        ? "已接回正在生成的修复流…"
+        : "已接回正在生成的正文流…"
   );
   renderBlueprint();
   updateReviewButtons();
@@ -2170,8 +2256,17 @@ async function resumeActiveChapterGeneration(chapterId) {
       `/api/chapters/${chapterId}/generation/stream`,
       { method: "GET" }
     );
-    const data = await consumeChapterStream(response, editor);
+    const data = await consumeChapterStream(
+      response,
+      editor,
+      isAutoFix ? handleAutoFixStreamEvent(chapterId, editor) : null
+    );
     if (state.currentChapter?.id !== chapterId) return;
+
+    if (isAutoFix) {
+      await finalizeAutoFixStream(data, chapterId);
+      return;
+    }
 
     if (data.cancelled) {
       state.chapterDirty = true;
@@ -2598,83 +2693,13 @@ async function runAutoFixLoop() {
       { method: "POST" }
     );
 
-    finalData = await consumeChapterStream(response, editor, (event, data) => {
-      if (event === "review_start") {
-        setInlineStatus(
-          "saveStatus",
-          data.fix_count > 0
-            ? `正在进行第 ${data.fix_count + 1} 轮复审…`
-            : "正在进行第 1 轮审稿…"
-        );
-      } else if (event === "review") {
-        state.review = data;
-        renderReview();
-      } else if (event === "fix_start") {
-        clearEditorRecovery(state.currentChapter.id);
-        editor.value = "";
-        setInlineStatus(
-          "saveStatus",
-          `第 ${data.round_no} 轮审稿发现 ${data.actionable_issue_count || 0} 个可自动修复问题，正在生成第 ${data.fix_round} 轮修复稿…`
-        );
-      } else if (event === "fix_skipped") {
-        setInlineStatus(
-          "saveStatus",
-          data.message || "当前问题不在自动修复范围内，已保留给人工处理。"
-        );
-      } else if (event === "fix_saved") {
-        clearEditorRecovery(state.currentChapter.id);
-        setInlineStatus(
-          "saveStatus",
-          `第 ${data.fix_round} 轮修复稿已保存为 v${data.version_no}，准备复审…`,
-          "success"
-        );
-        $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
-      }
-    });
-
-    if (finalData?.cancelled) {
-      state.chapterDirty = true;
-      flushEditorRecovery("interrupted");
-      setInlineStatus(
-        "saveStatus",
-        finalData.message || "已停止自动审稿修复；已完成并保存的修复版本会保留。",
-        "warning"
-      );
-      if (state.currentChapter) {
-        await loadReviews(state.currentChapter.id);
-      }
-      return;
-    }
-
-    const reasonText = {
-      passed: `自动闭环完成：第 ${finalData.round_no} 轮审稿通过，共修复 ${finalData.fix_count} 轮。`,
-      no_actionable_issues: `自动闭环结束：第 ${finalData.round_no} 轮未发现需要修复的问题。`,
-      fix_policy_skip:
-        `自动闭环结束：剩余 ${finalData.skipped_issue_count || 0} 个问题不在所选修复范围内，已保留给人工处理。`,
-      max_fix_rounds_reached:
-        finalData.message || `已达到最大修复轮数，仍需人工查看剩余问题。`,
-    };
-
-    setInlineStatus(
-      "saveStatus",
-      reasonText[finalData.reason] || "自动审稿修复结束。",
-      finalData.reason === "max_fix_rounds_reached"
-        ? "error"
-        : finalData.reason === "fix_policy_skip"
-          ? "warning"
-          : "success"
+    finalData = await consumeChapterStream(
+      response,
+      editor,
+      handleAutoFixStreamEvent(state.currentChapter.id, editor)
     );
-    if (finalData.review) {
-      state.review = finalData.review;
-      renderReview();
-    }
-    if (finalData.version_no) {
-      clearEditorRecovery(state.currentChapter.id);
-      $("versionInfo").textContent = `正文版本 v${finalData.version_no}`;
-    }
 
-    await loadChapters();
-    await loadReviews(state.currentChapter.id);
+    await finalizeAutoFixStream(finalData, state.currentChapter.id);
   } catch (error) {
     state.chapterDirty = true;
     flushEditorRecovery("interrupted");

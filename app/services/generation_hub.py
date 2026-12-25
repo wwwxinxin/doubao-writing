@@ -20,6 +20,7 @@ class GenerationSession:
     cancel_token: CancelToken
     status: str = "running"
     content: str = ""
+    control_events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     terminal_event: tuple[str, dict[str, Any]] | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None
@@ -36,6 +37,9 @@ class GenerationSession:
         if text:
             self.content += text
 
+    def reset_content(self) -> None:
+        self.content = ""
+
     def replay_events(self) -> list[tuple[str, dict[str, Any]]]:
         events: list[tuple[str, dict[str, Any]]] = [
             (
@@ -48,6 +52,7 @@ class GenerationSession:
                 },
             )
         ]
+        events.extend(self.control_events)
         if self.content:
             events.append(("snapshot", {"text": self.content}))
         if self.terminal_event is not None:
@@ -66,6 +71,10 @@ class GenerationSession:
         self.subscribers.discard(queue)
 
     def publish(self, event_name: str, data: dict[str, Any]) -> None:
+        if event_name == "fix_start":
+            # 自动修复每一轮都会生成完整稿件；晚接入者只应回放当前轮快照。
+            self.reset_content()
+
         if event_name in TERMINAL_EVENTS and self.terminal_event is None:
             status_map = {
                 "done": "succeeded",
@@ -75,6 +84,8 @@ class GenerationSession:
             self.status = status_map[event_name]
             self.finished_at = datetime.now(timezone.utc)
             self.terminal_event = (event_name, data)
+        elif event_name not in {"start", "delta"}:
+            self.control_events.append((event_name, data))
 
         for queue in list(self.subscribers):
             try:

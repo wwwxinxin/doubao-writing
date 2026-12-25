@@ -609,6 +609,19 @@ def main() -> None:
             assert "event: fix_saved" in stream_text
             assert "max_fix_rounds_reached" in stream_text
 
+        auto_active = client.get(f"/api/chapters/{chapter_id}/generation")
+        assert auto_active.status_code == 200
+        assert auto_active.json()["active"] is False
+
+        auto_replay = client.get(f"/api/chapters/{chapter_id}/generation/stream")
+        assert auto_replay.status_code == 200, auto_replay.text
+        assert '"operation": "auto_fix"' in auto_replay.text
+        assert "event: review" in auto_replay.text
+        assert "event: fix_start" in auto_replay.text
+        assert "event: fix_saved" in auto_replay.text
+        assert "event: snapshot" in auto_replay.text
+        assert "max_fix_rounds_reached" in auto_replay.text
+
         auto_reviews = client.get(f"/api/chapters/{chapter_id}/reviews").json()
         assert len(auto_reviews) >= 3
         assert any(review["fix_version_id"] for review in auto_reviews)

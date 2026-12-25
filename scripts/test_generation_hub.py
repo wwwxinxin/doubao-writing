@@ -57,8 +57,11 @@ async def main() -> None:
     except asyncio.CancelledError:
         pass
 
-    session.append_content("第二段")
-    done_data = {"version_id": "v1", "version_no": 1, "word_count": 8}
+    session.publish("review", {"score": 72})
+    session.publish("fix_start", {"fix_round": 1})
+    assert session.content == ""
+    session.append_content("修复稿")
+    done_data = {"version_id": "v1", "version_no": 1, "word_count": 3}
     session.publish("done", done_data)
 
     assert session.is_terminal
@@ -74,9 +77,15 @@ async def main() -> None:
         if event_name == "done":
             break
 
-    assert [name for name, _ in replayed] == ["start", "snapshot", "done"]
+    assert [name for name, _ in replayed] == [
+        "start",
+        "review",
+        "fix_start",
+        "snapshot",
+        "done",
+    ]
     snapshot = next(data for name, data in replayed if name == "snapshot")
-    assert snapshot["text"] == "第一段第二段"
+    assert snapshot["text"] == "修复稿"
     done_event = next(data for name, data in replayed if name == "done")
     assert done_event == done_data
 

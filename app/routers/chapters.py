@@ -1145,7 +1145,14 @@ async def auto_fix_stream(
         generation_control.unregister(chapter_id, cancel_token)
         raise
 
-    async def event_generator():
+    hub_session = generation_hub.create(
+        chapter_id=chapter_id,
+        job_id=generation_job.id,
+        operation="auto_fix",
+        cancel_token=cancel_token,
+    )
+
+    async def run_auto_fix_generation() -> None:
         terminal_error: str | None = None
         done_data: dict | None = None
         try:
@@ -1160,11 +1167,15 @@ async def auto_fix_stream(
                 fix_scope=fix_scope,
                 cancel_token=cancel_token,
             ):
+                if event == "delta" and isinstance(data, dict):
+                    hub_session.append_content(data.get("text", ""))
                 if event == "error":
-                    terminal_error = data.get("message") if isinstance(data, dict) else str(data)
+                    terminal_error = (
+                        data.get("message") if isinstance(data, dict) else str(data)
+                    )
                 if event == "done" and isinstance(data, dict):
                     done_data = data
-                yield _sse(event, data)
+                hub_session.publish(event, data)
 
             if terminal_error:
                 _finish_generation_job(
@@ -1185,29 +1196,18 @@ async def auto_fix_stream(
                 "cancelled",
                 message="自动审稿修复已取消；已完成的修复版本会保留",
             )
-            yield _sse(
+            hub_session.publish(
                 "cancelled",
                 {"message": "自动审稿修复已取消；已完成的修复版本会保留。"},
             )
-        except asyncio.CancelledError:
-            _finish_generation_job(
-                generation_job.id,
-                "cancelled",
-                message="客户端连接中断，自动修复停止",
-            )
-            raise
+        except Exception as exc:  # noqa: BLE001 - 终态需要发送给所有订阅连接
+            _finish_generation_job(generation_job.id, "failed", error=str(exc))
+            hub_session.publish("error", {"message": str(exc)})
         finally:
             generation_control.unregister(chapter_id, cancel_token)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    hub_session.task = asyncio.create_task(run_auto_fix_generation())
+    return _generation_stream_response(hub_session)
 
 
 @router.get("/{chapter_id}/generation")
