@@ -673,6 +673,16 @@ function downloadProjectExport(format) {
   link.remove();
 }
 
+function downloadReverseAnalysisExport() {
+  if (!state.currentProject) return;
+  const link = document.createElement("a");
+  link.href = `/api/projects/${state.currentProject.id}/reverse-analysis/export`;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function downloadCurrentChapterMarkdown() {
   if (!state.currentChapter) return;
   const link = document.createElement("a");
@@ -4163,6 +4173,7 @@ $("importBackupBtn").addEventListener("click", triggerBackupImport);
 $("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
 $("exportMarkdownBtn").addEventListener("click", () => downloadProjectExport("markdown"));
+$("exportReverseAnalysisBtn").addEventListener("click", downloadReverseAnalysisExport);
 $("chapterForm").addEventListener("submit", createChapter);
 $("importManuscriptBtn").addEventListener("click", triggerManuscriptImport);
 $("importManuscriptInput").addEventListener("change", handleManuscriptSelected);

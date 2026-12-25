@@ -227,6 +227,27 @@ def export_project(
     )
 
 
+@router.get("/{project_id}/reverse-analysis/export")
+def export_reverse_analysis(
+    project_id: str,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    content = export_service.build_reverse_analysis_markdown(session, project)
+    filename = export_service.safe_export_filename(
+        f"{project.title}_反向拆书资料包", "md"
+    )
+    disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": disposition},
+    )
+
+
 @router.patch("/{project_id}", response_model=ProjectRead)
 def update_project(
     project_id: str,

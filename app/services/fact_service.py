@@ -479,6 +479,7 @@ def build_continuity_overview(
     *,
     current_chapter_no: int | None = None,
     stale_chapter_gap: int = 8,
+    timeline_limit: int = 50,
 ) -> dict[str, Any]:
     """把已确认事件归约为实体状态卡和伏笔生命周期。"""
     chapter_map = _chapter_number_map(session, project_id)
@@ -660,7 +661,8 @@ def build_continuity_overview(
     )
 
     open_count = sum(item["status"] != "recovered" for item in foreshadows)
-    timeline = list(reversed(timeline_items[-50:]))
+    safe_timeline_limit = max(1, min(int(timeline_limit or 50), 2000))
+    timeline = list(reversed(timeline_items[-safe_timeline_limit:]))
 
     return {
         "progress_chapter_no": progress_chapter_no,

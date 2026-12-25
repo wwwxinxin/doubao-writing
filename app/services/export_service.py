@@ -18,6 +18,7 @@ from app.models import (
     Outline,
     Project,
 )
+from app.services.fact_service import build_continuity_overview
 from app.services.review_service import (
     CONTENT_VERSION_KINDS,
     get_latest_content_version,
@@ -318,6 +319,158 @@ def build_fact_ledger_markdown(
                     meta_parts.append(f"置信度：{fact.confidence:.2f}")
                 if meta_parts:
                     lines.append(f"  - {' · '.join(meta_parts)}")
+        lines.append("")
+
+    return "\n".join(lines).strip() + "\n"
+
+
+CHAPTER_STATUS_TEXT = {
+    "planned": "待生成",
+    "draft": "草稿",
+    "generating": "生成中",
+    "reviewing": "审稿中",
+    "completed": "已完成",
+    "locked": "已锁定",
+}
+
+FORESHADOW_STATUS_TEXT = {
+    "open": "已埋设",
+    "advanced": "已推进",
+    "recovered": "已回收",
+}
+
+
+def _markdown_quote(text: str | None) -> str:
+    content = (text or "").strip()
+    if not content:
+        return "> （暂无）"
+    return "\n".join(f"> {line}" if line.strip() else ">" for line in content.splitlines())
+
+
+def build_reverse_analysis_markdown(session: Session, project: Project) -> str:
+    """聚合章节摘要、回顾和事实账本，供反向拆书与结构分析。"""
+    chapters = session.exec(
+        select(Chapter)
+        .where(Chapter.project_id == project.id)
+        .order_by(Chapter.chapter_no.asc())
+    ).all()
+    overview = build_continuity_overview(
+        session, project.id, timeline_limit=1000
+    )
+
+    total_words = sum(chapter.word_count or 0 for chapter in chapters)
+    summary_count = sum(bool((chapter.summary or "").strip()) for chapter in chapters)
+    recap_count = sum(bool((chapter.recap or "").strip()) for chapter in chapters)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    lines = [
+        f"# {project.title} · 反向拆书资料包",
+        "",
+        f"> 由豆包写作导出 · {now}",
+        "> 本资料包聚焦章节结构、情节回顾、实体状态与伏笔脉络；完整正文请另行导出 Markdown 合集。",
+        "",
+        "## 全书概览",
+        "",
+        f"- 章节数：{len(chapters)}",
+        f"- 记录字数：{total_words}",
+        f"- 规划摘要：{summary_count} 章",
+        f"- 章节回顾：{recap_count} 章",
+        f"- 实体/状态卡：{overview.get('entity_count', 0)} 个",
+        f"- 伏笔事件组：{overview.get('foreshadow_count', 0)} 组",
+        f"- 未回收伏笔：{overview.get('open_foreshadow_count', 0)} 组",
+        f"- 长期未推进提醒：{overview.get('stale_foreshadow_count', 0)} 组",
+        "",
+        "## 章节结构与回顾",
+        "",
+    ]
+
+    if not chapters:
+        lines.extend(["（暂无章节）", ""])
+
+    for chapter in chapters:
+        status = CHAPTER_STATUS_TEXT.get(chapter.status or "", chapter.status or "未知")
+        title = chapter.title or "未命名"
+        lines.extend(
+            [
+                f"### 第 {chapter.chapter_no} 章 {title}",
+                "",
+                f"- 状态：{status} · 字数：{chapter.word_count or 0}",
+                "",
+                "**规划摘要**",
+                "",
+                _markdown_quote(chapter.summary),
+                "",
+                "**章节回顾**",
+                "",
+                _markdown_quote(chapter.recap),
+                "",
+            ]
+        )
+
+    lines.extend(["## 实体当前状态", ""])
+    entities = overview.get("entities") or []
+    if not entities:
+        lines.extend(["（暂无已确认实体状态）", ""])
+    for entity in entities:
+        first_no = entity.get("first_chapter_no")
+        last_no = entity.get("last_chapter_no")
+        if first_no and last_no and first_no != last_no:
+            range_text = f"第 {first_no}–{last_no} 章"
+        elif first_no:
+            range_text = f"第 {first_no} 章"
+        else:
+            range_text = "章节未知"
+        lines.extend(
+            [
+                f"### {entity.get('entity_name') or '未命名实体'}",
+                "",
+                f"- 类型：{entity.get('entity_type') or 'other'} · 出现：{range_text} · {entity.get('mention_count', 0)} 条记录",
+                f"- 当前状态：{entity.get('current_state') or '暂无状态变化记录'}",
+                "",
+            ]
+        )
+
+    lines.extend(["## 伏笔脉络", ""])
+    foreshadows = overview.get("foreshadows") or []
+    if not foreshadows:
+        lines.extend(["（暂无已确认伏笔）", ""])
+    for item in foreshadows:
+        status = FORESHADOW_STATUS_TEXT.get(item.get("status"), item.get("status") or "未知")
+        planted = item.get("planted_chapter_no")
+        latest = item.get("latest_chapter_no")
+        meta = [status]
+        if planted:
+            meta.append(f"埋于第 {planted} 章")
+        if latest and latest != planted:
+            meta.append(f"最近第 {latest} 章")
+        if item.get("reminder_reason"):
+            meta.append(str(item["reminder_reason"]))
+        lines.extend(
+            [
+                f"### {item.get('title') or '未命名伏笔'}",
+                "",
+                f"- {' · '.join(meta)}",
+                f"- 最近内容：{item.get('latest_content') or '（暂无）'}",
+                "",
+            ]
+        )
+
+    lines.extend(["## 事实时间线", ""])
+    timeline = overview.get("timeline") or []
+    if not timeline:
+        lines.extend(["（暂无已确认事实）", ""])
+    for item in timeline:
+        chapter_no = item.get("chapter_no")
+        chapter_text = f"第 {chapter_no} 章" if chapter_no else "未绑定章节"
+        event_text = FACT_EVENT_TYPE_TEXT.get(
+            item.get("event_type"), item.get("event_type") or "事实"
+        )
+        entity_name = item.get("entity_name") or ""
+        prefix = f"- **{chapter_text} · {event_text}**"
+        if entity_name:
+            prefix += f"（{entity_name}）"
+        lines.append(f"{prefix}：{_markdown_inline(item.get('content'))}")
+    if timeline:
         lines.append("")
 
     return "\n".join(lines).strip() + "\n"

@@ -89,6 +89,8 @@ def setup_data() -> tuple[str, list[str]]:
                 title=f"第{chapter_no}章",
                 status="draft",
                 word_count=100,
+                summary=f"第{chapter_no}章规划摘要",
+                recap=f"第{chapter_no}章回顾",
             )
             session.add(chapter)
             session.flush()
@@ -220,6 +222,23 @@ def main() -> None:
         assert [item["chapter_no"] for item in timeline] == [3, 1], timeline
         assert all(item["chapter_title"] for item in timeline)
         assert all(item["event_type"] == "state_change" for item in timeline)
+
+        reverse_response = client.get(
+            f"/api/projects/{project_id}/reverse-analysis/export"
+        )
+        assert reverse_response.status_code == 200, reverse_response.text
+        reverse_text = reverse_response.text
+        assert "反向拆书资料包" in reverse_text
+        assert "第1章规划摘要" in reverse_text
+        assert "第3章回顾" in reverse_text
+        assert "实体当前状态" in reverse_text
+        assert "线索3指向废弃地铁站" in reverse_text
+        assert "attachment" in reverse_response.headers.get("content-disposition", "")
+
+        missing_reverse_response = client.get(
+            "/api/projects/not-exist/reverse-analysis/export"
+        )
+        assert missing_reverse_response.status_code == 404
 
         # 已有运行中任务时返回 409。
         with Session(engine) as session:
