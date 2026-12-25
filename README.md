@@ -7,7 +7,7 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 - FastAPI 本地后端；
 - SQLite 数据库与自动建表；
 - 项目、大纲、章节、章节版本、异步任务、模型 Trace 数据模型；
-- 应用内模型配置、`.env` 持久化、运行时热更新与连通性测试；
+- 应用内模型配置、`.env` 持久化、运行时热更新与连通性测试；模型请求对 408/429/5xx 和网络抖动执行最多 3 次退避重试，并优先遵守供应商 `Retry-After`，流式内容开始输出后不重试以避免重复正文；
 - L1 总纲 AI 生成、版本列表、编辑保存、批准锁定；
 - L2 卷纲生成与批准，且强制依赖已批准 L1；
 - 章节规划生成、批准，并安全同步到章节列表；
@@ -147,6 +147,9 @@ uv run python run_desktop.py
 
 # 运行蓝图、正文、审稿修复自动循环、事实抽取、状态归约和伏笔总览测试
 uv run python scripts/test_blueprint_flow.py
+
+# 运行模型网关重试策略测试（不访问真实模型）
+uv run python scripts/test_llm_retry.py
 
 # 查看数据库文件
 # data/doubao_writing.db

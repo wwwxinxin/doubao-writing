@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.llm import gateway as gateway_module
+from app.llm.gateway import LLMGateway
+
+
+SSE_CHUNK = (
+    'data: {"choices":[{"delta":{"content":"恢复正文"}}]}\n\n'
+    "data: [DONE]\n\n"
+)
+
+
+class FailingThenSuccessTransport(httpx.AsyncBaseTransport):
+    def __init__(self, status_code: int = 429) -> None:
+        self.status_code = status_code
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        if self.calls == 1:
+            return httpx.Response(
+                self.status_code,
+                headers={"Retry-After": "0"},
+                json={"error": {"message": "临时限流"}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "调用成功"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            },
+        )
+
+
+class StreamRetryTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        if self.calls == 1:
+            return httpx.Response(
+                503,
+                headers={"Retry-After": "0"},
+                json={"error": {"message": "服务暂时不可用"}},
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=SSE_CHUNK.encode("utf-8"),
+        )
+
+
+class BadRequestTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        return httpx.Response(400, json={"error": {"message": "参数错误"}})
+
+
+class RetryExhaustedTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        return httpx.Response(503, headers={"Retry-After": "0"})
+
+
+class MidStreamDisconnect(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield (
+            'data: {"choices":[{"delta":{"content":"已有片段"}}]}\n\n'
+        ).encode("utf-8")
+        raise httpx.ReadError("模拟流式连接中断")
+
+
+class MidStreamFailureTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=MidStreamDisconnect(),
+        )
+
+
+def make_client_class(transport: httpx.AsyncBaseTransport):
+    class MockAsyncClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)
+
+    return MockAsyncClient
+
+
+async def main_async() -> None:
+    gateway = LLMGateway(
+        api_key="test-key",
+        base_url="http://model.test/v1",
+        model="test-model",
+        timeout=5,
+        max_attempts=3,
+    )
+    messages = [{"role": "user", "content": "测试"}]
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    # 非流式：429 后重试成功。
+    transport = FailingThenSuccessTransport(429)
+    with patch.object(
+        gateway_module.httpx, "AsyncClient", make_client_class(transport)
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        content, usage = await gateway.chat(messages)
+    assert content == "调用成功"
+    assert usage["completion_tokens"] == 2
+    assert transport.calls == 2
+    assert sleep_calls == []
+
+    retry_response = httpx.Response(429, headers={"Retry-After": "3"})
+    assert gateway._retry_delay_seconds(retry_response, 1) == 3
+    assert gateway._retry_delay_seconds(None, 1) == 0.5
+    assert gateway._retry_delay_seconds(None, 4) == 4
+
+    # 非流式：400 属于请求错误，不重试。
+    bad_transport = BadRequestTransport()
+    sleep_calls.clear()
+    with patch.object(
+        gateway_module.httpx, "AsyncClient", make_client_class(bad_transport)
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        try:
+            await gateway.chat(messages)
+        except httpx.HTTPStatusError as exc:
+            assert exc.response.status_code == 400
+        else:
+            raise AssertionError("400 响应应当抛出 HTTPStatusError")
+    assert bad_transport.calls == 1
+    assert sleep_calls == []
+
+    # 非流式：503 达到最大尝试次数后抛出。
+    exhausted_transport = RetryExhaustedTransport()
+    with patch.object(
+        gateway_module.httpx, "AsyncClient", make_client_class(exhausted_transport)
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        try:
+            await gateway.chat(messages)
+        except httpx.HTTPStatusError as exc:
+            assert exc.response.status_code == 503
+        else:
+            raise AssertionError("持续 503 应当在重试耗尽后抛出")
+    assert exhausted_transport.calls == 3
+
+    # 流式：建连阶段 503 可重试，第二次正常输出。
+    stream_transport = StreamRetryTransport()
+    with patch.object(
+        gateway_module.httpx, "AsyncClient", make_client_class(stream_transport)
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        chunks = [chunk async for chunk in gateway.chat_stream(messages)]
+    assert "".join(chunks) == "恢复正文"
+    assert stream_transport.calls == 2
+
+    # 流式：已经输出片段后断连不能重新请求，避免重复正文。
+    mid_stream_transport = MidStreamFailureTransport()
+    with patch.object(
+        gateway_module.httpx,
+        "AsyncClient",
+        make_client_class(mid_stream_transport),
+    ), patch.object(gateway_module.asyncio, "sleep", fake_sleep):
+        emitted: list[str] = []
+        try:
+            async for chunk in gateway.chat_stream(messages):
+                emitted.append(chunk)
+        except httpx.ReadError:
+            pass
+        else:
+            raise AssertionError("流式读取中途断连应当向上抛出")
+    assert emitted == ["已有片段"]
+    assert mid_stream_transport.calls == 1
+
+
+def main() -> None:
+    asyncio.run(main_async())
+    print("LLM_RETRY_OK")
+
+
+if __name__ == "__main__":
+    main()
