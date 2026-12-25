@@ -1248,6 +1248,13 @@ button:disabled {
   color: #92400e;
 }
 
+.batch-retry-btn {
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;

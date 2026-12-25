@@ -849,6 +849,7 @@ function resetBatchRecapUI() {
   const panel = $("batchRecapProgress");
   panel.className = "batch-recap-progress hidden";
   panel.textContent = "";
+  $("retryBatchRecapBtn").classList.add("hidden");
 }
 
 function setBatchRecapRunningUI(jobId) {
@@ -860,6 +861,7 @@ function setBatchRecapRunningUI(jobId) {
   button.textContent = "停止生成";
   button.classList.add("danger");
   $("batchRecapOverwrite").disabled = true;
+  $("retryBatchRecapBtn").classList.add("hidden");
 }
 
 function setBatchRecapIdleUI() {
@@ -945,6 +947,11 @@ function attachBatchRecapJob(jobId) {
       const type = data.fatal_error || data.failed ? "error" : data.cancelled ? "warning" : "success";
 
       setBatchRecapProgress(text, type, failureMessages);
+      const hasUnfinished =
+        (data.failed || 0) > 0 ||
+        (Boolean(data.cancelled) &&
+          (data.generated || 0) + (data.failed || 0) < (data.total || 0));
+      $("retryBatchRecapBtn").classList.toggle("hidden", !hasUnfinished);
       closeBatchRecapEventSource();
       setBatchRecapIdleUI();
 
@@ -979,6 +986,7 @@ function attachBatchRecapJob(jobId) {
         ? "批量回顾任务已停止。"
         : data.error_message || "批量回顾任务已中断，可重新发起未完成章节。";
     setBatchRecapProgress(message, data.status === "cancelled" ? "warning" : "error");
+    $("retryBatchRecapBtn").classList.remove("hidden");
     closeBatchRecapEventSource();
     setBatchRecapIdleUI();
     if (state.currentProject?.id === projectId) {
@@ -2931,6 +2939,7 @@ $("toggleRecapBtn").addEventListener("click", toggleRecapPanel);
 $("saveRecapBtn").addEventListener("click", saveChapterRecap);
 $("generateRecapBtn").addEventListener("click", generateChapterRecap);
 $("batchRecapBtn").addEventListener("click", batchGenerateRecaps);
+$("retryBatchRecapBtn").addEventListener("click", batchGenerateRecaps);
 $("chapterRecapInput").addEventListener("input", () => {
   if (!state.recapSaving) state.recapDirty = true;
 });

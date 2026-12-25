@@ -1318,9 +1318,13 @@ def main() -> None:
             )
             assert save_response.status_code == 200, save_response.text
 
+        failure_attempts = {"count": 0}
+
         async def flaky_recap_chat(messages, **kwargs):
             if "失败隔离标记" in messages[-1]["content"]:
-                raise RuntimeError("模拟模型失败")
+                failure_attempts["count"] += 1
+                if failure_attempts["count"] == 1:
+                    raise RuntimeError("模拟模型临时失败")
             return await fake_recap_chat(messages, **kwargs)
 
         with patch("app.llm.gateway.llm_gateway.chat", flaky_recap_chat):
@@ -1334,13 +1338,23 @@ def main() -> None:
         assert failure_done["generated"] == 1, failure_done
         assert failure_done["failed"] == 1, failure_done
 
+        with patch("app.llm.gateway.llm_gateway.chat", fake_recap_chat):
+            retry_job, retry_events = run_batch_recap_job(
+                client, failure_project_id
+            )
+        retry_done = parse_sse_done(retry_events)
+        assert retry_job["status"] == "succeeded", retry_job
+        assert retry_done["generated"] == 1, retry_done
+        assert retry_done["failed"] == 0, retry_done
+        assert retry_done["skipped_existing"] == 1, retry_done
+
         failure_chapters = client.get(
             f"/api/chapters/project/{failure_project_id}"
         ).json()
         failure_recaps = {
             item["id"]: item["recap"] for item in failure_chapters
         }
-        assert not failure_recaps[failure_chapter_ids[0]]
+        assert "玄铁令牌" in failure_recaps[failure_chapter_ids[0]]
         assert "玄铁令牌" in failure_recaps[failure_chapter_ids[1]]
 
         overwrite_project = client.post(
