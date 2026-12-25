@@ -294,6 +294,12 @@ def main() -> None:
         blueprint_versions = [v for v in versions.json() if v["kind"] == "blueprint"]
         assert len(blueprint_versions) == 2, blueprint_versions
 
+        content_before_draft = client.get(f"/api/chapters/{chapter_id}/content")
+        assert content_before_draft.status_code == 200, content_before_draft.text
+        assert content_before_draft.json()["content_md"] == ""
+        assert content_before_draft.json()["version_id"] is None
+        assert content_before_draft.json()["version_no"] is None
+
         chapter_detail = client.get(f"/api/chapters/{chapter_id}")
         assert chapter_detail.status_code == 200
         assert chapter_detail.json()["status"] == "ready_for_draft"

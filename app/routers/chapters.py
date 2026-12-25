@@ -403,14 +403,17 @@ def get_chapter_content(
 
     version = None
     if chapter.current_version_id:
-        version = session.get(ChapterVersion, chapter.current_version_id)
+        current_version = session.get(ChapterVersion, chapter.current_version_id)
+        if (
+            current_version is not None
+            and current_version.chapter_id == chapter_id
+            and current_version.kind in review_service.CONTENT_VERSION_KINDS
+            and (current_version.content_md or "").strip()
+        ):
+            version = current_version
 
     if version is None:
-        version = session.exec(
-            select(ChapterVersion)
-            .where(ChapterVersion.chapter_id == chapter_id)
-            .order_by(desc(ChapterVersion.version_no))
-        ).first()
+        version = review_service.get_latest_content_version(session, chapter_id)
 
     return ChapterContentRead(
         chapter_id=chapter.id,
