@@ -423,9 +423,24 @@ def main() -> None:
 
         from app.database import Session as ContinueDbSession, engine as continue_engine
         from app.models import Job as ContinueJob
-        from app.services import job_service as continue_job_service
+        from app.services import (
+            draft_service as continue_draft_service,
+            job_service as continue_job_service,
+        )
 
-        continuation_prefix = "中断前缀：林默停在站台入口，听见隧道里传来脚步声。"
+        repeated_sentence = "林默走进废弃地铁站，站台的灯一盏盏亮起。"
+        continuation_prefix = (
+            "中断前缀：林默停在站台入口，听见隧道里传来脚步声。" + repeated_sentence
+        )
+
+        merged_preview, appended_preview = (
+            continue_draft_service.build_continuation_content(
+                continuation_prefix,
+                repeated_sentence + "\n\n他握紧旧手机。",
+            )
+        )
+        assert merged_preview.count(repeated_sentence) == 1
+        assert appended_preview.startswith("他握紧旧手机。")
         with ContinueDbSession(continue_engine) as continue_session:
             continuation_job = ContinueJob(
                 project_id=project_id,
@@ -460,7 +475,8 @@ def main() -> None:
         assert continued_content.status_code == 200
         continued_text = continued_content.json()["content_md"]
         assert continuation_prefix in continued_text
-        assert "林默走进废弃地铁站" in continued_text
+        assert continued_text.count("林默走进废弃地铁站") == 1
+        assert "他握紧妹妹留下的旧手机" in continued_text
 
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             review_response = client.post(f"/api/chapters/{chapter_id}/review")

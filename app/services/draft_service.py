@@ -15,12 +15,55 @@ _CJK_CHAR_RE = re.compile(
     r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3001-\u303f\uff01-\uff5e]"
 )
 _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+_CONTINUATION_OVERLAP_MIN_CHARS = 12
+_CONTINUATION_OVERLAP_MAX_CHARS = 4000
+_PARAGRAPH_END_CHARS = set("。！？!?…”’」』）)】")
 
 
 def count_words(text: str) -> int:
     """统计中文汉字/标点与英文数字单词数，避免整段中文被算成一个词。"""
     text = text or ""
     return len(_CJK_CHAR_RE.findall(text)) + len(_LATIN_WORD_RE.findall(text))
+
+
+def _continuation_overlap_size(left: str, right: str) -> int:
+    """返回 left 后缀与 right 前缀的最长精确重叠长度。"""
+    max_size = min(
+        len(left),
+        len(right),
+        _CONTINUATION_OVERLAP_MAX_CHARS,
+    )
+    for size in range(max_size, _CONTINUATION_OVERLAP_MIN_CHARS - 1, -1):
+        if left.endswith(right[:size]):
+            return size
+    return 0
+
+
+def build_continuation_content(prefix: str, generated: str) -> tuple[str, str]:
+    """拼接中断前缀和续写输出，去掉模型重复输出的前缀尾部。
+
+    返回 (完整正文, 实际新增片段)。新增片段可能为空，由调用方决定是否报错。
+    """
+    raw_left = prefix or ""
+    left = raw_left.rstrip()
+    right = (generated or "").strip()
+
+    if not left:
+        return right, right
+    if not right:
+        return left, ""
+
+    overlap = _continuation_overlap_size(left, right)
+    if overlap:
+        right = right[overlap:].strip()
+
+    if not right:
+        return left, ""
+
+    had_trailing_break = len(raw_left) != len(raw_left.rstrip())
+    starts_new_paragraph = had_trailing_break or left[-1] in _PARAGRAPH_END_CHARS
+    separator = "\n\n" if starts_new_paragraph else ""
+    return f"{left}{separator}{right}", right
 
 
 def save_generated_content(

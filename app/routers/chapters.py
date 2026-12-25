@@ -874,11 +874,15 @@ async def stream_ai_draft(
 
             cancel_token.raise_if_cancelled()
             generated_content = "".join(chunks)
-            content = (
-                continuation_prefix + generated_content
-                if continuation_prefix
-                else generated_content
-            ).strip()
+            if continuation_prefix:
+                content, appended_content = draft_service.build_continuation_content(
+                    continuation_prefix,
+                    generated_content,
+                )
+                if not appended_content.strip():
+                    raise RuntimeError("模型仅重复了已有片段，未生成新的正文内容")
+            else:
+                content = generated_content.strip()
             if not content:
                 raise RuntimeError("模型未返回有效正文")
 
