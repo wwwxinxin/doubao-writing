@@ -737,6 +737,7 @@ def get_chapter_context(
 @router.post("/{chapter_id}/draft/stream")
 async def stream_ai_draft(
     chapter_id: str,
+    checkpoint_job_id: str | None = Query(None),
     session: Session = Depends(get_session),
 ):
     chapter = session.get(Chapter, chapter_id)
@@ -761,14 +762,48 @@ async def stream_ai_draft(
     continuity_context = fact_service.build_continuity_context(
         session, chapter.project_id, chapter
     )
-    messages = DraftAgent.build_messages(
-        project=project,
-        chapter=chapter,
-        blueprint=blueprint_data,
-        l1_markdown=l1.content_md or "",
-        l2_markdown=l2.content_md or "",
-        continuity_context=continuity_context,
-    )
+
+    continuation_prefix = ""
+    continuation_job_id: str | None = None
+    if checkpoint_job_id:
+        checkpoint_job = session.get(Job, checkpoint_job_id)
+        if (
+            checkpoint_job is None
+            or checkpoint_job.chapter_id != chapter_id
+            or checkpoint_job.project_id != chapter.project_id
+            or checkpoint_job.job_type != "draft_generate"
+        ):
+            raise HTTPException(status_code=404, detail="可续写的中断任务不存在")
+        if checkpoint_job.status not in {"failed", "cancelled"}:
+            raise HTTPException(
+                status_code=409,
+                detail="只能基于失败、取消或服务中断的任务片段续写",
+            )
+        checkpoint = job_service.get_generation_checkpoint(checkpoint_job)
+        if checkpoint is None:
+            raise HTTPException(status_code=409, detail="该任务没有可续写的生成片段")
+        continuation_prefix = str(checkpoint.get("content") or "")
+        continuation_job_id = checkpoint_job.id
+
+    if continuation_prefix:
+        messages = DraftAgent.build_continue_messages(
+            project=project,
+            chapter=chapter,
+            blueprint=blueprint_data,
+            l1_markdown=l1.content_md or "",
+            l2_markdown=l2.content_md or "",
+            existing_content=continuation_prefix,
+            continuity_context=continuity_context,
+        )
+    else:
+        messages = DraftAgent.build_messages(
+            project=project,
+            chapter=chapter,
+            blueprint=blueprint_data,
+            l1_markdown=l1.content_md or "",
+            l2_markdown=l2.content_md or "",
+            continuity_context=continuity_context,
+        )
     blueprint_version_id = blueprint_version.id if blueprint_version else None
     cancel_token = generation_control.register(chapter_id, "draft")
     if cancel_token is None:
@@ -780,8 +815,12 @@ async def stream_ai_draft(
             project_id=chapter.project_id,
             chapter_id=chapter_id,
             job_type="draft_generate",
-            message="正在流式生成正文",
-            input_data={"blueprint_version_id": blueprint_version_id},
+            message="正在基于中断片段续写正文" if continuation_prefix else "正在流式生成正文",
+            input_data={
+                "blueprint_version_id": blueprint_version_id,
+                "continued_from_job_id": continuation_job_id,
+                "prefix_length": len(continuation_prefix),
+            },
         )
         cancel_token.job_id = generation_job.id
     except Exception:
@@ -797,6 +836,8 @@ async def stream_ai_draft(
             generation_job.id, event_name, data
         ),
     )
+    if continuation_prefix:
+        hub_session.content = continuation_prefix
 
     async def run_draft_generation() -> None:
         started = time.perf_counter()
@@ -805,8 +846,17 @@ async def stream_ai_draft(
 
         hub_session.publish(
             "start",
-            {"chapter_id": chapter_id, "job_id": generation_job.id},
+            {
+                "chapter_id": chapter_id,
+                "job_id": generation_job.id,
+                "continued": bool(continuation_prefix),
+            },
         )
+        if continuation_prefix:
+            hub_session.publish(
+                "snapshot",
+                {"text": continuation_prefix, "continued": True},
+            )
 
         try:
             async for delta in llm_gateway.chat_stream(messages, temperature=0.85):
@@ -823,7 +873,12 @@ async def stream_ai_draft(
                     last_checkpoint_at = now
 
             cancel_token.raise_if_cancelled()
-            content = "".join(chunks).strip()
+            generated_content = "".join(chunks)
+            content = (
+                continuation_prefix + generated_content
+                if continuation_prefix
+                else generated_content
+            ).strip()
             if not content:
                 raise RuntimeError("模型未返回有效正文")
 
@@ -837,6 +892,8 @@ async def stream_ai_draft(
                     content,
                     model_name=llm_gateway.model,
                     blueprint_version_id=blueprint_version_id,
+                    continuation_job_id=continuation_job_id,
+                    prefix_length=len(continuation_prefix),
                 )
                 version_id = version.id
                 version_no = version.version_no
@@ -859,6 +916,7 @@ async def stream_ai_draft(
                 "version_no": version_no,
                 "word_count": word_count,
                 "job_id": generation_job.id,
+                "continued": bool(continuation_prefix),
             }
             _finish_generation_job(
                 generation_job.id,

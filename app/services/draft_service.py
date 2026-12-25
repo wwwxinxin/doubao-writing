@@ -86,17 +86,23 @@ def save_ai_draft(
     *,
     model_name: str | None,
     blueprint_version_id: str | None = None,
+    continuation_job_id: str | None = None,
+    prefix_length: int | None = None,
 ) -> ChapterVersion:
+    metadata: dict[str, object] = {"blueprint_version_id": blueprint_version_id}
+    if continuation_job_id:
+        metadata["continuation_job_id"] = continuation_job_id
+        metadata["continuation_prefix_length"] = prefix_length or 0
     return save_generated_content(
         session,
         chapter,
         content,
         kind="ai_generated",
         label_prefix="AI 正文",
-        generator="draft_agent",
+        generator="draft_agent_continue" if continuation_job_id else "draft_agent",
         prompt_version=DRAFT_PROMPT_VERSION,
         model_name=model_name,
-        metadata={"blueprint_version_id": blueprint_version_id},
+        metadata=metadata,
     )
 
 

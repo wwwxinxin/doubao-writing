@@ -60,3 +60,34 @@ L2 卷纲：
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
+
+    @staticmethod
+    def build_continue_messages(
+        project: Project,
+        chapter: Chapter,
+        blueprint: dict[str, Any],
+        l1_markdown: str,
+        l2_markdown: str,
+        existing_content: str,
+        continuity_context: str = "暂无已确认的跨章事实。",
+    ) -> list[dict[str, str]]:
+        messages = DraftAgent.build_messages(
+            project=project,
+            chapter=chapter,
+            blueprint=blueprint,
+            l1_markdown=l1_markdown,
+            l2_markdown=l2_markdown,
+            continuity_context=continuity_context,
+        )
+        prefix = (existing_content or "").strip()
+        messages[-1]["content"] += f"""
+
+以下是本章上一次中断时已经生成的片段：
+{prefix}
+
+请从该片段的最后继续生成后续正文。要求：
+1. 不要重复、改写或概括已有片段；
+2. 直接输出需要追加的后续正文；
+3. 保持人称、时态、场景、语气和段落衔接一致；
+4. 继续完成蓝图中尚未发生的事件，并落实章末钩子。"""
+        return messages

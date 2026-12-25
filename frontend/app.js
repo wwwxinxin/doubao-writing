@@ -2213,12 +2213,20 @@ function renderJobHistory() {
       !generationBusy &&
       !chapterLocked &&
       (generationAction !== "fix" || Boolean(state.review?.issues?.length));
+    const canContinueCheckpoint =
+      generationAction === "draft" &&
+      generationTerminal &&
+      job.has_checkpoint &&
+      !generationBusy &&
+      !chapterLocked;
     let recoveryHint = "";
 
     if (generationAction && chapterLocked) {
       recoveryHint = "章节已锁定，不能重新发起正文或修复生成；请先解锁章节。";
     } else if (generationAction && job.has_checkpoint) {
-      recoveryHint = "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。";
+      recoveryHint = generationAction === "draft"
+        ? "任务保留了最后生成片段，可直接续写，或恢复到编辑器检查后手动保存；检查点不会自动成为正式版本。"
+        : "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。";
     } else if (generationAction && job.error_code === "SERVER_RESTARTED") {
       recoveryHint = "服务重启后不会自动续跑；若浏览器保留了中断片段，可先在编辑器恢复并手动保存，也可以重新发起生成。";
     } else if (generationAction && job.status === "cancelled") {
@@ -2242,6 +2250,11 @@ function renderJobHistory() {
         `<button class="secondary" type="button" data-job-action="regenerate" data-generation-type="${generationAction}" data-job-id="${job.id}">${buttonText}</button>`
       );
     }
+    if (canContinueCheckpoint) {
+      actions.push(
+        `<button class="secondary" type="button" data-job-action="continue-checkpoint" data-job-id="${job.id}">续写片段</button>`
+      );
+    }
     if (
       generationAction &&
       generationTerminal &&
@@ -2249,7 +2262,7 @@ function renderJobHistory() {
       !chapterLocked
     ) {
       actions.push(
-        `<button class="secondary" type="button" data-job-action="restore-checkpoint" data-job-id="${job.id}">恢复片段</button>`
+        `<button class="ghost" type="button" data-job-action="restore-checkpoint" data-job-id="${job.id}">恢复到编辑器</button>`
       );
     }
     actions.push(
@@ -2380,6 +2393,11 @@ async function handleJobHistoryAction(event) {
     if (generationType === "draft") void generateDraft();
     if (generationType === "fix") void fixDraft();
     if (generationType === "auto_fix") void runAutoFixLoop();
+    return;
+  }
+
+  if (jobAction === "continue-checkpoint") {
+    await generateDraft({ continueJobId: jobId });
     return;
   }
 
@@ -2564,15 +2582,25 @@ async function stopActiveGeneration() {
   }
 }
 
-async function generateDraft() {
+async function generateDraft(options = {}) {
   if (!state.currentChapter || state.draftStreaming) return;
   if (!ensureChapterWritable()) return;
 
+  const continueJobId =
+    typeof options === "string" ? options : options.continueJobId || null;
   const editor = $("chapterEditor");
   const hasText = editor.value.trim().length > 0;
   if (
+    !continueJobId &&
     (state.chapterDirty || hasText) &&
     !window.confirm("AI 正文会流式替换当前编辑器内容，并在完成后自动保存为新版本。未保存内容建议先保存，确定继续吗？")
+  ) {
+    return;
+  }
+  if (
+    continueJobId &&
+    state.chapterDirty &&
+    !window.confirm("当前编辑器有未保存修改，续写会使用任务检查点片段并在完成后保存新版本，是否继续？")
   ) {
     return;
   }
@@ -2583,13 +2611,19 @@ async function generateDraft() {
   editor.value = "";
   editor.disabled = false;
   $("saveChapter").disabled = true;
-  setInlineStatus("saveStatus", "正在根据批准蓝图生成正文…");
+  setInlineStatus(
+    "saveStatus",
+    continueJobId ? "正在基于中断片段续写正文…" : "正在根据批准蓝图生成正文…"
+  );
   renderBlueprint();
   updateReviewButtons();
 
   try {
+    const params = new URLSearchParams();
+    if (continueJobId) params.set("checkpoint_job_id", continueJobId);
+    const query = params.toString() ? `?${params.toString()}` : "";
     const response = await fetch(
-      `/api/chapters/${state.currentChapter.id}/draft/stream`,
+      `/api/chapters/${state.currentChapter.id}/draft/stream${query}`,
       { method: "POST" }
     );
     const data = await consumeChapterStream(response, editor);

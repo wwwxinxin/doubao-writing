@@ -415,6 +415,53 @@ def main() -> None:
         assert all(event["event_type"] != "delta" for event in event_records)
         assert all(isinstance(event["data"], dict) for event in event_records)
 
+        missing_continuation_response = client.post(
+            f"/api/chapters/{chapter_id}/draft/stream",
+            params={"checkpoint_job_id": "missing-job"},
+        )
+        assert missing_continuation_response.status_code == 404
+
+        from app.database import Session as ContinueDbSession, engine as continue_engine
+        from app.models import Job as ContinueJob
+        from app.services import job_service as continue_job_service
+
+        continuation_prefix = "中断前缀：林默停在站台入口，听见隧道里传来脚步声。"
+        with ContinueDbSession(continue_engine) as continue_session:
+            continuation_job = ContinueJob(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="draft_generate",
+                status="failed",
+                stage_message="生成失败",
+                error_code="GENERATION_FAILED",
+                max_attempts=1,
+            )
+            continue_session.add(continuation_job)
+            continue_session.commit()
+            continuation_job_id = continuation_job.id
+            continue_job_service.save_generation_checkpoint(
+                continue_session,
+                continuation_job,
+                continuation_prefix,
+                "draft_failed",
+            )
+
+        with patch("app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream):
+            continuation_response = client.post(
+                f"/api/chapters/{chapter_id}/draft/stream",
+                params={"checkpoint_job_id": continuation_job_id},
+            )
+            assert continuation_response.status_code == 200, continuation_response.text
+            assert "event: snapshot" in continuation_response.text
+            assert continuation_prefix in continuation_response.text
+            assert "event: done" in continuation_response.text
+
+        continued_content = client.get(f"/api/chapters/{chapter_id}/content")
+        assert continued_content.status_code == 200
+        continued_text = continued_content.json()["content_md"]
+        assert continuation_prefix in continued_text
+        assert "林默走进废弃地铁站" in continued_text
+
         with patch("app.llm.gateway.llm_gateway.chat", fake_chat):
             review_response = client.post(f"/api/chapters/{chapter_id}/review")
             assert review_response.status_code == 200, review_response.text
