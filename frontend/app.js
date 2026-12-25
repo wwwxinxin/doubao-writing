@@ -2214,17 +2214,18 @@ function renderJobHistory() {
       !chapterLocked &&
       (generationAction !== "fix" || Boolean(state.review?.issues?.length));
     const canContinueCheckpoint =
-      generationAction === "draft" &&
+      ["draft", "fix"].includes(generationAction) &&
       generationTerminal &&
       job.has_checkpoint &&
       !generationBusy &&
-      !chapterLocked;
+      !chapterLocked &&
+      (generationAction !== "fix" || Boolean(state.review?.issues?.length));
     let recoveryHint = "";
 
     if (generationAction && chapterLocked) {
       recoveryHint = "章节已锁定，不能重新发起正文或修复生成；请先解锁章节。";
     } else if (generationAction && job.has_checkpoint) {
-      recoveryHint = generationAction === "draft"
+      recoveryHint = ["draft", "fix"].includes(generationAction)
         ? "任务保留了最后生成片段，可直接续写，或恢复到编辑器检查后手动保存；检查点不会自动成为正式版本。"
         : "任务保留了最后生成片段，可恢复到编辑器检查并手动保存；检查点不会自动成为正式版本。";
     } else if (generationAction && job.error_code === "SERVER_RESTARTED") {
@@ -2252,7 +2253,7 @@ function renderJobHistory() {
     }
     if (canContinueCheckpoint) {
       actions.push(
-        `<button class="secondary" type="button" data-job-action="continue-checkpoint" data-job-id="${job.id}">续写片段</button>`
+        `<button class="secondary" type="button" data-job-action="continue-checkpoint" data-generation-type="${generationAction}" data-job-id="${job.id}">续写片段</button>`
       );
     }
     if (
@@ -2397,7 +2398,12 @@ async function handleJobHistoryAction(event) {
   }
 
   if (jobAction === "continue-checkpoint") {
-    await generateDraft({ continueJobId: jobId });
+    const generationType = button.dataset.generationType || "draft";
+    if (generationType === "fix") {
+      await fixDraft({ continueJobId: jobId });
+    } else {
+      await generateDraft({ continueJobId: jobId });
+    }
     return;
   }
 
@@ -3156,23 +3162,51 @@ async function runReview() {
   renderReview();
 }
 
-async function fixDraft() {
+async function fixDraft(options = {}) {
   if (!state.currentChapter || state.fixStreaming || !state.review?.issues?.length) return;
   if (!ensureChapterWritable()) return;
-  if (!window.confirm("将根据最新审稿意见流式生成完整修复稿，并自动保存为新版本。确定继续吗？")) return;
 
+  const continueJobId =
+    typeof options === "string" ? options : options.continueJobId || null;
   const editor = $("chapterEditor");
+  if (
+    !continueJobId &&
+    !window.confirm("将根据最新审稿意见流式生成完整修复稿，并自动保存为新版本。确定继续吗？")
+  ) {
+    return;
+  }
+  if (
+    continueJobId &&
+    state.chapterDirty &&
+    !window.confirm("当前编辑器有未保存修改，续写会使用修复任务检查点片段并在完成后保存新版本，是否继续？")
+  ) {
+    return;
+  }
+  if (
+    continueJobId &&
+    !state.chapterDirty &&
+    !window.confirm("将基于中断的修复片段继续请求模型，并在完成后保存为新的修复版本。确定继续吗？")
+  ) {
+    return;
+  }
+
   state.fixStreaming = true;
   state.chapterDirty = false;
   clearEditorRecovery(state.currentChapter.id);
   editor.value = "";
   $("saveChapter").disabled = true;
-  setInlineStatus("saveStatus", "正在根据审稿意见修复正文…");
+  setInlineStatus(
+    "saveStatus",
+    continueJobId ? "正在基于中断片段续写修复稿…" : "正在根据审稿意见修复正文…"
+  );
   updateReviewButtons();
 
   try {
+    const params = new URLSearchParams();
+    if (continueJobId) params.set("checkpoint_job_id", continueJobId);
+    const query = params.toString() ? `?${params.toString()}` : "";
     const response = await fetch(
-      `/api/chapters/${state.currentChapter.id}/fix/stream`,
+      `/api/chapters/${state.currentChapter.id}/fix/stream${query}`,
       { method: "POST" }
     );
     const data = await consumeChapterStream(response, editor);

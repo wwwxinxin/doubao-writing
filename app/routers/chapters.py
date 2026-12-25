@@ -126,6 +126,34 @@ def _persist_generation_checkpoint(
         logger.exception("写入生成片段检查点失败：job_id=%s", job_id)
 
 
+def _get_checkpoint_continuation(
+    session: Session,
+    chapter: Chapter,
+    checkpoint_job_id: str | None,
+    job_type: str,
+) -> tuple[str, str | None]:
+    if not checkpoint_job_id:
+        return "", None
+
+    checkpoint_job = session.get(Job, checkpoint_job_id)
+    if (
+        checkpoint_job is None
+        or checkpoint_job.chapter_id != chapter.id
+        or checkpoint_job.project_id != chapter.project_id
+        or checkpoint_job.job_type != job_type
+    ):
+        raise HTTPException(status_code=404, detail="可续写的中断任务不存在")
+    if checkpoint_job.status not in {"failed", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail="只能基于失败、取消或服务中断的任务片段续写",
+        )
+    checkpoint = job_service.get_generation_checkpoint(checkpoint_job)
+    if not checkpoint:
+        raise HTTPException(status_code=409, detail="该任务没有可续写的生成片段")
+    return str(checkpoint.get("content") or ""), checkpoint_job.id
+
+
 def _finish_generation_job(
     job_id: str | None,
     status: str,
@@ -763,27 +791,9 @@ async def stream_ai_draft(
         session, chapter.project_id, chapter
     )
 
-    continuation_prefix = ""
-    continuation_job_id: str | None = None
-    if checkpoint_job_id:
-        checkpoint_job = session.get(Job, checkpoint_job_id)
-        if (
-            checkpoint_job is None
-            or checkpoint_job.chapter_id != chapter_id
-            or checkpoint_job.project_id != chapter.project_id
-            or checkpoint_job.job_type != "draft_generate"
-        ):
-            raise HTTPException(status_code=404, detail="可续写的中断任务不存在")
-        if checkpoint_job.status not in {"failed", "cancelled"}:
-            raise HTTPException(
-                status_code=409,
-                detail="只能基于失败、取消或服务中断的任务片段续写",
-            )
-        checkpoint = job_service.get_generation_checkpoint(checkpoint_job)
-        if checkpoint is None:
-            raise HTTPException(status_code=409, detail="该任务没有可续写的生成片段")
-        continuation_prefix = str(checkpoint.get("content") or "")
-        continuation_job_id = checkpoint_job.id
+    continuation_prefix, continuation_job_id = _get_checkpoint_continuation(
+        session, chapter, checkpoint_job_id, "draft_generate"
+    )
 
     if continuation_prefix:
         messages = DraftAgent.build_continue_messages(
@@ -1099,6 +1109,7 @@ async def review_chapter(
 @router.post("/{chapter_id}/fix/stream")
 async def fix_chapter_stream(
     chapter_id: str,
+    checkpoint_job_id: str | None = Query(None),
     session: Session = Depends(get_session),
 ):
     chapter = session.get(Chapter, chapter_id)
@@ -1131,14 +1142,28 @@ async def fix_chapter_stream(
     continuity_context = fact_service.build_continuity_context(
         session, chapter.project_id, chapter
     )
-    messages = ReviewAgent.build_fix_messages(
-        project=project,
-        chapter=chapter,
-        draft=draft_text,
-        blueprint=blueprint_data,
-        review=review_data,
-        continuity_context=continuity_context,
+    continuation_prefix, continuation_job_id = _get_checkpoint_continuation(
+        session, chapter, checkpoint_job_id, "fix_generate"
     )
+    if continuation_prefix:
+        messages = ReviewAgent.build_fix_continue_messages(
+            project=project,
+            chapter=chapter,
+            draft=draft_text,
+            blueprint=blueprint_data,
+            review=review_data,
+            existing_content=continuation_prefix,
+            continuity_context=continuity_context,
+        )
+    else:
+        messages = ReviewAgent.build_fix_messages(
+            project=project,
+            chapter=chapter,
+            draft=draft_text,
+            blueprint=blueprint_data,
+            review=review_data,
+            continuity_context=continuity_context,
+        )
     blueprint_version_id = blueprint_version.id if blueprint_version else None
     review_id = review.id
     cancel_token = generation_control.register(chapter_id, "fix")
@@ -1155,6 +1180,8 @@ async def fix_chapter_stream(
             input_data={
                 "review_id": review_id,
                 "blueprint_version_id": blueprint_version_id,
+                "continued_from_job_id": continuation_job_id,
+                "prefix_length": len(continuation_prefix),
             },
         )
         cancel_token.job_id = generation_job.id
@@ -1171,6 +1198,8 @@ async def fix_chapter_stream(
             generation_job.id, event_name, data
         ),
     )
+    if continuation_prefix:
+        hub_session.content = continuation_prefix
 
     async def run_fix_generation() -> None:
         started = time.perf_counter()
@@ -1182,8 +1211,14 @@ async def fix_chapter_stream(
                 "chapter_id": chapter_id,
                 "review_id": review_id,
                 "job_id": generation_job.id,
+                "continued": bool(continuation_prefix),
             },
         )
+        if continuation_prefix:
+            hub_session.publish(
+                "snapshot",
+                {"text": continuation_prefix, "continued": True},
+            )
 
         try:
             async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
@@ -1200,7 +1235,16 @@ async def fix_chapter_stream(
                     last_checkpoint_at = now
 
             cancel_token.raise_if_cancelled()
-            content = "".join(chunks).strip()
+            generated_content = "".join(chunks)
+            if continuation_prefix:
+                content, appended_content = draft_service.build_continuation_content(
+                    continuation_prefix,
+                    generated_content,
+                )
+                if not appended_content.strip():
+                    raise RuntimeError("模型仅重复了已有修复片段，未生成新的内容")
+            else:
+                content = generated_content.strip()
             if not content:
                 raise RuntimeError("模型未返回有效修复稿")
 
@@ -1216,6 +1260,8 @@ async def fix_chapter_stream(
                     model_name=llm_gateway.model,
                     review_id=review_id,
                     blueprint_version_id=blueprint_version_id,
+                    continuation_job_id=continuation_job_id,
+                    prefix_length=len(continuation_prefix),
                 )
 
                 db_review = save_session.get(ChapterReview, review_id)
@@ -1245,6 +1291,7 @@ async def fix_chapter_stream(
                 "word_count": word_count,
                 "review_id": review_id,
                 "job_id": generation_job.id,
+                "continued": bool(continuation_prefix),
             }
             _finish_generation_job(
                 generation_job.id,
@@ -1254,6 +1301,8 @@ async def fix_chapter_stream(
                     "version_no": version_no,
                     "word_count": word_count,
                     "review_id": review_id,
+                    "continued_from_job_id": continuation_job_id,
+                    "prefix_length": len(continuation_prefix),
                 },
                 message=f"修复稿已保存为 v{version_no}",
             )

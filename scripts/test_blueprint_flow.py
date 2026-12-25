@@ -526,6 +526,67 @@ def main() -> None:
         reviews_after_fix = client.get(f"/api/chapters/{chapter_id}/reviews").json()
         assert reviews_after_fix[0]["fix_version_id"] is not None
 
+        from app.database import Session as FixContinueDbSession, engine as fix_continue_engine
+        from app.services import job_service as fix_continue_job_service
+
+        fix_prefix = "修复中断片段：林默停在站台入口，听见隧道里传来电流声。"
+        with FixContinueDbSession(fix_continue_engine) as fix_job_session:
+            interrupted_fix_job = fix_continue_job_service.create_job(
+                fix_job_session,
+                project_id=project_id,
+                chapter_id=chapter_id,
+                job_type="fix_generate",
+                input_data={"review_id": reviews_after_fix[0]["id"]},
+            )
+            interrupted_fix_job.status = "failed"
+            interrupted_fix_job.error_code = "MODEL_STREAM_INTERRUPTED"
+            fix_continue_job_service.save_generation_checkpoint(
+                fix_job_session,
+                interrupted_fix_job,
+                fix_prefix,
+                "fix_failed",
+            )
+            interrupted_fix_job_id = interrupted_fix_job.id
+
+        wrong_type_response = client.post(
+            f"/api/chapters/{chapter_id}/fix/stream",
+            params={"checkpoint_job_id": chapter_id},
+        )
+        assert wrong_type_response.status_code == 404
+
+        with patch("app.llm.gateway.llm_gateway.chat_stream", fake_chat_stream):
+            fix_continue_response = client.post(
+                f"/api/chapters/{chapter_id}/fix/stream",
+                params={"checkpoint_job_id": interrupted_fix_job_id},
+            )
+            assert fix_continue_response.status_code == 200, fix_continue_response.text
+            assert "event: snapshot" in fix_continue_response.text
+            assert fix_prefix in fix_continue_response.text
+            assert '"continued": true' in fix_continue_response.text
+
+        continued_fix_content = client.get(f"/api/chapters/{chapter_id}/content")
+        assert continued_fix_content.status_code == 200
+        continued_fix_text = continued_fix_content.json()["content_md"]
+        assert fix_prefix in continued_fix_text
+        assert "旧手机" in continued_fix_text
+
+        continued_fix_jobs = client.get(
+            "/api/jobs",
+            params={"chapter_id": chapter_id, "limit": 100},
+        ).json()
+        continued_fix_job = next(
+            job
+            for job in continued_fix_jobs
+            if job["job_type"] == "fix_generate"
+            and json.loads(job.get("result_json") or "{}").get(
+                "continued_from_job_id"
+            )
+            == interrupted_fix_job_id
+        )
+        continued_fix_result = json.loads(continued_fix_job.get("result_json") or "{}")
+        assert continued_fix_job["status"] == "succeeded"
+        assert continued_fix_result["prefix_length"] == len(fix_prefix)
+
         search_response = client.get(
             f"/api/projects/{project_id}/search",
             params={"q": "废弃地铁站", "scope": "current"},

@@ -123,6 +123,33 @@ L2 卷纲：
         ]
 
     @staticmethod
+    def build_fix_continue_messages(
+        project: Project,
+        chapter: Chapter,
+        draft: str,
+        blueprint: dict[str, Any],
+        review: dict[str, Any],
+        existing_content: str,
+        continuity_context: str = "暂无已确认的跨章事实。",
+    ) -> list[dict[str, str]]:
+        messages = ReviewAgent.build_fix_messages(
+            project=project,
+            chapter=chapter,
+            draft=draft,
+            blueprint=blueprint,
+            review=review,
+            continuity_context=continuity_context,
+        )
+        prefix = (existing_content or "").strip()
+        messages[-1]["content"] += f"""
+
+上一次修复生成在输出过程中中断，已经产生的修复稿片段如下：
+{prefix}
+
+请从该片段末尾继续输出剩余修订正文。不要重复、解释或概括已有片段，不要输出标题或代码块；最终仍需保证情节、人物、审稿修复点和章末钩子完整。"""
+        return messages
+
+    @staticmethod
     def render_markdown(data: dict[str, Any]) -> str:
         issues = data.get("issues") if isinstance(data.get("issues"), list) else []
         lines = [
