@@ -53,6 +53,11 @@ from app.services import (
     review_config_service,
     review_service,
 )
+from app.services.generation_hub import (
+    TERMINAL_EVENTS,
+    GenerationSession,
+    generation_hub,
+)
 from app.services.trace_service import record_model_trace
 
 router = APIRouter()
@@ -581,6 +586,30 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+def _generation_stream_response(session: GenerationSession) -> StreamingResponse:
+    async def event_generator():
+        queue = session.subscribe()
+        try:
+            while True:
+                event_name, data = await queue.get()
+                yield _sse(event_name, data)
+                if event_name in TERMINAL_EVENTS:
+                    yield _sse("end", {"status": session.status})
+                    break
+        finally:
+            session.unsubscribe(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.get("/{chapter_id}/context")
 def get_chapter_context(
     chapter_id: str,
@@ -653,11 +682,18 @@ async def stream_ai_draft(
         generation_control.unregister(chapter_id, cancel_token)
         raise
 
-    async def event_generator():
+    hub_session = generation_hub.create(
+        chapter_id=chapter_id,
+        job_id=generation_job.id,
+        operation="draft",
+        cancel_token=cancel_token,
+    )
+
+    async def run_draft_generation() -> None:
         started = time.perf_counter()
         chunks: list[str] = []
 
-        yield _sse(
+        hub_session.publish(
             "start",
             {"chapter_id": chapter_id, "job_id": generation_job.id},
         )
@@ -666,7 +702,8 @@ async def stream_ai_draft(
             async for delta in llm_gateway.chat_stream(messages, temperature=0.85):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
-                yield _sse("delta", {"text": delta})
+                hub_session.append_content(delta)
+                hub_session.publish("delta", {"text": delta})
 
             cancel_token.raise_if_cancelled()
             content = "".join(chunks).strip()
@@ -700,6 +737,12 @@ async def stream_ai_draft(
                 status="success",
             )
 
+            done_data = {
+                "version_id": version_id,
+                "version_no": version_no,
+                "word_count": word_count,
+                "job_id": generation_job.id,
+            }
             _finish_generation_job(
                 generation_job.id,
                 "succeeded",
@@ -710,30 +753,18 @@ async def stream_ai_draft(
                 },
                 message=f"正文已生成并保存为 v{version_no}",
             )
-            yield _sse(
-                "done",
-                {
-                    "version_id": version_id,
-                    "version_no": version_no,
-                    "word_count": word_count,
-                    "job_id": generation_job.id,
-                },
-            )
+            hub_session.publish("done", done_data)
         except generation_control.GenerationCancelled:
             _finish_generation_job(
                 generation_job.id,
                 "cancelled",
                 message="正文生成已取消，未保存完整版本",
             )
-            yield _sse("cancelled", {"message": "正文生成已取消，未保存完整版本。"})
-        except asyncio.CancelledError:
-            _finish_generation_job(
-                generation_job.id,
+            hub_session.publish(
                 "cancelled",
-                message="客户端连接中断，正文生成停止",
+                {"message": "正文生成已取消，未保存完整版本。"},
             )
-            raise
-        except Exception as exc:  # noqa: BLE001 - SSE 需要把错误发送给前端
+        except Exception as exc:  # noqa: BLE001 - 终态需要发送给所有订阅连接
             _finish_generation_job(generation_job.id, "failed", error=str(exc))
             latency_ms = int((time.perf_counter() - started) * 1000)
             record_model_trace(
@@ -746,19 +777,12 @@ async def stream_ai_draft(
                 status="failed",
                 error_message=str(exc),
             )
-            yield _sse("error", {"message": str(exc)})
+            hub_session.publish("error", {"message": str(exc)})
         finally:
             generation_control.unregister(chapter_id, cancel_token)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    hub_session.task = asyncio.create_task(run_draft_generation())
+    return _generation_stream_response(hub_session)
 
 
 @router.get("/{chapter_id}/reviews", response_model=list[ReviewRead])
@@ -1189,6 +1213,29 @@ async def auto_fix_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/{chapter_id}/generation")
+def get_active_generation(chapter_id: str):
+    session = generation_hub.get_active(chapter_id)
+    if session is None:
+        return {"active": False}
+    return {
+        "active": True,
+        "chapter_id": chapter_id,
+        "job_id": session.job_id,
+        "operation": session.operation,
+        "status": session.status,
+        "content_length": len(session.content),
+    }
+
+
+@router.get("/{chapter_id}/generation/stream")
+async def reconnect_generation_stream(chapter_id: str):
+    session = generation_hub.get(chapter_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="当前没有可接回的生成会话")
+    return _generation_stream_response(session)
 
 
 @router.post("/{chapter_id}/generation/cancel")

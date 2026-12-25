@@ -314,6 +314,18 @@ def main() -> None:
             assert "event: done" in stream_response.text
             assert "林默走进废弃地铁站" in stream_response.text
 
+        active_generation = client.get(f"/api/chapters/{chapter_id}/generation")
+        assert active_generation.status_code == 200
+        assert active_generation.json()["active"] is False
+
+        replayed_stream = client.get(
+            f"/api/chapters/{chapter_id}/generation/stream"
+        )
+        assert replayed_stream.status_code == 200, replayed_stream.text
+        assert "event: snapshot" in replayed_stream.text
+        assert "event: done" in replayed_stream.text
+        assert "林默走进废弃地铁站" in replayed_stream.text
+
         draft_content = client.get(f"/api/chapters/{chapter_id}/content")
         assert draft_content.status_code == 200
         assert "旧手机" in draft_content.json()["content_md"]

@@ -1504,6 +1504,7 @@ async function selectChapter(chapterId) {
   renderReview();
   refreshOverviewIfOpen();
   loadReviewConfig();
+  void resumeActiveDraftGeneration(chapterId);
 }
 
 async function createChapter(event) {
@@ -1986,7 +1987,11 @@ async function consumeChapterStream(response, editor, onEvent = null) {
     if (!dataLines.length) return;
     const data = JSON.parse(dataLines.join("\n"));
 
-    if (event === "delta" && data.text) {
+    if (event === "snapshot") {
+      editor.value = data.text || "";
+      editor.scrollTop = editor.scrollHeight;
+      scheduleEditorRecovery("ai-stream");
+    } else if (event === "delta" && data.text) {
       editor.value += data.text;
       editor.scrollTop = editor.scrollHeight;
       scheduleEditorRecovery("ai-stream");
@@ -2098,6 +2103,81 @@ async function generateDraft() {
     renderBlueprint();
     updateReviewButtons();
     void refreshOpenJobHistory();
+  }
+}
+
+async function resumeActiveDraftGeneration(chapterId) {
+  if (!chapterId || state.draftStreaming || state.fixStreaming) return;
+
+  let active;
+  try {
+    active = await request(`/api/chapters/${chapterId}/generation`);
+  } catch (_) {
+    return;
+  }
+
+  if (
+    !active?.active ||
+    active.operation !== "draft" ||
+    state.currentChapter?.id !== chapterId
+  ) {
+    return;
+  }
+
+  const editor = $("chapterEditor");
+  state.draftStreaming = true;
+  state.chapterDirty = false;
+  clearEditorRecovery(chapterId);
+  editor.value = "";
+  editor.disabled = false;
+  $("saveChapter").disabled = true;
+  setInlineStatus("saveStatus", "已接回正在生成的正文流…");
+  renderBlueprint();
+  updateReviewButtons();
+
+  try {
+    const response = await fetch(
+      `/api/chapters/${chapterId}/generation/stream`,
+      { method: "GET" }
+    );
+    const data = await consumeChapterStream(response, editor);
+    if (state.currentChapter?.id !== chapterId) return;
+
+    if (data.cancelled) {
+      state.chapterDirty = true;
+      flushEditorRecovery("interrupted");
+      setInlineStatus(
+        "saveStatus",
+        data.message || "生成已停止；当前片段未保存为新版本，可手动保存。",
+        "warning"
+      );
+      return;
+    }
+
+    state.chapterDirty = false;
+    clearEditorRecovery(chapterId);
+    setInlineStatus(
+      "saveStatus",
+      `AI 正文已自动保存为 v${data.version_no} · ${data.word_count} 字`,
+      "success"
+    );
+    $("versionInfo").textContent = `正文版本 v${data.version_no} · ${data.word_count} 字`;
+    await loadChapters();
+    await loadReviews(chapterId);
+  } catch (error) {
+    if (state.currentChapter?.id !== chapterId) return;
+    state.chapterDirty = true;
+    flushEditorRecovery("interrupted");
+    setInlineStatus("saveStatus", `接回生成流失败：${error.message}`, "error");
+  } finally {
+    if (state.currentChapter?.id === chapterId) {
+      state.draftStreaming = false;
+      state.generationStopping = false;
+      $("saveChapter").disabled = false;
+      renderBlueprint();
+      updateReviewButtons();
+      void refreshOpenJobHistory();
+    }
   }
 }
 
