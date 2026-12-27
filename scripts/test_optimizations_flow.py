@@ -303,6 +303,37 @@ def test_structure_rhythm_and_precheck():
         dup_codes = {issue["code"] for issue in dup_result["issues"]}
         assert "title_duplicate" in dup_codes, dup_codes
 
+    # 先前章节蓝图的 plant 可作为后续章节 advance/payoff 的已知伏笔，
+    # 即使尚未提取事实也不应误报“未配对”；payoff 与 recover 等价。
+    prior_bp = {
+        "title": "钟楼",
+        "summary": "发现旧钟",
+        "foreshadow_ops": [
+            {"operation": "plant", "content": "旧钟停在十一点四十七分，与 1998 年船难时间有关"}
+        ],
+    }
+    _ok(client.put(f"/api/chapters/{chapters[0]['id']}/blueprint", json={"blueprint": prior_bp}))
+    next_bp = {
+        "title": "潮汐名单",
+        "summary": "核对潮汐",
+        "foreshadow_ops": [
+            {"operation": "advance", "content": "旧钟停摆时间与潮汐夜相关"},
+            {"operation": "plant", "content": "名单背面写着父亲名字"},
+        ],
+    }
+    _ok(client.put(f"/api/chapters/{chapters[1]['id']}/blueprint", json={"blueprint": next_bp}))
+    with Session(engine) as session:
+        proj_obj = session.get(Project, pid)
+        chapter2 = session.get(Chapter, chapters[1]["id"])
+        follow = precheck_service.run_prechecks(
+            session, proj_obj, chapter2, "正文从场景开始。", next_bp
+        )
+    follow_codes = {issue["code"] for issue in follow["issues"]}
+    assert "foreshadow_id_unmatched" not in follow_codes, follow_codes
+    assert follow["stats"]["foreshadow"]["matched_count"] == 1, follow["stats"]["foreshadow"]
+    assert follow["stats"]["foreshadow"]["blueprint_known_before_chapter"] >= 1
+    assert precheck_service._op_name({"operation": "payoff"}) == "recover"
+
     # 关闭前置检查后不返回问题
     _ok(client.put("/api/generation-settings", json={"config": {"precheck_enabled": False}}))
     with Session(engine) as session:

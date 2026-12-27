@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -22,6 +23,60 @@ from app.services import (
     review_service,
 )
 from app.services.trace_service import record_model_trace
+
+
+
+
+def _chunk_target_words(bounds: tuple[int, int]) -> int:
+    """分块压缩的整章目标字数：比安全上限再低约 10%，吸收模型超出预算的偏差。"""
+    low, high = bounds
+    margin = max(20, int(round((high - low) * 0.15)))
+    safe_high = max(low, high - margin)
+    return max(low, int(round(safe_high * 0.9)))
+
+
+def _split_compression_chunks(text: str, max_chunk_words: int = 500) -> list[str]:
+    """按自然段/句子把正文切成约 500 字以内的片段，供分块限额压缩使用。"""
+    units: list[str] = []
+    for paragraph in (text or "").splitlines():
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+        if count_text_words(paragraph) <= max_chunk_words:
+            units.append(paragraph)
+            continue
+        sentences = [part.strip() for part in re.split(r"(?<=[。！？!?…])", paragraph) if part.strip()]
+        if not sentences:
+            units.append(paragraph)
+            continue
+        buffer = ""
+        for sentence in sentences:
+            candidate = f"{buffer}{sentence}"
+            if buffer and count_text_words(candidate) > max_chunk_words:
+                units.append(buffer.strip())
+                buffer = sentence
+            else:
+                buffer = candidate
+        if buffer.strip():
+            units.append(buffer.strip())
+
+    chunks: list[str] = []
+    current: list[str] = []
+    current_words = 0
+    for unit in units:
+        unit_words = count_text_words(unit)
+        if current and current_words + unit_words > max_chunk_words:
+            chunks.append("\n".join(current))
+            current = []
+            current_words = 0
+        current.append(unit)
+        current_words += unit_words
+    if current:
+        if chunks and current_words < 120:
+            chunks[-1] = chunks[-1] + "\n" + "\n".join(current)
+        else:
+            chunks.append("\n".join(current))
+    return chunks
 
 
 class AutoFixLoopError(RuntimeError):
@@ -87,6 +142,11 @@ async def _run_review(
             parsed,
             ignored_categories=review_config["ignored_categories"],
             severity_overrides=review_config["severity_overrides"],
+        )
+        normalized = review_service.reconcile_length_issues(
+            normalized,
+            draft_text,
+            resolve_word_bounds(blueprint, chapter, project),
         )
         precheck_result = precheck_service.run_prechecks(
             session,
@@ -421,6 +481,7 @@ async def run_auto_fix_loop(
                     }
                     compress_attempts = 0
                     accepted_any = False
+                    compress_aborted = False
                     last_compress_error: str | None = None
                     for compress_attempt in range(1, 4):
                         if content_words <= max_words:
@@ -457,6 +518,7 @@ async def run_auto_fix_loop(
                         attempt_latency_ms = int((time.perf_counter() - attempt_started) * 1000)
                         if compress_error is not None:
                             last_compress_error = compress_error
+                            compress_aborted = True
                             record_model_trace(
                                 project_id=project_id,
                                 chapter_id=chapter_id,
@@ -493,10 +555,109 @@ async def run_auto_fix_loop(
                             continue
                         last_compress_error = "本轮压缩稿未比当前稿更短，继续尝试下一轮。"
                         continue
+                    # 逐段限额压缩兜底：整章压缩对严重超长稿（原始约 1500 字以上）常常只删几十字；
+                    # 切成约 500 字的片段后给每段明确字数预算，模型对短文本的字数控制明显更稳定。
+                    chunk_pass_count = 0
+                    if not compress_aborted and content_words > max_words:
+                        for chunk_pass in range(1, 3):
+                            if content_words <= max_words:
+                                break
+                            chunk_pass_count = chunk_pass
+                            chunks = _split_compression_chunks(content)
+                            if not chunks:
+                                break
+                            target_total = _chunk_target_words(compress_bounds)
+                            ratio = target_total / max(1, content_words)
+                            compressed_chunks: list[str] = []
+                            pass_failed = False
+                            for chunk_index, chunk_text in enumerate(chunks, start=1):
+                                if cancel_token is not None:
+                                    cancel_token.raise_if_cancelled()
+                                chunk_words = count_text_words(chunk_text)
+                                if chunk_words <= 40:
+                                    compressed_chunks.append(chunk_text)
+                                    continue
+                                budget_words = max(40, int(chunk_words * ratio))
+                                chunk_messages = ReviewAgent.build_chunk_compress_messages(
+                                    project=project,
+                                    chapter=chapter,
+                                    chunk_text=chunk_text,
+                                    budget_words=budget_words,
+                                    chunk_index=chunk_index,
+                                    total_chunks=len(chunks),
+                                )
+                                chunk_started = time.perf_counter()
+                                chunk_output: str | None = None
+                                chunk_error: str | None = None
+                                chunk_usage: dict[str, Any] | None = None
+                                try:
+                                    chunk_output, chunk_usage = await llm_gateway.chat(
+                                        chunk_messages,
+                                        temperature=0.2,
+                                        max_tokens=generation_settings_service.get_main_output_tokens(),
+                                    )
+                                except generation_control.GenerationCancelled:
+                                    raise
+                                except Exception as exc:  # noqa: BLE001 - 分块失败则保留本轮原稿
+                                    chunk_error = str(exc)
+                                chunk_latency_ms = int((time.perf_counter() - chunk_started) * 1000)
+                                compress_attempts += 1
+                                if chunk_error is not None:
+                                    record_model_trace(
+                                        project_id=project_id,
+                                        chapter_id=chapter_id,
+                                        agent_name="fix_agent",
+                                        prompt_version=COMPRESS_PROMPT_VERSION,
+                                        messages=chunk_messages,
+                                        latency_ms=chunk_latency_ms,
+                                        status="failed",
+                                        error_message=chunk_error,
+                                    )
+                                    last_compress_error = f"分块压缩失败：{chunk_error}"
+                                    pass_failed = True
+                                    break
+                                record_model_trace(
+                                    project_id=project_id,
+                                    chapter_id=chapter_id,
+                                    agent_name="fix_agent",
+                                    prompt_version=COMPRESS_PROMPT_VERSION,
+                                    messages=chunk_messages,
+                                    response_content=chunk_output or "",
+                                    usage=chunk_usage or {},
+                                    latency_ms=chunk_latency_ms,
+                                    status="success",
+                                )
+                                candidate_text = (chunk_output or "").strip()
+                                candidate_words = (
+                                    count_text_words(candidate_text)
+                                    if candidate_text
+                                    else chunk_words
+                                )
+                                if candidate_text and candidate_words < chunk_words:
+                                    compressed_chunks.append(candidate_text)
+                                else:
+                                    compressed_chunks.append(chunk_text)
+                            if pass_failed:
+                                break
+                            candidate_content = "\n".join(compressed_chunks).strip()
+                            candidate_total = count_text_words(candidate_content)
+                            if candidate_content and candidate_total < content_words:
+                                content = candidate_content
+                                content_words = candidate_total
+                                accepted_any = True
+                                last_compress_error = None
+                                # 一轮已压到上限以内就不再继续；仍超则进入下一轮更紧预算
+                                if content_words <= max_words:
+                                    break
+                                continue
+                            last_compress_error = "分块压缩未使总字数变短，已停止继续压缩。"
+                            break
                     if content_words > max_words:
-                        last_compress_error = (
-                            f"经过 {compress_attempts} 次压缩仍超出上限 {content_words - max_words} 字。"
-                        )
+                        if last_compress_error is None:
+                            suffix = f"（含 {chunk_pass_count} 轮分块压缩）" if chunk_pass_count else ""
+                            last_compress_error = (
+                                f"经过 {compress_attempts} 次压缩仍超出上限 {content_words - max_words} 字{suffix}。"
+                            )
                     if accepted_any and content_words <= max_words:
                         compress_message = f"自动压缩完成：{before_words}→{content_words} 字"
                     elif accepted_any:

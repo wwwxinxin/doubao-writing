@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -87,6 +88,14 @@ def make_fake_chat(mode: str):
                 raise RuntimeError("模拟压缩调用失败")
             if mode == "no_gain":
                 return "更长的文本" * 500, {"prompt_tokens": 100, "completion_tokens": 500}
+            if mode == "chunk_fallback":
+                budget_match = re.search(r"不超过 (\d+) 字", user)
+                if "只压缩下面正文片段" in user and budget_match:
+                    return "字" * int(budget_match.group(1)), {
+                        "prompt_tokens": 100,
+                        "completion_tokens": 300,
+                    }
+                return "修" * 1500, {"prompt_tokens": 100, "completion_tokens": 300}
             if mode == "two_pass":
                 text = "压" * 1250 if compress_calls["count"] == 1 else "压" * 1100
                 return text, {"prompt_tokens": 100, "completion_tokens": 300}
@@ -96,14 +105,14 @@ def make_fake_chat(mode: str):
             data = {
                 "score": 72,
                 "passed": False,
-                "summary": "正文超长",
+                "summary": "对白单薄",
                 "issues": [
                     {
                         "severity": "major",
-                        "category": "pacing",
-                        "description": "正文篇幅超过目标上限",
-                        "evidence": "约 1500 字",
-                        "suggestion": "压缩到 1200 字以内",
+                        "category": "prose",
+                        "description": "对白缺少动作与场景描写，推进单薄",
+                        "evidence": "连续对白",
+                        "suggestion": "补充动作与场景描写",
                     }
                 ],
             }
@@ -151,7 +160,9 @@ async def run_case(mode: str) -> None:
     if mode == "two_pass":
         expected_compress_calls = 2
     elif mode == "no_gain":
-        expected_compress_calls = 3
+        expected_compress_calls = 4  # 3 次整章压缩 + 1 次分块压缩兜底
+    elif mode == "chunk_fallback":
+        expected_compress_calls = 4  # 3 次整章无进展 + 1 次分块压缩成功
     else:
         expected_compress_calls = 1
     assert compress_calls["count"] == expected_compress_calls, compress_calls
@@ -174,7 +185,15 @@ async def run_case(mode: str) -> None:
     assert len(versions) == 2, [v.version_no for v in versions]
     fix_version = versions[-1]
     assert fix_version.kind == "ai_fixed"
-    if mode in {"ok", "two_pass"}:
+    if mode == "chunk_fallback":
+        assert compress_done["accepted"] is True
+        assert compress_done["within_limit"] is True
+        assert compress_done["before_words"] == 1500
+        assert compress_done["after_words"] == 1040
+        assert compress_done["attempts"] == 4
+        assert fix_version.content_md == "字" * 1040
+        assert chapter.word_count == 1040
+    elif mode in {"ok", "two_pass"}:
         assert compress_done["accepted"] is True
         assert compress_done["within_limit"] is True
         assert compress_done["before_words"] == 1500
@@ -202,8 +221,18 @@ async def run_case(mode: str) -> None:
         compress_traces = [
             t for t in traces if t.prompt_version == COMPRESS_PROMPT_VERSION
         ]
-        assert len(compress_traces) == 3, len(compress_traces)
+        assert len(compress_traces) == 4, len(compress_traces)
         assert "上一轮压缩稿仍有约" in compress_traces[1].request_json
+        assert "只压缩下面正文片段" in compress_traces[-1].request_json
+    if mode == "chunk_fallback":
+        chunk_traces = [
+            t
+            for t in traces
+            if t.prompt_version == COMPRESS_PROMPT_VERSION
+            and "只压缩下面正文片段" in t.request_json
+        ]
+        assert len(chunk_traces) == 1, len(chunk_traces)
+        assert "不超过 1040 字" in chunk_traces[0].request_json
     assert len(reviews) == 2
 
 
@@ -212,6 +241,7 @@ def main() -> None:
         assert client.get("/api/health").status_code == 200
         asyncio.run(run_case("ok"))
         asyncio.run(run_case("two_pass"))
+        asyncio.run(run_case("chunk_fallback"))
         asyncio.run(run_case("no_gain"))
         asyncio.run(run_case("fail_compress"))
     print("LENGTH_COMPRESS_FLOW_OK")

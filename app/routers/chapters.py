@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
+from app.agents.base import resolve_word_bounds
 from app.agents.draft_agent import DraftAgent
 from app.agents.materials_agent import MaterialsAgent, POLISH_PROMPT_VERSION
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
@@ -1185,6 +1186,11 @@ async def review_chapter(
             parsed,
             ignored_categories=review_config["ignored_categories"],
             severity_overrides=review_config["severity_overrides"],
+        )
+        normalized = review_service.reconcile_length_issues(
+            normalized,
+            draft_text,
+            resolve_word_bounds(blueprint_data, chapter, project),
         )
         precheck_result = precheck_service.run_prechecks(
             session,

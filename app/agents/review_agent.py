@@ -58,6 +58,18 @@ class ReviewAgent:
         review_instructions = render_review_instructions(review_config)
         system = get_prompt("review_system", DEFAULT_REVIEW_SYSTEM_PROMPT)
 
+        actual_words = count_text_words(draft)
+        bounds = resolve_word_bounds(blueprint, chapter, project)
+        if bounds:
+            word_low, word_high = bounds
+            length_note = (
+                f"正文实测字数：{actual_words} 字（程序按汉字/中文标点/英文数字词统计；蓝图目标区间 {word_low}–{word_high} 字）。"
+                "字数是否超限必须以该实测值为准，不要凭阅读感觉估计字数；"
+                "不超过硬上限的正文不应判为篇幅超限，超出硬上限但未超过 10% 属轻微问题，不要仅因字数判 major。"
+            )
+        else:
+            length_note = f"正文实测字数：{actual_words} 字（程序统计）。"
+
         user = f"""作品：{project.title}
 题材：{project.genre or '未指定'}
 风格：{project.style_guide or '未指定'}
@@ -74,6 +86,7 @@ L2 卷纲：
 {continuity_context}
 
 当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+{length_note}
 章节规划：
 {chapter.summary or '无'}
 
@@ -193,6 +206,29 @@ L2 卷纲：
 请输出压缩后的完整正文，篇幅必须达到本次压缩目标；不要输出标题、解释或压缩说明。"""
         if retry_hint:
             user += f"\n\n{retry_hint}"
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+    @staticmethod
+    def build_chunk_compress_messages(
+        project: Project,
+        chapter: Chapter,
+        chunk_text: str,
+        budget_words: int,
+        chunk_index: int,
+        total_chunks: int,
+    ) -> list[dict[str, str]]:
+        system = get_prompt("length_compress_system", DEFAULT_COMPRESS_SYSTEM_PROMPT)
+        chunk_words = count_text_words(chunk_text)
+        user = f"""任务：压缩下面小说正文片段，把这一段的篇幅压到不超过 {budget_words} 字（当前约 {chunk_words} 字）。只改写本片段，不新增情节，不处理审稿意见。
+作品：{project.title}
+章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+
+要求：合并重复动作与解释，压缩环境、心理和过渡描写，保留关键动作、对白、证据线索和原有事件顺序；不要输出标题、解释或压缩说明。
+只压缩下面正文片段（第 {chunk_index}/{total_chunks} 段）：
+{chunk_text}"""
         return [
             {"role": "system", "content": system},
             {"role": "user", "content": user},

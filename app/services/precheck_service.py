@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -67,9 +68,12 @@ def _op_name(item: dict[str, Any]) -> str:
         "埋": "plant",
         "advance": "advance",
         "推进": "advance",
+        "payoff": "recover",
         "recover": "recover",
         "回收": "recover",
         "兑现": "recover",
+        "resolve": "recover",
+        "解决": "recover",
     }
     return mapping.get(value, value)
 
@@ -88,6 +92,63 @@ def _op_title(item: dict[str, Any]) -> str:
         if value:
             return value
     return ""
+
+
+def _prior_blueprint_foreshadows(
+    session: Session,
+    project_id: str,
+    chapter_id: str,
+    chapter_no: int,
+) -> list[dict[str, Any]]:
+    """从更早章节已批准的蓝图 plant 操作补齐已知伏笔，避免尚未提取事实时误报未配对。"""
+    chapters = session.exec(
+        select(Chapter)
+        .where(
+            Chapter.project_id == project_id,
+            Chapter.chapter_no < chapter_no,
+            Chapter.id != chapter_id,
+        )
+        .order_by(Chapter.chapter_no)
+    ).all()
+    entries: list[dict[str, Any]] = []
+    for prev in chapters:
+        try:
+            blueprint = json.loads(prev.blueprint_json or "{}")
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(blueprint, dict):
+            continue
+        for index, item in enumerate(_blueprint_ops(blueprint), start=1):
+            if _op_name(item) != "plant":
+                continue
+            content = str(item.get("content") or "").strip()
+            key = _op_key(item)
+            title = _op_title(item) or content
+            if not key and not title:
+                continue
+            entries.append(
+                {
+                    "key": key or f"blueprint:{prev.chapter_no}:{index}",
+                    "title": title,
+                    "content": content,
+                    "status": "open",
+                    "planted_chapter_no": prev.chapter_no,
+                    "latest_chapter_no": prev.chapter_no,
+                    "source": "blueprint",
+                }
+            )
+    return entries
+
+
+def _normalize_match_text(text: str) -> str:
+    return re.sub(r"[\s，。、！？；：,.!?;:\"'“”‘’（）()《》〈〉【】\[\]—\-…]+", "", text.lower())
+
+
+def _char_bigrams(text: str) -> set[str]:
+    clean = _normalize_match_text(text)
+    if len(clean) < 2:
+        return {clean} if clean else set()
+    return {clean[index : index + 2] for index in range(len(clean) - 1)}
 
 
 def _known_foreshadows_before_chapter(
@@ -141,9 +202,39 @@ def _match_foreshadow(
     if title and title.lower() in by_title:
         return by_title[title.lower()], "title", title
     # 模型有时只写内容；若内容明确包含已有伏笔标题，也视为可配对，减少误报。
+    probe_text = _normalize_match_text(" ".join(part for part in (title, content) if part))
     for known_title, entry in by_title.items():
-        if known_title and (known_title in content.lower() or (title and title.lower() in known_title)):
+        known_text = _normalize_match_text(
+            " ".join(part for part in (known_title, entry.get("content") or "") if part)
+        )
+        if not probe_text or not known_text:
+            continue
+        if probe_text in known_text or known_text in probe_text:
             return entry, "title", known_title
+    # 无显式 key/title 时，用字符二元组（bigram）重叠度做保守模糊匹配：
+    # 至少共享 2 个连续字符片段即视为指向已有伏笔；多条候选同分时按章节顺序取
+    # 最早的一条，避免“同时推进多条旧线索”的概括性 advance 被误报为未配对。
+    probe_bigrams = _char_bigrams(" ".join(part for part in (title, content) if part))
+    if probe_bigrams:
+        scored: list[tuple[int, int, str, dict[str, Any]]] = []
+        for known_title, entry in by_title.items():
+            known_bigrams = _char_bigrams(
+                " ".join(part for part in (known_title, entry.get("content") or "") if part)
+            )
+            shared = len(probe_bigrams & known_bigrams)
+            if shared >= 2:
+                chapter_ref = entry.get("planted_chapter_no")
+                scored.append(
+                    (
+                        shared,
+                        -int(chapter_ref) if isinstance(chapter_ref, int) else 0,
+                        known_title,
+                        entry,
+                    )
+                )
+        if scored:
+            scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+            return scored[0][3], "content_fuzzy", scored[0][2]
     return None, "", key or title or content
 
 
@@ -152,10 +243,30 @@ def _check_foreshadow_ops(
     blueprint: dict[str, Any],
     chapter_no: int,
     plant_quota: int,
+    blueprint_known: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     issues: list[dict[str, str]] = []
     ops = _blueprint_ops(blueprint)
     by_key, by_title = _known_foreshadows_before_chapter(overview, chapter_no)
+    blueprint_known_count = 0
+    for entry in blueprint_known or []:
+        key = str(entry.get("key") or "").strip().lower()
+        title = str(entry.get("title") or "").strip().lower()
+        if not key and not title:
+            continue
+        if key and key in by_key:
+            continue
+        if not key and title in by_title:
+            continue
+        if title and title in by_title:
+            key_entry = by_title[title]
+            if key:
+                by_key.setdefault(key, key_entry)
+            continue
+        by_key.setdefault(key or title, entry)
+        if title:
+            by_title.setdefault(title, entry)
+        blueprint_known_count += 1
     current_plant_keys = {
         _op_key(item).lower()
         for item in ops
@@ -241,6 +352,7 @@ def _check_foreshadow_ops(
         "invalid_count": invalid_count,
         "quota": plant_quota,
         "known_before_chapter": len(by_key) or len(by_title),
+        "blueprint_known_before_chapter": blueprint_known_count,
     }
 
 
@@ -498,11 +610,15 @@ def run_prechecks(
         )
 
     issues: list[dict[str, str]] = []
+    blueprint_known = _prior_blueprint_foreshadows(
+        session, project.id, chapter.id, chapter_no
+    )
     foreshadow_issues, foreshadow_stats = _check_foreshadow_ops(
         overview,
         blueprint_dict,
         chapter_no,
         int(config["foreshadow_plant_quota"]),
+        blueprint_known=blueprint_known,
     )
     issues.extend(foreshadow_issues)
     issues.extend(

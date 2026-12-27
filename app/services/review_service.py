@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlmodel import Session, desc, select
 
+from app.agents.base import count_text_words
 from app.agents.review_agent import REVIEW_PROMPT_VERSION
 from app.models import Chapter, ChapterReview, ChapterVersion
 
@@ -210,6 +211,93 @@ def select_actionable_issues(
     ]
     return actionable, len(issues) - len(actionable)
 
+
+
+LENGTH_CLAIM_RE = re.compile(
+    r"字数|篇幅|超长|过长|冗长|超出.{0,8}上限|超过.{0,8}上限|压缩.{0,8}字|"
+    r"\d{3,4}\s*[—\-–~至到]\s*\d{3,4}\s*字|目标字数|章节长度"
+)
+LENGTH_OVER_RE = re.compile(
+    r"超长|超出|超过|过长|冗长|压缩|删减|篇幅.{0,10}(超|过长|超出|冗长|不足)|字数.{0,10}(超|过多|不足)"
+)
+
+
+def _is_model_length_issue(issue: dict[str, Any]) -> bool:
+    if not isinstance(issue, dict):
+        return False
+    category = str(issue.get("category") or "").strip().lower()
+    if category not in {"pacing", "blueprint", "other"}:
+        return False
+    text = " ".join(
+        str(issue.get(key) or "") for key in ("description", "evidence", "suggestion")
+    )
+    return bool(LENGTH_CLAIM_RE.search(text) and LENGTH_OVER_RE.search(text))
+
+
+def reconcile_length_issues(
+    normalized: dict[str, Any],
+    draft_text: str,
+    bounds: tuple[int, int] | None,
+) -> dict[str, Any]:
+    """以程序实测字数为准校正模型对篇幅的超限误判。
+
+    - 实测未超过硬上限：移除模型的“篇幅超限/字数过多”问题；
+    - 轻微超出（≤10%）：把这类问题降为 minor，交由本地前置检查统一记录；
+    - 明显超出（>10%）：保留模型问题，本地前置检查也会追加 major。
+    仅在模型确实给出超限意见时调整，不额外制造问题。
+    """
+    if not bounds:
+        return normalized
+    low, high = bounds
+    actual_words = count_text_words(draft_text or "")
+    issues = [dict(item) for item in (normalized.get("issues") or []) if isinstance(item, dict)]
+    before_major = any(issue.get("severity") in {"blocker", "major"} for issue in issues)
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    downgraded = 0
+    for issue in issues:
+        if _is_model_length_issue(issue):
+            # 只处理“超长/过多”方向；不足方向不在这里动
+            text = " ".join(str(issue.get(key) or "") for key in ("description", "evidence", "suggestion"))
+            if re.search(r"不足|偏短|过短|太少|字数不够", text) and actual_words >= low:
+                kept.append(issue)
+                continue
+            if actual_words <= high:
+                removed += 1
+                continue
+            if actual_words <= int(high * 1.1) and issue.get("severity") in {"blocker", "major"}:
+                issue["severity"] = "minor"
+                downgraded += 1
+        kept.append(issue)
+    if removed == 0 and downgraded == 0:
+        return normalized
+    merged = dict(normalized)
+    merged["issues"] = kept
+    has_major_after = any(issue.get("severity") in {"blocker", "major"} for issue in kept)
+    try:
+        score = int(merged.get("score") or 0)
+    except (TypeError, ValueError):
+        score = 0
+    if (removed or downgraded) and before_major and not has_major_after:
+        passed = score >= 80
+    else:
+        passed = bool(merged.get("passed")) and score >= 80 and not has_major_after
+    merged["passed"] = passed
+    note = ""
+    if removed:
+        note = (
+            f"本地字数核对：程序实测 {actual_words} 字（目标上限 {high} 字），"
+            f"已移除 {removed} 条与实测不符的篇幅超限判断。"
+        )
+    elif downgraded:
+        note = (
+            f"本地字数核对：程序实测 {actual_words} 字（略超上限 {high} 字，超幅≤10%），"
+            f"已将 {downgraded} 条字数问题降为 minor。"
+        )
+    summary = str(merged.get("summary") or "").strip()
+    if note:
+        merged["summary"] = f"{summary} {note}".strip()
+    return merged
 
 def merge_precheck_issues(
     normalized: dict[str, Any],
