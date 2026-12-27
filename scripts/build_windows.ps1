@@ -20,7 +20,10 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host "[2/4] 编译检查..." -ForegroundColor Cyan
-uv run python -m compileall app run_desktop.py
+uv run python -m compileall app scripts run_desktop.py
+if ($LASTEXITCODE -ne 0) {
+    throw "编译检查未通过（exit $LASTEXITCODE），已中止打包。"
+}
 
 Write-Host "[3/4] 使用 PyInstaller 打包..." -ForegroundColor Cyan
 $DistDir = Join-Path $ProjectRoot "dist"
@@ -45,6 +48,9 @@ $PyInstallerArgs = @(
 )
 
 uv run --with pyinstaller pyinstaller @PyInstallerArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller 打包失败（exit $LASTEXITCODE），已中止后续发布校验。"
+}
 
 $EnvExample = Join-Path $ProjectRoot ".env.example"
 if (Test-Path $EnvExample) {

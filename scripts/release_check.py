@@ -127,7 +127,10 @@ def check_target(target: Path, result: CheckResult, *, require_exe: bool = True)
     for path in files:
         rel = path.relative_to(target).as_posix()
         lower_name = path.name.lower()
-        if path.name == ".env" or lower_name in FORBIDDEN_NAMES:
+        is_env_file = lower_name == ".env" or (
+            lower_name.startswith(".env.") and lower_name != ".env.example"
+        )
+        if is_env_file or lower_name in FORBIDDEN_NAMES:
             result.fail(f"发布包含敏感文件：{rel}")
         is_certifi_bundle = "certifi/" in rel.lower() or lower_name == "cacert.pem"
         if path.suffix.lower() in FORBIDDEN_SUFFIXES and not is_certifi_bundle:
@@ -196,7 +199,21 @@ def verify_manifest(manifest_path: Path, target_override: Path | None, result: C
     if not target.is_dir():
         result.fail(f"校验目录不存在：{target}")
         return
-    expected = {entry["path"]: entry for entry in manifest.get("files", [])}
+    raw_files = manifest.get("files", [])
+    if not isinstance(raw_files, list):
+        result.fail("清单格式无效：files 不是数组")
+        return
+    expected: dict[str, dict] = {}
+    for entry in raw_files:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("path"), str)
+            or not entry.get("path")
+            or not isinstance(entry.get("sha256"), str)
+        ):
+            result.fail("清单格式无效：存在缺少 path 或 sha256 的条目")
+            return
+        expected[entry["path"]] = entry
     actual_files = collect_files(target)
     actual_paths = {path.relative_to(target).as_posix() for path in actual_files}
     missing = sorted(set(expected) - actual_paths)

@@ -18,7 +18,13 @@ GC_ACTIONS = (
 )
 DEFAULT_INACTIVE_GAP = 8
 THREAT_RESOLVED_RE = re.compile(
-    r"(已经?|彻底)?(解除|解决|化解|消除|清除|结束|失效|摧毁|关闭|收押|击退)"
+    r"(已经?|彻底)?(解除|解决|化解|消除|清除|结束|失效|摧毁|关闭|收押|击退|击败|消灭|平息|瓦解|制服)"
+)
+THREAT_NEGATION_RE = re.compile(
+    r"(尚未|还未|还没|未能|没能|没有|并未|未|没|无法|不能|不会|并非|不是|不曾|难以|尚待|有待|还需|仍需)"
+)
+THREAT_RESURGENCE_RE = re.compile(
+    r"(再次|再度|重新|又|卷土重来|复活|复苏|反扑|回归|重现|死灰复燃)"
 )
 
 
@@ -51,7 +57,19 @@ def _is_threat_resolved(fact: FactEvent) -> bool:
     status = str(payload.get("status") or "").strip().lower()
     if status in {"resolved", "closed", "archived", "解除", "已解除", "已解决"}:
         return True
-    return bool(THREAT_RESOLVED_RE.search(fact.content or ""))
+    content = (fact.content or "").strip()
+    matches = list(THREAT_RESOLVED_RE.finditer(content))
+    if not matches:
+        return False
+    # 只看最后一次状态表述，避免“先解决、后复活”或“未能解决”被误判。
+    last = matches[-1]
+    clause_prefix = re.split(r"[，。；！？,.;!?\n]", content[: last.start()])[-1]
+    if THREAT_NEGATION_RE.search(clause_prefix):
+        return False
+    suffix = content[last.end() :]
+    if THREAT_RESURGENCE_RE.search(suffix):
+        return False
+    return True
 
 
 def preview_gc(
@@ -153,8 +171,8 @@ def preview_gc(
         )
         group["fact_ids"].append(fact.id)
         group["latest_content"] = fact.content
-        if _is_threat_resolved(fact):
-            group["resolved"] = True
+        # facts 按创建时间升序，威胁是否已解决以最新一条已确认事实为准。
+        group["resolved"] = _is_threat_resolved(fact)
     resolved_threat_groups = [
         {
             "key": group["key"],
@@ -310,23 +328,29 @@ def apply_gc(
 
     if "recovered_foreshadows" in selected:
         for group in preview["candidates"]["recovered_foreshadows"]["items"]:
+            archived_events = 0
             for fact_id in group.get("fact_ids") or []:
                 fact = session.get(FactEvent, fact_id)
                 if fact is not None and fact.status == "confirmed":
                     _archive_fact(fact, f"recovered_foreshadow:{group.get('key')}")
                     session.add(fact)
-                    applied["recovered_foreshadow_events"] += 1
-            applied["recovered_foreshadows"] += 1
+                    archived_events += 1
+            if archived_events:
+                applied["recovered_foreshadows"] += 1
+                applied["recovered_foreshadow_events"] += archived_events
 
     if "resolved_threats" in selected:
         for group in preview["candidates"]["resolved_threats"]["items"]:
+            archived_events = 0
             for fact_id in group.get("fact_ids") or []:
                 fact = session.get(FactEvent, fact_id)
                 if fact is not None and fact.status == "confirmed":
                     _archive_fact(fact, f"resolved_threat:{group.get('name')}")
                     session.add(fact)
-                    applied["resolved_threat_events"] += 1
-            applied["resolved_threats"] += 1
+                    archived_events += 1
+            if archived_events:
+                applied["resolved_threats"] += 1
+                applied["resolved_threat_events"] += archived_events
 
     if "inactive_characters" in selected:
         for item in preview["candidates"]["inactive_characters"]["items"]:

@@ -224,7 +224,11 @@ def _ensure_cache() -> dict[str, dict[str, Any]]:
 
 
 def ensure_prompt_snapshots(session: Session) -> list[PromptOverride]:
-    """为注册表中的每个提示词补齐默认快照；已存在的默认快照保持不变。"""
+    """为注册表中的提示词补齐默认快照，并让默认值跟随当前代码版本。
+
+    用户自己的覆盖内容与启用/停用状态保持不变；如果旧库里没有真正自定义
+    （覆盖为空或等于旧默认值），则保留默认状态并同步到新默认值。
+    """
     existing = {
         row.prompt_id: row
         for row in session.exec(select(PromptOverride)).all()
@@ -245,8 +249,26 @@ def ensure_prompt_snapshots(session: Session) -> list[PromptOverride]:
             )
             session.add(row)
             changed = True
-        elif not row.default_text.strip():
+            continue
+        old_default = (row.default_text or "").strip()
+        old_override = (row.override_text or "").strip()
+        row_changed = False
+        if row.label != spec["label"]:
+            row.label = spec["label"]
+            row_changed = True
+        if row.group != spec["group"]:
+            row.group = spec["group"]
+            row_changed = True
+        if row.description != spec["description"]:
+            row.description = spec["description"]
+            row_changed = True
+        if old_default != default_text:
             row.default_text = default_text
+            row_changed = True
+            # 旧版保存的“覆盖”如果只是旧默认原文，升级后不应被误当成自定义。
+            if old_override and old_override == old_default:
+                row.override_text = ""
+        if row_changed:
             session.add(row)
             changed = True
     if changed:

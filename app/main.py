@@ -29,7 +29,7 @@ from app.routers import (
     traces,
     writing_stats,
 )
-from app.services import job_service
+from app.services import job_service, prompt_registry_service
 from app.services.job_watchdog import run_job_watchdog
 
 FRONTEND_DIR = RESOURCE_DIR / "frontend"
@@ -41,6 +41,7 @@ async def lifespan(app: FastAPI):
     with Session(engine) as session:
         job_service.mark_interrupted_jobs(session)
         job_service.recover_interrupted_blueprint_chapters(session)
+        prompt_registry_service.ensure_prompt_snapshots(session)
     watchdog_task = asyncio.create_task(run_job_watchdog())
     try:
         yield

@@ -310,26 +310,25 @@ def _check_title(
                     suggestion="去掉编号前缀，仅保留章节标题正文；章节号由系统统一显示。",
                 )
             )
-        if chapter.chapter_no is not None and str(chapter.chapter_no) in effective_title:
-            similar = session.exec(
-                select(Chapter).where(
-                    Chapter.project_id == project.id,
-                    Chapter.id != chapter.id,
-                    Chapter.title == effective_title,
+        similar = session.exec(
+            select(Chapter).where(
+                Chapter.project_id == project.id,
+                Chapter.id != chapter.id,
+                Chapter.title == effective_title,
+            )
+        ).all()
+        if similar:
+            other_nos = "、".join(str(item.chapter_no) for item in similar[:3])
+            issues.append(
+                _issue(
+                    "title_duplicate",
+                    "minor",
+                    "blueprint",
+                    f"章节标题与已有第 {other_nos} 章标题重复。",
+                    evidence=_compact(effective_title, 120),
+                    suggestion="换一个能区分本章核心事件的标题，避免目录混淆。",
                 )
-            ).all()
-            if similar:
-                other_nos = "、".join(str(item.chapter_no) for item in similar[:3])
-                issues.append(
-                    _issue(
-                        "title_duplicate",
-                        "minor",
-                        "blueprint",
-                        f"章节标题与已有第 {other_nos} 章标题重复。",
-                        evidence=_compact(effective_title, 120),
-                        suggestion="换一个能区分本章核心事件的标题，避免目录混淆。",
-                    )
-                )
+            )
 
     first_line = next((line.strip() for line in draft_text.splitlines() if line.strip()), "")
     if first_line:

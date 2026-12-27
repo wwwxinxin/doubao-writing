@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -91,6 +92,9 @@ FRIENDLY_NAMES = {
     "context_max_foreshadows": "上下文伏笔上限",
     "precheck_title_max_chars": "标题最大长度",
     "precheck_foreshadow_plant_quota": "新埋伏笔配额",
+    "precheck_enabled": "启用本地前置检查",
+    "precheck_forbidden_words": "禁用词",
+    "precheck_meta_phrases": "元叙述 / 提示词泄漏词",
 }
 
 _cache: dict[str, Any] | None = None
@@ -101,17 +105,37 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _to_int(value: Any, field: str, min_value: int, max_value: int) -> int:
-    if isinstance(value, bool) or value is None or str(value).strip() == "":
-        raise ValueError(f"{FRIENDLY_NAMES.get(field, field)} 必须是整数")
+def _coerce_integer(value: Any, message: str) -> int:
+    """严格解析整数：接受整数、整数值浮点或整数字符串，拒绝小数、NaN、无穷。"""
+    if isinstance(value, bool) or value is None:
+        raise ValueError(message)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(message)
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        raise ValueError(message)
     try:
-        number = int(float(str(value).strip()))
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{FRIENDLY_NAMES.get(field, field)} 必须是整数") from exc
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        number = float(text)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(number) or not number.is_integer():
+        raise ValueError(message)
+    return int(number)
+
+
+def _to_int(value: Any, field: str, min_value: int, max_value: int) -> int:
+    name = FRIENDLY_NAMES.get(field, field)
+    number = _coerce_integer(value, f"{name} 必须是整数")
     if number < min_value or number > max_value:
-        raise ValueError(
-            f"{FRIENDLY_NAMES.get(field, field)} 需在 {min_value}–{max_value} 之间"
-        )
+        raise ValueError(f"{name} 需在 {min_value}–{max_value} 之间")
     return number
 
 
@@ -120,10 +144,7 @@ def _normalize_timeout(value: Any) -> int | None:
         return None
     if isinstance(value, bool):
         raise ValueError("超时时间 必须是空值或整数秒")
-    try:
-        number = int(float(str(value).strip()))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("超时时间 必须是空值或整数秒") from exc
+    number = _coerce_integer(value, "超时时间 必须是空值或整数秒")
     if number == 0:
         return None
     if number < TIMEOUT_RANGE[0] or number > TIMEOUT_RANGE[1]:
@@ -133,7 +154,23 @@ def _normalize_timeout(value: Any) -> int | None:
     return number
 
 
+def _normalize_bool(value: Any, field: str) -> bool:
+    name = FRIENDLY_NAMES.get(field, field)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"true", "1", "yes", "on"}:
+            return True
+        if text in {"false", "0", "no", "off"}:
+            return False
+    raise ValueError(f"{name} 必须是布尔值")
+
+
 def _normalize_word_list(value: Any, field: str, limit: int) -> list[str]:
+    name = FRIENDLY_NAMES.get(field, field)
     if value is None:
         return []
     if isinstance(value, str):
@@ -141,15 +178,17 @@ def _normalize_word_list(value: Any, field: str, limit: int) -> list[str]:
     elif isinstance(value, list):
         raw_items = value
     else:
-        raise ValueError(f"{FRIENDLY_NAMES.get(field, field)} 必须是字符串列表")
+        raise ValueError(f"{name} 必须是字符串列表")
     result: list[str] = []
     seen: set[str] = set()
     for item in raw_items:
-        text = str(item or "").strip()
+        if item is None:
+            continue
+        if not isinstance(item, str):
+            raise ValueError(f"{name} 必须是字符串列表")
+        text = item.strip()
         if not text:
             continue
-        if len(text) > 80:
-            raise ValueError(f"词条「{text[:20]}…」过长，最多 80 字")
         if len(text) > limit:
             raise ValueError(f"词条「{text[:20]}…」过长，最多 {limit} 字")
         key = text.lower()
@@ -158,7 +197,7 @@ def _normalize_word_list(value: Any, field: str, limit: int) -> list[str]:
         seen.add(key)
         result.append(text)
         if len(result) > 120:
-            raise ValueError("禁用词/元叙述词条最多 120 条")
+            raise ValueError(f"{name}最多 120 条")
     return result
 
 
@@ -227,7 +266,7 @@ def normalize_config(raw: Any) -> dict[str, Any]:
     if "timeout_seconds" in raw:
         config["timeout_seconds"] = _normalize_timeout(raw["timeout_seconds"])
     if "precheck_enabled" in raw:
-        config["precheck_enabled"] = bool(raw["precheck_enabled"])
+        config["precheck_enabled"] = _normalize_bool(raw["precheck_enabled"], "precheck_enabled")
     for key, limit in LIST_RULES.items():
         if key in raw:
             config[key] = _normalize_word_list(raw[key], key, limit)
@@ -243,6 +282,12 @@ def normalize_config(raw: Any) -> dict[str, Any]:
             _normalize_override(entry, index)
             for index, entry in enumerate(overrides_raw)
         ]
+    for index, override in enumerate(config["overrides"]):
+        values = override.get("values") or {}
+        eff_min = values.get("chapter_min_words", config["chapter_min_words"])
+        eff_max = values.get("chapter_max_words", config["chapter_max_words"])
+        if eff_min > eff_max:
+            raise ValueError(f"第 {index + 1} 条覆盖的章节最小字数不能大于章节最大字数")
     return config
 
 

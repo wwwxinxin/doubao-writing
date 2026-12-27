@@ -37,11 +37,12 @@ from app.agents.draft_agent import DEFAULT_SYSTEM_PROMPT as DRAFT_DEFAULT  # noq
 from app.database import engine  # noqa: E402
 from app.llm.gateway import llm_gateway  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Chapter, FactEvent, Job, Project, SettingEntry  # noqa: E402
+from app.models import Chapter, FactEvent, Job, Project, PromptOverride, SettingEntry  # noqa: E402
 from app.services import (  # noqa: E402
     fact_service,
     generation_settings_service,
     job_service,
+    ledger_gc_service,
     precheck_service,
     prompt_registry_service,
     review_service,
@@ -90,6 +91,34 @@ def test_prompts():
     _ok(client.put("/api/prompts/fix_system", json={"content": "临时覆盖"}))
     reset_all = _ok(client.post("/api/prompts/reset-all"))
     assert reset_all["stats"]["overridden"] == 0 and reset_all["stats"]["disabled"] == 0
+
+    # 代码默认提示词升级：旧库默认快照跟随更新；真正自定义的覆盖保留
+    with Session(engine) as session:
+        row = session.exec(select(PromptOverride).where(PromptOverride.prompt_id == "draft_system")).first()
+        assert row is not None
+        row.default_text = "旧版本默认提示词"
+        row.override_text = "旧版本默认提示词"
+        row.label = "旧标签"
+        session.add(row)
+        session.commit()
+        prompt_registry_service.reset_prompt_cache()
+        prompt_registry_service.ensure_prompt_snapshots(session)
+        session.refresh(row)
+        assert row.default_text == DRAFT_DEFAULT
+        assert row.override_text == "", "与旧默认相同的覆盖应在升级时清理"
+        assert row.label == "正文生成"
+
+        custom = DRAFT_DEFAULT + "\n保留我的自定义要求。"
+        row.default_text = "旧版本默认提示词"
+        row.override_text = custom
+        session.add(row)
+        session.commit()
+        prompt_registry_service.reset_prompt_cache()
+        prompt_registry_service.ensure_prompt_snapshots(session)
+        session.refresh(row)
+        assert row.default_text == DRAFT_DEFAULT
+        assert row.override_text == custom
+    _ok(client.post("/api/prompts/reset-all"))
 
 
 def test_generation_settings():
@@ -142,6 +171,37 @@ def test_generation_settings():
     assert bad2.status_code == 400
     bad3 = client.put("/api/generation-settings", json={"config": {"overrides": [{"scope": "provider", "match": "x", "values": {"bad_key": 1}}]}})
     assert bad3.status_code == 400
+    # 严格整数校验：小数、无穷、NaN 都不能 500 或被静默截断
+    for field_name, bad_value in (
+        ("concurrency", "1.9"),
+        ("concurrency", "inf"),
+        ("concurrency", "nan"),
+        ("timeout_seconds", "1.5"),
+        ("timeout_seconds", "1e400"),
+        ("max_output_tokens", True),
+    ):
+        resp = client.put("/api/generation-settings", json={"config": {field_name: bad_value}})
+        assert resp.status_code == 400, (field_name, bad_value, resp.status_code, resp.text)
+    # JSON 大数 1e400 在服务端会被解析为 inf，也必须返回 400 而不是 500
+    resp_inf = client.put(
+        "/api/generation-settings",
+        content='{"config": {"timeout_seconds": 1e400}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp_inf.status_code == 400, (resp_inf.status_code, resp_inf.text)
+    # 整数值浮点与布尔字符串仍可正确保存
+    ok_float = _ok(client.put("/api/generation-settings", json={"config": {"concurrency": 3.0, "timeout_seconds": "240.0"}}))
+    assert ok_float["config"]["concurrency"] == 3 and ok_float["config"]["timeout_seconds"] == 240
+    bool_str = _ok(client.put("/api/generation-settings", json={"config": {"precheck_enabled": "false"}}))
+    assert bool_str["config"]["precheck_enabled"] is False
+    assert client.put("/api/generation-settings", json={"config": {"precheck_enabled": "maybe"}}).status_code == 400
+    # 词表边界：非字符串元素拒绝；元叙述词条按 60 字上限提示
+    assert client.put("/api/generation-settings", json={"config": {"precheck_forbidden_words": [123]}}).status_code == 400
+    meta_too_long = client.put("/api/generation-settings", json={"config": {"precheck_meta_phrases": ["字" * 61]}})
+    assert meta_too_long.status_code == 400 and "最多 60 字" in meta_too_long.json()["detail"], meta_too_long.text
+    # 单条覆盖只改章节最小字数，也不能超过全局最大字数
+    conflict = client.put("/api/generation-settings", json={"config": {"overrides": [{"scope": "provider", "match": "x", "values": {"chapter_min_words": 5000}}]}})
+    assert conflict.status_code == 400 and "章节最小字数" in conflict.json()["detail"], conflict.text
 
     reset = _ok(client.post("/api/generation-settings/reset"))
     assert reset["stats"]["is_default"] is True
@@ -229,6 +289,20 @@ def test_structure_rhythm_and_precheck():
     trimmed = review_service.build_fix_review_view(big_review, 1200)
     assert len(json.dumps(trimmed, ensure_ascii=False)) <= 1200
 
+    # 重复标题检查不应依赖“章节号恰好出现在标题里”
+    with Session(engine) as session:
+        proj_obj = session.get(Project, pid)
+        chapter2 = session.get(Chapter, chapters[1]["id"])
+        dup_result = precheck_service.run_prechecks(
+            session,
+            proj_obj,
+            chapter2,
+            "正文从场景开始。",
+            {"title": "第1个夜晚"},
+        )
+        dup_codes = {issue["code"] for issue in dup_result["issues"]}
+        assert "title_duplicate" in dup_codes, dup_codes
+
     # 关闭前置检查后不返回问题
     _ok(client.put("/api/generation-settings", json={"config": {"precheck_enabled": False}}))
     with Session(engine) as session:
@@ -258,6 +332,24 @@ def test_ledger_gc(pid, chapters):
     recover = fact({"event_type": "foreshadow_recover", "foreshadow_title": "铜铃", "foreshadow_key": "fs_bell", "entity_name": "铜铃", "content": "主角摇响铜铃，真相大白", "chapter_id": ch2})
     _ok(client.patch(f"/api/facts/{recover['id']}", json={"content": "主角摇响铜铃，回收铜铃线索"}))
 
+    resolved_good = fact({"event_type": "fact", "entity_type": "threat", "entity_name": "旧敌", "content": "旧敌已被彻底消灭，残部瓦解。", "chapter_id": ch2})
+    # 否定语境不能被当成已解决
+    neg_threat = fact({"event_type": "fact", "entity_type": "threat", "entity_name": "灰潮", "content": "灰潮尚未解决，仍在逼近港口。", "chapter_id": ch2})
+    # 同一威胁先解决、后再次出现：以最新事实为准，不算已解决
+    revived_old = fact({"event_type": "fact", "entity_type": "threat", "entity_name": "白塔", "content": "白塔已被摧毁。", "chapter_id": ch1})
+    revived_new = fact({"event_type": "fact", "entity_type": "threat", "entity_name": "白塔", "content": "白塔重新出现，开始重新集结。", "chapter_id": ch2})
+    with Session(engine) as session:
+        old_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+        for fact_id, created in ((revived_old["id"], old_time), (revived_new["id"], old_time + timedelta(minutes=1))):
+            row = session.get(FactEvent, fact_id)
+            row.created_at = created
+            session.add(row)
+        session.commit()
+    assert ledger_gc_service._is_threat_resolved(FactEvent(project_id=pid, entity_type="threat", entity_name="x", content="威胁尚未被彻底解决。")) is False
+    assert ledger_gc_service._is_threat_resolved(FactEvent(project_id=pid, entity_type="threat", entity_name="x", content="威胁无法消除，仍在蔓延。")) is False
+    assert ledger_gc_service._is_threat_resolved(FactEvent(project_id=pid, entity_type="threat", entity_name="x", content="威胁已被击退，但很快卷土重来。")) is False
+    assert ledger_gc_service._is_threat_resolved(FactEvent(project_id=pid, entity_type="threat", entity_name="x", content="黑潮已被彻底击退，封锁解除。")) is True
+
     entry = _ok(client.post(f"/api/projects/{pid}/settings-library/entries", json={"category": "character", "name": "老陈", "summary": "老船夫", "status": "active"}), 201)
     _ok(client.post(f"/api/projects/{pid}/character-states", json={"entry_id": entry["id"], "status": "inactive", "chapter_no": 1, "summary": "离开码头"}), 201)
 
@@ -266,20 +358,33 @@ def test_ledger_gc(pid, chapters):
     assert cands["rejected_facts"]["count"] == 1, preview
     assert cands["recovered_foreshadows"]["count"] == 1, preview
     assert cands["inactive_characters"]["count"] == 1, cands["inactive_characters"]
-    assert cands["resolved_threats"]["count"] == 1, cands["resolved_threats"]
-    assert preview["total_actions"] == 4
+    assert cands["resolved_threats"]["count"] == 2, cands["resolved_threats"]
+    resolved_names = {item["name"] for item in cands["resolved_threats"]["items"]}
+    assert resolved_names == {"黑潮", "旧敌"}, resolved_names
+    assert preview["total_actions"] == 5
+    assert preview["active"]["threats"] == 2, preview["active"]
 
     applied = _ok(client.post(f"/api/projects/{pid}/ledger-gc/apply", json={"actions": ["rejected_facts", "recovered_foreshadows", "inactive_characters", "resolved_threats"], "stale_gap": 8}))
     counts = applied["applied"]
     assert counts["rejected_facts"] == 1
     assert counts["recovered_foreshadows"] == 1 and counts["recovered_foreshadow_events"] == 2
     assert counts["inactive_characters"] == 1
-    assert counts["resolved_threats"] == 1 and counts["resolved_threat_events"] == 1
+    assert counts["resolved_threats"] == 2 and counts["resolved_threat_events"] == 2
     after = applied["preview"]
     assert after["total_actions"] == 0, after
-    assert after["archived"]["facts"] >= 4
+    assert after["archived"]["facts"] >= 5
     assert after["archived"]["characters"] == 1
     assert after["active"]["characters"] == 0
+    assert after["active"]["threats"] == 2, after["active"]
+    # 未解决/重新出现的威胁组不能被一并归档
+    with Session(engine) as session:
+        for fact_id in (neg_threat["id"], revived_old["id"], revived_new["id"], resolved_good["id"]):
+            row = session.get(FactEvent, fact_id)
+            assert row.status in {"confirmed", "archived"}, (fact_id, row.status)
+        assert session.get(FactEvent, neg_threat["id"]).status == "confirmed"
+        assert session.get(FactEvent, revived_old["id"]).status == "confirmed"
+        assert session.get(FactEvent, revived_new["id"]).status == "confirmed"
+        assert session.get(FactEvent, resolved_good["id"]).status == "archived"
 
     archived = _ok(client.get(f"/api/projects/{pid}/facts?status=archived"))
     archived_ids = {item["id"] for item in archived}
@@ -411,6 +516,17 @@ def test_release_check():
     # 发布目录含敏感 .env 时阻断
     (target / ".env").write_text("OPENAI_API_KEY=secret", encoding="utf-8")
     assert release_check.main(["--target", str(target), "--backup-root", str(backup_root), "--manifest-root", str(manifest_root), "--allow-missing-exe"]) == 1
+    (target / ".env").unlink()
+    # .env.local 等变体也阻断；.env.example 允许随包分发
+    (target / ".env.local").write_text("OPENAI_API_KEY=secret", encoding="utf-8")
+    assert release_check.main(["--target", str(target), "--backup-root", str(backup_root), "--manifest-root", str(manifest_root), "--allow-missing-exe"]) == 1
+    (target / ".env.local").unlink()
+    (target / ".env.example").write_text("OPENAI_API_KEY=", encoding="utf-8")
+    assert release_check.main(["--target", str(target), "--backup-root", str(backup_root), "--manifest-root", str(manifest_root), "--allow-missing-exe"]) == 0
+    # 畸形清单不应抛异常，而是返回校验失败
+    bad_manifest = manifest_root / "bad.sha256.json"
+    bad_manifest.write_text(json.dumps({"target": str(target), "files": [{"path": "a"}]}), encoding="utf-8")
+    assert release_check.main(["--target", str(target), "--verify-manifest", str(bad_manifest)]) == 1
 
 
 def main():

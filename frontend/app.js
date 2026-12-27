@@ -12028,6 +12028,19 @@ const GEN_SETTING_FIELDS = [
   ["gsTitleMaxChars", "precheck_title_max_chars"],
   ["gsPlantQuota", "precheck_foreshadow_plant_quota"],
 ];
+const GEN_SETTING_LABELS = {
+  max_output_tokens: "输出上限",
+  concurrency: "并发数",
+  timeout_seconds: "超时时间",
+  chapter_min_words: "章节最小字数",
+  chapter_max_words: "章节最大字数",
+  context_token_limit: "上下文 token 上限",
+  repair_view_chars: "修复视图字数",
+  context_max_entities: "上下文实体上限",
+  context_max_foreshadows: "上下文伏笔上限",
+  precheck_title_max_chars: "章节标题最大长度",
+  precheck_foreshadow_plant_quota: "单章新埋伏笔配额",
+};
 const OVERRIDE_KEY_LABELS = {
   max_output_tokens: "输出上限 tokens",
   concurrency: "并发数",
@@ -12057,9 +12070,16 @@ function flattenOverrides(overrides) {
 }
 
 function renderGenerationSettingsSummary() {
-  const data = state.generationSettings.data;
+  const gs = state.generationSettings;
+  const data = gs.data;
+  const hint = $("generationSettingsHint");
+  if (hint) {
+    hint.textContent = gs.error || gs.notice || "";
+    hint.classList.toggle("error-hint", Boolean(gs.error));
+  }
   if (!data) {
-    $("generationSettingsSummary").textContent = state.generationSettings.error || "正在读取写作参数…";
+    $("generationSettingsSummary").textContent = gs.error || (gs.loading ? "正在读取写作参数…" : "写作参数尚未加载");
+    $("generationSettingsSummary").classList.toggle("error-hint", Boolean(gs.error));
     return;
   }
   const effective = data.effective || {};
@@ -12073,9 +12093,9 @@ function renderGenerationSettingsSummary() {
     `｜生效值：输出上限 ${effective.max_output_tokens} tokens · 并发 ${effective.concurrency} · 超时 ${effective.timeout_seconds ?? "跟随模型设置"} 秒` +
     ` · 章节 ${effective.chapter_min_words}–${effective.chapter_max_words} 字 · 上下文 ${effective.context_token_limit} tokens · 修复视图 ${effective.repair_view_chars} 字` +
     ` · 命中覆盖：${matchedText}` +
-    (state.generationSettings.notice ? `｜${state.generationSettings.notice}` : "") +
-    (state.generationSettings.error ? `｜${state.generationSettings.error}` : "");
-  $("generationSettingsSummary").classList.toggle("error-hint", Boolean(state.generationSettings.error));
+    (gs.notice ? `｜${gs.notice}` : "") +
+    (gs.error ? `｜${gs.error}` : "");
+  $("generationSettingsSummary").classList.toggle("error-hint", Boolean(gs.error));
 }
 
 function renderOverrideRows() {
@@ -12133,8 +12153,9 @@ async function openGenerationSettingsModal() {
   $("generationSettingsModal").classList.remove("hidden");
   state.generationSettings.notice = "";
   state.generationSettings.error = "";
+  state.generationSettings.data = null;
   state.generationSettings.loading = true;
-  renderGenerationSettingsSummary();
+  populateGenerationSettingsForm();
   try {
     state.generationSettings.data = await request("/api/generation-settings");
   } catch (error) {
@@ -12157,7 +12178,7 @@ function collectGenerationSettings() {
       config[key] = raw === "" ? null : Number(raw);
       continue;
     }
-    if (raw === "") throw new Error(`${inputId} 不能为空`);
+    if (raw === "") throw new Error(`“${GEN_SETTING_LABELS[key] || key}”不能为空`);
     config[key] = Number(raw);
   }
   config.precheck_enabled = $("gsPrecheckEnabled").checked;
@@ -12212,7 +12233,12 @@ async function saveGenerationSettings() {
     gs.saving = false;
     $("saveGenerationSettingsBtn").disabled = false;
   }
-  populateGenerationSettingsForm();
+  if (gs.error) {
+    // 保存失败时保留用户刚填的内容，并在底部按钮旁显示错误，避免误以为已重置。
+    renderGenerationSettingsSummary();
+  } else {
+    populateGenerationSettingsForm();
+  }
 }
 
 async function resetGenerationSettings() {
