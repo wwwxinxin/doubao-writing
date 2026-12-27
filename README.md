@@ -2,6 +2,10 @@
 
 AI Agent 长篇小说写作应用的本地桌面版原型。
 
+## 下载 Windows 成品
+
+前往 [Releases](https://github.com/wwwxinxin/doubao-writing/releases/latest) 下载 `DoubaoWriting-v0.1.0-windows-x64.zip`，解压后双击 `DoubaoWriting/DoubaoWriting.exe` 即可运行，无需安装 Python。数据、日志和 `.env` 保存在 exe 同级目录，升级时保留 `data` 文件夹和 `.env`。
+
 当前版本已完成 M0 工程底座、M1 大纲规划、单章蓝图、流式正文、审稿修复、事实账本、实体状态归约和伏笔提醒：
 
 - FastAPI 本地后端；
