@@ -14,6 +14,8 @@ from app.models import (
     CharacterStateEvent,
     ConsistencyDismissal,
     FactEvent,
+    InspirationProfile,
+    InspirationRevision,
     Job,
     JobEvent,
     ModelTrace,
@@ -23,6 +25,7 @@ from app.models import (
     SettingEntry,
     SettingRelationship,
     Volume,
+    VolumeGoal,
     WritingGoal,
 )
 from app.services.fact_service import build_continuity_overview
@@ -148,6 +151,21 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(WritingGoal.project_id == project.id)
         .order_by(WritingGoal.created_at.asc())
     ).all()
+    inspiration_profiles = session.exec(
+        select(InspirationProfile)
+        .where(InspirationProfile.project_id == project.id)
+        .order_by(InspirationProfile.created_at.asc())
+    ).all()
+    inspiration_revisions = session.exec(
+        select(InspirationRevision)
+        .where(InspirationRevision.project_id == project.id)
+        .order_by(InspirationRevision.created_at.asc())
+    ).all()
+    volume_goals = session.exec(
+        select(VolumeGoal)
+        .where(VolumeGoal.project_id == project.id)
+        .order_by(VolumeGoal.order_index.asc(), VolumeGoal.created_at.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -160,6 +178,9 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "character_states": _jsonable_rows(character_states),
         "consistency_dismissals": _jsonable_rows(consistency_dismissals),
         "writing_goals": _jsonable_rows(writing_goals),
+        "inspiration_profiles": _jsonable_rows(inspiration_profiles),
+        "inspiration_revisions": _jsonable_rows(inspiration_revisions),
+        "volume_goals": _jsonable_rows(volume_goals),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),

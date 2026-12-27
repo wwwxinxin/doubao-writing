@@ -78,6 +78,7 @@
             <div class="project-toolbar-actions">
               <div class="tabs">
                 <button id="tabOverview" class="tab active" type="button">项目总览</button>
+                <button id="tabInspiration" class="tab" type="button">灵感策划</button>
                 <button id="tabStructure" class="tab" type="button">结构管理</button>
                 <button id="tabSettings" class="tab" type="button">设定资料</button>
                 <button id="tabCharacters" class="tab" type="button">角色状态</button>
@@ -167,6 +168,127 @@
                   </div>
                 </div>
                 <div id="overviewChapterList" class="ov-chapter-list"></div>
+              </section>
+            </div>
+          </section>
+
+          <section id="inspirationPanel" class="inspiration-panel hidden">
+            <div class="inspiration-toolbar card">
+              <div>
+                <span class="ov-eyebrow">灵感策划</span>
+                <h3>从故事概要推演全书卷目标</h3>
+                <p class="hint">先把题材、人物、冲突写成总概要，再让 AI 帮你审改和推演分卷目标；AI 只给提案，点“采用”才会写入。</p>
+              </div>
+              <div class="inspiration-toolbar-actions">
+                <span id="inspirationContextChips" class="inspiration-context-chips"></span>
+                <button id="refreshInspirationBtn" class="ghost" type="button">刷新</button>
+              </div>
+            </div>
+
+            <div id="inspirationNotice" class="writing-notice hidden"></div>
+            <div id="inspirationLoading" class="writing-loading card hidden">
+              <p class="hint">正在读取灵感资料…</p>
+            </div>
+
+            <div id="inspirationContent" class="inspiration-content hidden">
+              <div class="inspiration-top-grid">
+                <section class="inspiration-card inspiration-premise-card card">
+                  <div class="inspiration-card-head">
+                    <div>
+                      <span class="ov-eyebrow">总概要</span>
+                      <h4>先把故事的地基写下来</h4>
+                      <p class="hint">总概要会作为概要审改和卷目标推演的起点，并随 JSON 备份保存。</p>
+                    </div>
+                    <span id="inspirationPremiseMeta" class="inspiration-meta"></span>
+                  </div>
+                  <label class="inspiration-field">
+                    <span>总概要</span>
+                    <textarea id="inspirationPremise" rows="8" maxlength="20000" placeholder="例如：末世废土里，一名失去记忆的修钟匠，为了找回女儿，必须修好一座能倒转时间的巨钟……"></textarea>
+                  </label>
+                  <div class="inspiration-brief-grid">
+                    <label class="inspiration-field">
+                      <span>主角与目标</span>
+                      <input id="inspirationProtagonist" maxlength="4000" placeholder="主角是谁，他想要什么" />
+                    </label>
+                    <label class="inspiration-field">
+                      <span>核心冲突</span>
+                      <input id="inspirationCoreConflict" maxlength="4000" placeholder="谁或什么在阻止他" />
+                    </label>
+                    <label class="inspiration-field full">
+                      <span>想写的方向 / 期望结局</span>
+                      <input id="inspirationDesiredDirection" maxlength="4000" placeholder="想保留的气质、情绪或结局方向" />
+                    </label>
+                  </div>
+                  <div class="inspiration-card-foot">
+                    <span id="inspirationProfileHint" class="hint"></span>
+                    <button id="saveInspirationProfileBtn" class="primary" type="button">保存总概要</button>
+                  </div>
+                </section>
+
+                <section class="inspiration-card inspiration-review-card card">
+                  <div class="inspiration-card-head">
+                    <div>
+                      <span class="ov-eyebrow">概要审改</span>
+                      <h4>保留对的，补强不够的</h4>
+                      <p class="hint">AI 会先肯定值得保留的部分，再指出问题并给出一版修改稿；采用前不会覆盖你的总概要。</p>
+                    </div>
+                  </div>
+                  <label class="inspiration-field">
+                    <span>修改要求（可选）</span>
+                    <textarea id="inspirationReviewInstruction" rows="3" maxlength="2000" placeholder="例如：保留双男主设定，让开篇冲突更早出现，不要改写结局。"></textarea>
+                  </label>
+                  <div class="inspiration-review-actions">
+                    <button id="generatePremiseReviewBtn" class="secondary" type="button">AI 审改概要</button>
+                    <span id="inspirationReviewHint" class="hint"></span>
+                  </div>
+                  <div id="inspirationReviewResult" class="inspiration-review-result hidden"></div>
+                  <div id="inspirationRevisionHistoryWrap" class="inspiration-revision-history-wrap hidden">
+                    <div class="inspiration-subhead">
+                      <h5>审改历史</h5>
+                      <span class="hint">点一条查看，可随时采用或重新审改</span>
+                    </div>
+                    <div id="inspirationRevisionHistory" class="inspiration-revision-history"></div>
+                  </div>
+                </section>
+              </div>
+
+              <section class="inspiration-volume-card card">
+                <div class="inspiration-card-head">
+                  <div>
+                    <span class="ov-eyebrow">卷目标</span>
+                    <h4>把整本书拆成能一步步推进的卷</h4>
+                    <p class="hint">AI 会结合总概要、设定资料、L1 总纲和已有分卷，推演每卷目标、情节方向、推进安排与卷末钩子；采用后会补齐或关联结构管理里的分卷，不删除已有章节。</p>
+                  </div>
+                  <label class="inspiration-volume-count" for="inspirationVolumeCount">
+                    <span>卷数</span>
+                    <select id="inspirationVolumeCount">
+                      <option value="1">1 卷</option>
+                      <option value="2">2 卷</option>
+                      <option value="3" selected>3 卷</option>
+                      <option value="4">4 卷</option>
+                      <option value="5">5 卷</option>
+                      <option value="6">6 卷</option>
+                      <option value="7">7 卷</option>
+                      <option value="8">8 卷</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="inspiration-volume-tools">
+                  <label class="inspiration-field inspiration-volume-instruction">
+                    <span>推演要求（可选）</span>
+                    <input id="inspirationVolumeInstruction" maxlength="2000" placeholder="例如：规划 3 卷，第一卷聚焦学院篇，慢热但每章有钩子。" />
+                  </label>
+                  <button id="generateVolumeGoalsBtn" class="secondary" type="button">AI 推演卷目标</button>
+                </div>
+                <div id="inspirationProposal" class="inspiration-proposal hidden"></div>
+                <div class="inspiration-subhead inspiration-goals-head">
+                  <div>
+                    <h5>我的卷目标</h5>
+                    <p id="inspirationGoalsMeta" class="hint"></p>
+                  </div>
+                  <button id="addInspirationGoalBtn" class="ghost" type="button">+ 新增卷目标</button>
+                </div>
+                <div id="inspirationVolumeGoals" class="inspiration-goals-grid"></div>
               </section>
             </div>
           </section>
@@ -1037,6 +1159,49 @@
         <pre id="settingsContextPreview" class="settings-context-preview"></pre>
         <div class="modal-actions">
           <button id="closeSettingsContextBtnBottom" class="primary" type="button">知道了</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="inspirationGoalModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card">
+        <div class="modal-head">
+          <h3 id="inspirationGoalModalTitle">新增卷目标</h3>
+          <button id="closeInspirationGoalModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p id="inspirationGoalModalHint" class="hint"></p>
+        <label>
+          卷名
+          <input id="inspirationGoalTitleInput" maxlength="200" placeholder="例如：第一卷 雾港来信" />
+        </label>
+        <label>
+          本卷目标
+          <textarea id="inspirationGoalGoalInput" rows="2" maxlength="4000" placeholder="本卷主角要达成的核心目标"></textarea>
+        </label>
+        <label>
+          情节方向
+          <textarea id="inspirationGoalPlotInput" rows="2" maxlength="6000" placeholder="本卷主要情节方向和关键事件"></textarea>
+        </label>
+        <label>
+          推进安排
+          <textarea id="inspirationGoalProgressionInput" rows="3" maxlength="6000" placeholder="节奏与推进安排，可按前中后段说明"></textarea>
+        </label>
+        <label>
+          卷末钩子
+          <textarea id="inspirationGoalHookInput" rows="2" maxlength="4000" placeholder="卷末钩子或下一卷引线"></textarea>
+        </label>
+        <label>
+          状态
+          <select id="inspirationGoalStatusSelect">
+            <option value="draft">草稿（暂不注入正文上下文）</option>
+            <option value="confirmed">已确认（注入所属分卷的正文/审稿上下文）</option>
+          </select>
+        </label>
+        <div id="inspirationGoalModalError" class="hint"></div>
+        <div class="modal-actions">
+          <button id="deleteInspirationGoalBtn" class="ghost danger inspiration-goal-delete hidden" type="button">删除卷目标</button>
+          <button id="cancelInspirationGoalBtn" class="ghost" type="button">取消</button>
+          <button id="saveInspirationGoalBtn" class="primary" type="button">保存卷目标</button>
         </div>
       </div>
     </div>

@@ -14,6 +14,7 @@ from app.routers import (
     character_states,
     consistency,
     facts,
+    inspiration,
     jobs,
     model,
     outlines,
@@ -54,6 +55,7 @@ app.add_middleware(
 
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(structure.router, prefix="/api", tags=["structure"])
+app.include_router(inspiration.router, prefix="/api", tags=["inspiration"])
 app.include_router(settings_library.router, prefix="/api", tags=["settings-library"])
 app.include_router(character_states.router, prefix="/api", tags=["character-states"])
 app.include_router(consistency.router, prefix="/api", tags=["consistency"])

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -447,6 +447,147 @@ class CharacterStateUpdateRequest(BaseModel):
 class ConsistencyIssueRequest(BaseModel):
     issue_key: str = Field(min_length=1, max_length=300)
     note: str | None = Field(default=None, max_length=500)
+
+
+class InspirationProfileUpdate(BaseModel):
+    premise: str | None = Field(default=None, max_length=20000)
+    protagonist: str | None = Field(default=None, max_length=4000)
+    core_conflict: str | None = Field(default=None, max_length=4000)
+    desired_direction: str | None = Field(default=None, max_length=4000)
+
+
+class InspirationProfileRead(BaseModel):
+    project_id: str
+    premise: str
+    protagonist: str
+    core_conflict: str
+    desired_direction: str
+    premise_chars: int
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class InspirationReviewRequest(BaseModel):
+    instruction: str | None = Field(default=None, max_length=2000)
+
+
+class InspirationRevisionRead(BaseModel):
+    id: str
+    project_id: str
+    kind: str
+    instruction: str | None = None
+    input_premise: str
+    review_md: str
+    revised_premise: str
+    model_name: str | None = None
+    prompt_version: str
+    adopted_at: datetime | None = None
+    created_at: datetime
+
+
+class InspirationReviewResponse(BaseModel):
+    revision: InspirationRevisionRead
+    profile: InspirationProfileRead
+
+
+class InspirationAdoptResponse(BaseModel):
+    profile: InspirationProfileRead
+    revision: InspirationRevisionRead
+
+
+class InspirationVolumeGenerateRequest(BaseModel):
+    instruction: str | None = Field(default=None, max_length=2000)
+    volume_count: int = Field(default=3, ge=1, le=8)
+
+
+class InspirationVolumeItem(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = Field(default="", max_length=4000)
+    plot_direction: str = Field(default="", max_length=6000)
+    progression: str = Field(default="", max_length=6000)
+    ending_hook: str = Field(default="", max_length=4000)
+
+
+class InspirationVolumeGoalCreate(BaseModel):
+    volume_id: str | None = Field(default=None, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = Field(default="", max_length=4000)
+    plot_direction: str = Field(default="", max_length=6000)
+    progression: str = Field(default="", max_length=6000)
+    ending_hook: str = Field(default="", max_length=4000)
+    status: Literal["draft", "confirmed"] = "draft"
+
+
+class InspirationVolumeGoalUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    goal: str | None = Field(default=None, max_length=4000)
+    plot_direction: str | None = Field(default=None, max_length=6000)
+    progression: str | None = Field(default=None, max_length=6000)
+    ending_hook: str | None = Field(default=None, max_length=4000)
+    status: Literal["draft", "confirmed"] | None = None
+
+
+class InspirationVolumeGoalRead(BaseModel):
+    id: str
+    project_id: str
+    volume_id: str | None = None
+    volume_title: str | None = None
+    order_index: int
+    title: str
+    goal: str
+    plot_direction: str
+    progression: str
+    ending_hook: str
+    status: str
+    source: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class InspirationProposalRead(BaseModel):
+    items: list[InspirationVolumeItem] = Field(default_factory=list)
+    instruction: str | None = None
+    volume_count: int = 0
+    model_name: str | None = None
+    generated_at: str | None = None
+
+
+class InspirationVolumeOption(BaseModel):
+    id: str
+    title: str
+    summary: str | None = None
+    order_index: int
+    chapter_count: int = 0
+    goal_id: str | None = None
+
+
+class InspirationStatsRead(BaseModel):
+    premise_chars: int
+    has_premise: bool
+    revision_count: int
+    volume_goal_count: int
+    confirmed_goal_count: int
+    has_proposal: bool
+    existing_volume_count: int
+    volume_without_goal_count: int
+    setting_count: int = 0
+    l1_ready: bool = False
+    l1_status: str | None = None
+
+
+class InspirationPayloadRead(BaseModel):
+    project_id: str
+    profile: InspirationProfileRead
+    revisions: list[InspirationRevisionRead] = Field(default_factory=list)
+    volume_goals: list[InspirationVolumeGoalRead] = Field(default_factory=list)
+    volumes: list[InspirationVolumeOption] = Field(default_factory=list)
+    proposal: InspirationProposalRead | None = None
+    stats: InspirationStatsRead
+
+
+class InspirationVolumeGenerateResponse(BaseModel):
+    proposal: InspirationProposalRead
+    profile: InspirationProfileRead
 
 
 class WritingGoalUpdate(BaseModel):

@@ -76,6 +76,17 @@ const state = {
   writingStatsNoticeType: "success",
   writingStatsRequestToken: 0,
   writingGoalSaving: false,
+  inspiration: null,
+  inspirationNotice: "",
+  inspirationNoticeType: "success",
+  inspirationRequestToken: 0,
+  inspirationBusy: "",
+  inspirationDirty: false,
+  inspirationFormProjectId: "",
+  inspirationSelectedRevisionId: "",
+  editingInspirationGoalId: "",
+  inspirationGoalVolumeId: "",
+  inspirationGoalSaving: false,
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -709,6 +720,7 @@ function cancelManuscriptImport() {
 function switchTab(tab) {
   state.activeTab = tab;
   $("tabOverview").classList.toggle("active", tab === "overview");
+  $("tabInspiration").classList.toggle("active", tab === "inspiration");
   $("tabStructure").classList.toggle("active", tab === "structure");
   $("tabSettings").classList.toggle("active", tab === "settings");
   $("tabCharacters").classList.toggle("active", tab === "characters");
@@ -718,6 +730,7 @@ function switchTab(tab) {
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
+  $("inspirationPanel").classList.toggle("hidden", tab !== "inspiration");
   $("structurePanel").classList.toggle("hidden", tab !== "structure");
   $("settingsPanel").classList.toggle("hidden", tab !== "settings");
   $("charactersPanel").classList.toggle("hidden", tab !== "characters");
@@ -733,6 +746,8 @@ async function switchProjectTab(tab) {
   if (!state.currentProject) return;
   if (tab === "overview") {
     await loadProjectOverview();
+  } else if (tab === "inspiration") {
+    await loadInspiration();
   } else if (tab === "structure") {
     if (!state.projectOverview) await loadProjectOverview();
     else renderStructure();
@@ -1127,6 +1142,19 @@ async function selectProject(projectId) {
   state.writingStatsNoticeType = "success";
   state.writingStatsRequestToken += 1;
   state.writingGoalSaving = false;
+  state.inspiration = null;
+  state.inspirationNotice = "";
+  state.inspirationNoticeType = "success";
+  state.inspirationRequestToken += 1;
+  state.inspirationBusy = "";
+  state.inspirationDirty = false;
+  state.inspirationFormProjectId = "";
+  state.inspirationSelectedRevisionId = "";
+  state.editingInspirationGoalId = "";
+  state.inspirationGoalVolumeId = "";
+  state.inspirationGoalSaving = false;
+  closeInspirationGoalModal();
+  resetInspirationInputs();
   closeSettingEntryModal();
   closeRelationshipModal();
   closeSettingsContextModal();
@@ -5470,6 +5498,27 @@ function renderProjectOverview() {
   const writingGoal = Number(writingOverview.daily_word_goal || 2000);
   const writingTodayWords = Number(writingOverview.today_words || 0);
   const writingGoalMet = Boolean(writingOverview.goal_met_today);
+  const inspirationOverview = data.inspiration || {};
+  const inspirationHasPremise = Boolean(inspirationOverview.has_premise);
+  const inspirationConfirmed = Number(inspirationOverview.confirmed_goal_count || 0);
+  const inspirationGoalCount = Number(inspirationOverview.volume_goal_count || 0);
+  const inspirationHasProposal = Boolean(inspirationOverview.has_proposal);
+  const inspirationValue = inspirationConfirmed > 0
+    ? `${inspirationConfirmed} 卷已确认`
+    : inspirationGoalCount > 0
+      ? `${inspirationGoalCount} 卷待确认`
+      : inspirationHasPremise
+        ? "总概要已写"
+        : "待梳理";
+  const inspirationHint = !inspirationHasPremise
+    ? "先写总概要，再用 AI 审改和推演卷目标"
+    : inspirationHasProposal
+      ? "有 1 组 AI 卷目标提案待采用 · 点击查看"
+      : inspirationConfirmed > 0
+        ? `总概要 ${inspirationOverview.premise_chars || 0} 字 · 已确认目标会注入正文上下文`
+        : inspirationGoalCount > 0
+          ? `${inspirationGoalCount} 卷目标待确认 · 点击查看`
+          : `总概要 ${inspirationOverview.premise_chars || 0} 字 · 可让 AI 推演各卷目标`;
   const statCards = [
     {
       label: "全书目标字数",
@@ -5492,6 +5541,12 @@ function renderProjectOverview() {
         ? `已达标 · 每日目标 ${formatStatNumber(writingGoal)} 字`
         : `目标 ${formatStatNumber(writingGoal)} 字 · 还差 ${formatStatNumber(writingOverview.remaining_today || 0)} 字`,
       action: "writingStats",
+    },
+    {
+      label: "灵感策划",
+      value: inspirationValue,
+      hint: inspirationHint,
+      action: "inspiration",
     },
     {
       label: "章节",
@@ -5641,7 +5696,9 @@ function renderOverviewTodos(data) {
   $("overviewTodosList").innerHTML = todos
     .map((todo) => {
       const openAction =
-        todo.key === "foreshadows"
+        todo.key === "inspiration"
+          ? `<button class="ghost ov-todo-open" type="button" data-overview-open="inspiration">去灵感策划</button>`
+          : todo.key === "foreshadows"
           ? `<button class="ghost ov-todo-open" type="button" data-overview-open="foreshadows">打开伏笔追踪</button>`
           : todo.key === "facts"
           ? `<button class="ghost ov-todo-open" type="button" data-overview-open="facts">打开全书事实账本</button>`
@@ -5735,6 +5792,8 @@ function handleOverviewClick(event) {
   if (openButton) {
     if (openButton.dataset.overviewOpen === "facts") {
       void openProjectFactsModal();
+    } else if (openButton.dataset.overviewOpen === "inspiration") {
+      void switchProjectTab("inspiration");
     } else if (openButton.dataset.overviewOpen === "foreshadows") {
       void switchProjectTab("foreshadows");
     } else if (openButton.dataset.overviewOpen === "jobs") {
@@ -5754,6 +5813,7 @@ function handleOverviewClick(event) {
   if (stat) {
     const action = stat.dataset.overviewAction;
     if (action === "wordSettings") openWordSettingsModal();
+    else if (action === "inspiration") void switchProjectTab("inspiration");
     else if (action === "structure") void switchProjectTab("structure");
     else if (action === "writing") void switchProjectTab("writing");
     else if (action === "settings") void switchProjectTab("settings");
@@ -8245,6 +8305,965 @@ function closeSettingsContextModal() {
   $("settingsContextModal").classList.add("hidden");
 }
 
+/* ---------- 灵感策划 / 概要审改 / 卷目标 ---------- */
+
+function resetInspirationInputs() {
+  const ids = [
+    "inspirationPremise",
+    "inspirationProtagonist",
+    "inspirationCoreConflict",
+    "inspirationDesiredDirection",
+    "inspirationReviewInstruction",
+    "inspirationVolumeInstruction",
+  ];
+  ids.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  const count = document.getElementById("inspirationVolumeCount");
+  if (count) count.value = "3";
+  const meta = document.getElementById("inspirationPremiseMeta");
+  if (meta) meta.textContent = "总概要 0 字";
+  const profileHint = document.getElementById("inspirationProfileHint");
+  if (profileHint) profileHint.textContent = "";
+  const reviewHint = document.getElementById("inspirationReviewHint");
+  if (reviewHint) reviewHint.textContent = "";
+  const reviewResult = document.getElementById("inspirationReviewResult");
+  if (reviewResult) {
+    reviewResult.classList.add("hidden");
+    reviewResult.innerHTML = "";
+  }
+  const historyWrap = document.getElementById("inspirationRevisionHistoryWrap");
+  if (historyWrap) historyWrap.classList.add("hidden");
+  const history = document.getElementById("inspirationRevisionHistory");
+  if (history) history.innerHTML = "";
+  const proposal = document.getElementById("inspirationProposal");
+  if (proposal) {
+    proposal.classList.add("hidden");
+    proposal.innerHTML = "";
+  }
+  const goals = document.getElementById("inspirationVolumeGoals");
+  if (goals) goals.innerHTML = "";
+  const goalsMeta = document.getElementById("inspirationGoalsMeta");
+  if (goalsMeta) goalsMeta.textContent = "";
+  const chips = document.getElementById("inspirationContextChips");
+  if (chips) chips.innerHTML = "";
+  const notice = document.getElementById("inspirationNotice");
+  if (notice) {
+    notice.textContent = "";
+    notice.classList.add("hidden");
+    notice.classList.remove("error");
+  }
+  const content = document.getElementById("inspirationContent");
+  if (content) content.classList.add("hidden");
+  const loading = document.getElementById("inspirationLoading");
+  if (loading) loading.classList.add("hidden");
+  const goalError = document.getElementById("inspirationGoalModalError");
+  if (goalError) goalError.textContent = "";
+}
+
+function showInspirationNotice(message, type = "success") {
+  const notice = $("inspirationNotice");
+  if (!notice) return;
+  if (!message) {
+    notice.textContent = "";
+    notice.classList.add("hidden");
+    notice.classList.remove("error");
+    return;
+  }
+  notice.textContent = message;
+  notice.classList.remove("hidden");
+  notice.classList.toggle("error", type === "error");
+}
+
+function updateInspirationProfileMeta() {
+  const premise = $("inspirationPremise");
+  const text = premise ? premise.value : "";
+  const chars = text.replace(/\s+/g, "").length;
+  $("inspirationPremiseMeta").textContent = `总概要 ${chars} 字`;
+  const profile = state.inspiration?.profile;
+  const hint = $("inspirationProfileHint");
+  if (!hint) return;
+  if (state.inspirationDirty) {
+    hint.textContent = "有未保存修改，保存后才能用于 AI 审改和卷目标推演。";
+    return;
+  }
+  if (!profile || !profile.updated_at) {
+    hint.textContent = text.trim()
+      ? "还没有保存，点右侧按钮保存总概要。"
+      : "先写下总概要，再保存。";
+    return;
+  }
+  hint.textContent = `已保存 · ${formatDateTime(profile.updated_at)}`;
+}
+
+function fillInspirationForm(profile) {
+  const data = profile || {};
+  $("inspirationPremise").value = data.premise || "";
+  $("inspirationProtagonist").value = data.protagonist || "";
+  $("inspirationCoreConflict").value = data.core_conflict || "";
+  $("inspirationDesiredDirection").value = data.desired_direction || "";
+  state.inspirationDirty = false;
+  updateInspirationProfileMeta();
+}
+
+function updateInspirationButtons() {
+  const busy = state.inspirationBusy || "";
+  const saveBtn = $("saveInspirationProfileBtn");
+  if (saveBtn) {
+    saveBtn.disabled = Boolean(busy);
+    saveBtn.textContent = busy === "save" ? "保存中…" : "保存总概要";
+  }
+  const reviewBtn = $("generatePremiseReviewBtn");
+  if (reviewBtn) {
+    reviewBtn.disabled = Boolean(busy);
+    reviewBtn.textContent = busy === "review" ? "审改中…" : "AI 审改概要";
+  }
+  const volumeBtn = $("generateVolumeGoalsBtn");
+  if (volumeBtn) {
+    volumeBtn.disabled = Boolean(busy);
+    volumeBtn.textContent = busy === "volume" ? "推演中…" : "AI 推演卷目标";
+  }
+  const refreshBtn = $("refreshInspirationBtn");
+  if (refreshBtn) refreshBtn.disabled = Boolean(busy);
+  document.querySelectorAll("[data-inspiration-adopt-revision]").forEach((button) => {
+    button.disabled = Boolean(busy);
+    button.textContent =
+      busy === "adoptRevision"
+        ? "正在采用…"
+        : button.dataset.adopted === "1"
+          ? "再次采用"
+          : "采用这份修改稿";
+  });
+  document.querySelectorAll("[data-inspiration-adopt-proposal]").forEach((button) => {
+    button.disabled = Boolean(busy);
+    button.textContent = busy === "adoptProposal" ? "正在同步…" : "采用并同步为分卷";
+  });
+  document.querySelectorAll("[data-inspiration-dismiss-proposal]").forEach((button) => {
+    button.disabled = Boolean(busy);
+  });
+  const goalSaveBtn = $("saveInspirationGoalBtn");
+  if (goalSaveBtn) {
+    goalSaveBtn.disabled = Boolean(state.inspirationGoalSaving);
+    goalSaveBtn.textContent = state.inspirationGoalSaving ? "保存中…" : "保存卷目标";
+  }
+}
+
+function setInspirationBusy(kind) {
+  state.inspirationBusy = kind || "";
+  updateInspirationButtons();
+  renderInspirationReviewResult();
+  renderInspirationProposal();
+}
+
+async function loadInspiration(options = {}) {
+  if (!state.currentProject) return;
+  const projectId = state.currentProject.id;
+  state.inspirationRequestToken = (state.inspirationRequestToken || 0) + 1;
+  const token = state.inspirationRequestToken;
+  const hasData = Boolean(
+    state.inspiration && state.inspiration.project_id === projectId
+  );
+  if (options.notice !== undefined) {
+    state.inspirationNotice = options.notice || "";
+    state.inspirationNoticeType = options.noticeType || "success";
+  } else if (!options.keepNotice) {
+    state.inspirationNotice = "";
+    state.inspirationNoticeType = "success";
+  }
+  showInspirationNotice(
+    state.inspirationNotice,
+    state.inspirationNoticeType || "success"
+  );
+  if (!hasData) {
+    $("inspirationLoading").classList.remove("hidden");
+    $("inspirationContent").classList.add("hidden");
+  }
+  try {
+    const data = await request(`/api/projects/${projectId}/inspiration`);
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    if (state.inspirationRequestToken !== token) return;
+    state.inspiration = data;
+    $("inspirationLoading").classList.add("hidden");
+    const sameForm = state.inspirationFormProjectId === projectId;
+    if (options.syncForm || !sameForm) {
+      state.inspirationFormProjectId = projectId;
+      fillInspirationForm(data.profile);
+    }
+    const revisions = data.revisions || [];
+    if (
+      !state.inspirationSelectedRevisionId ||
+      !revisions.some((item) => item.id === state.inspirationSelectedRevisionId)
+    ) {
+      state.inspirationSelectedRevisionId = revisions[0]?.id || "";
+    }
+    renderInspiration();
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    if (state.inspirationRequestToken !== token) return;
+    $("inspirationLoading").classList.add("hidden");
+    if (!state.inspiration) $("inspirationContent").classList.add("hidden");
+    state.inspirationNotice = error.message || "灵感策划加载失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+  }
+}
+
+function renderInspiration() {
+  const data = state.inspiration;
+  if (!data) return;
+  $("inspirationLoading").classList.add("hidden");
+  $("inspirationContent").classList.remove("hidden");
+  const stats = data.stats || {};
+  const chips = [
+    `<span class="inspiration-context-chip">设定 ${Number(stats.setting_count || 0)} 条</span>`,
+    `<span class="inspiration-context-chip ${stats.l1_ready ? "ready" : ""}">L1 总纲${
+      stats.l1_ready ? "已批准" : stats.l1_status ? "草稿" : "未生成"
+    }</span>`,
+    `<span class="inspiration-context-chip">现有分卷 ${Number(stats.existing_volume_count || 0)} 个</span>`,
+  ];
+  $("inspirationContextChips").innerHTML = chips.join("");
+
+  updateInspirationProfileMeta();
+  const reviewHint = $("inspirationReviewHint");
+  if (reviewHint) {
+    if (state.inspirationBusy === "review") {
+      reviewHint.textContent = "正在对照总概要生成审改意见与修改稿…";
+    } else if (!stats.has_premise) {
+      reviewHint.textContent = "先填写并保存总概要，才能开始审改。";
+    } else {
+      reviewHint.textContent = "修改要求可选，不填会按默认标准审改。";
+    }
+  }
+  renderInspirationReviewResult();
+  renderInspirationRevisionHistory();
+  renderInspirationProposal();
+  renderInspirationVolumeGoals();
+  updateInspirationButtons();
+}
+
+function renderInspirationReviewText(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  return lines
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return "";
+      if (trimmed.startsWith("## ")) {
+        return `<div class="inspiration-review-heading">${escapeHtml(trimmed.slice(3))}</div>`;
+      }
+      if (trimmed.startsWith("# ")) {
+        return `<div class="inspiration-review-heading">${escapeHtml(trimmed.slice(2))}</div>`;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        return `<div class="inspiration-review-li">${escapeHtml(trimmed.replace(/^[-*]\s+/, ""))}</div>`;
+      }
+      return `<div class="inspiration-review-p">${escapeHtml(trimmed)}</div>`;
+    })
+    .join("");
+}
+
+function renderInspirationReviewResult() {
+  const wrap = $("inspirationReviewResult");
+  if (!wrap) return;
+  const revisions = state.inspiration?.revisions || [];
+  const revision =
+    revisions.find((item) => item.id === state.inspirationSelectedRevisionId) ||
+    revisions[0] ||
+    null;
+  if (!revision) {
+    wrap.classList.add("hidden");
+    wrap.innerHTML = "";
+    return;
+  }
+  const adopted = Boolean(revision.adopted_at);
+  const busy = state.inspirationBusy === "adoptRevision";
+  wrap.classList.remove("hidden");
+  wrap.innerHTML = `
+    <div class="inspiration-review-result-head">
+      <div>
+        <span class="ov-eyebrow">审改结果</span>
+        <h5>${escapeHtml(formatDateTime(revision.created_at))}</h5>
+        <p class="hint">${
+          adopted
+            ? `已采用 · 当前总概要已更新（${escapeHtml(formatDateTime(revision.adopted_at))}）`
+            : "尚未采用，你的总概要保持不变。"
+        }</p>
+        <p class="hint">修改要求：${escapeHtml(revision.instruction || "默认审改要求")}</p>
+      </div>
+      <button class="primary" type="button" data-inspiration-adopt-revision="${escapeHtml(
+        revision.id
+      )}" data-adopted="${adopted ? "1" : "0"}" ${busy ? "disabled" : ""}>${
+        busy ? "正在采用…" : adopted ? "再次采用" : "采用这份修改稿"
+      }</button>
+    </div>
+    <div class="inspiration-review-blocks">
+      <div class="inspiration-review-block">
+        <h6>审改意见</h6>
+        <div class="inspiration-review-text">${renderInspirationReviewText(revision.review_md || "")}</div>
+      </div>
+      <div class="inspiration-review-block revised">
+        <h6>修改后的总概要</h6>
+        <div class="inspiration-revised-premise">${escapeHtml(revision.revised_premise || "")}</div>
+      </div>
+    </div>`;
+}
+
+function renderInspirationRevisionHistory() {
+  const wrap = $("inspirationRevisionHistoryWrap");
+  const list = $("inspirationRevisionHistory");
+  if (!wrap || !list) return;
+  const revisions = state.inspiration?.revisions || [];
+  if (!revisions.length) {
+    wrap.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  wrap.classList.remove("hidden");
+  list.innerHTML = revisions
+    .map((revision) => {
+      const active = revision.id === state.inspirationSelectedRevisionId;
+      const snippet = (revision.revised_premise || "").replace(/\s+/g, " ");
+      const shortSnippet =
+        snippet.length > 78 ? `${snippet.slice(0, 78)}…` : snippet;
+      return `
+        <button type="button" class="inspiration-revision-item ${active ? "active" : ""}" data-inspiration-revision-id="${escapeHtml(
+          revision.id
+        )}">
+          <span class="inspiration-revision-top">
+            <strong>${escapeHtml(formatDateTime(revision.created_at))}</strong>
+            <span class="inspiration-badge ${revision.adopted_at ? "adopted" : "draft"}">${
+              revision.adopted_at ? "已采用" : "待采用"
+            }</span>
+          </span>
+          <span class="hint">${escapeHtml(revision.instruction || "默认审改要求")}</span>
+          <span class="inspiration-revision-snippet">${escapeHtml(shortSnippet)}</span>
+        </button>`;
+    })
+    .join("");
+}
+
+function renderInspirationPlanFields(item) {
+  const field = (label, value) =>
+    `<div class="inspiration-plan-field"><span>${label}</span><p>${
+      value ? escapeHtml(value) : '<em class="inspiration-empty-value">待补充</em>'
+    }</p></div>`;
+  return `
+    ${field("本卷目标", item.goal)}
+    ${field("情节方向", item.plot_direction)}
+    ${field("推进安排", item.progression)}
+    ${field("卷末钩子", item.ending_hook)}`;
+}
+
+function renderInspirationProposal() {
+  const wrap = $("inspirationProposal");
+  if (!wrap) return;
+  const proposal = state.inspiration?.proposal;
+  if (!proposal || !(proposal.items || []).length) {
+    wrap.classList.add("hidden");
+    wrap.innerHTML = "";
+    return;
+  }
+  const busy = state.inspirationBusy || "";
+  const items = proposal.items || [];
+  wrap.classList.remove("hidden");
+  wrap.innerHTML = `
+    <div class="inspiration-proposal-head">
+      <div>
+        <span class="ov-eyebrow">AI 提案 · 尚未采用</span>
+        <h5>${items.length} 卷目标建议</h5>
+        <p class="hint">生成于 ${escapeHtml(
+          proposal.generated_at ? formatDateTime(proposal.generated_at) : "刚刚"
+        )}${
+          proposal.instruction
+            ? ` · 推演要求：${escapeHtml(proposal.instruction)}`
+            : ""
+        }</p>
+      </div>
+      <div class="inspiration-proposal-actions">
+        <button class="ghost" type="button" data-inspiration-dismiss-proposal ${
+          busy ? "disabled" : ""
+        }>放弃提案</button>
+        <button class="primary" type="button" data-inspiration-adopt-proposal ${
+          busy ? "disabled" : ""
+        }>${busy === "adoptProposal" ? "正在同步…" : "采用并同步为分卷"}</button>
+      </div>
+    </div>
+    <div class="inspiration-proposal-grid">
+      ${items
+        .map(
+          (item, index) => `
+          <article class="inspiration-plan-card">
+            <header>
+              <span class="inspiration-goal-index">第 ${index + 1} 卷</span>
+              <h5>${escapeHtml(item.title)}</h5>
+            </header>
+            <div class="inspiration-plan-fields">${renderInspirationPlanFields(item)}</div>
+          </article>`
+        )
+        .join("")}
+    </div>`;
+}
+
+function renderInspirationGoalCard(goal, index) {
+  const displayTitle = goal.volume_title || goal.title || `第 ${index + 1} 卷`;
+  const linkedBadge = goal.volume_id
+    ? '<span class="inspiration-badge linked">已关联分卷</span>'
+    : '<span class="inspiration-badge unlinked">未关联分卷</span>';
+  const statusBadge =
+    goal.status === "confirmed"
+      ? '<span class="inspiration-badge confirmed">已确认</span>'
+      : '<span class="inspiration-badge draft">草稿</span>';
+  const sourceBadge = `<span class="inspiration-badge source">${
+    goal.source === "ai" ? "AI 提案" : "手动"
+  }</span>`;
+  const planNameNote =
+    goal.volume_title && goal.title && goal.volume_title !== goal.title
+      ? `<p class="hint inspiration-plan-name">规划卷名：${escapeHtml(goal.title)}</p>`
+      : "";
+  return `
+    <article class="inspiration-goal-item ${escapeHtml(goal.status)}">
+      <header>
+        <span class="inspiration-goal-index">第 ${index + 1} 卷</span>
+        <strong>${escapeHtml(displayTitle)}</strong>
+        <div class="inspiration-goal-badges">
+          ${statusBadge}${linkedBadge}${sourceBadge}
+        </div>
+      </header>
+      ${planNameNote}
+      <div class="inspiration-plan-fields">${renderInspirationPlanFields(goal)}</div>
+      <footer>
+        <button class="ghost" type="button" data-inspiration-goal-edit="${escapeHtml(
+          goal.id
+        )}">编辑</button>
+        <button class="ghost" type="button" data-inspiration-goal-toggle="${escapeHtml(
+          goal.id
+        )}">${goal.status === "confirmed" ? "改为草稿" : "确认目标"}</button>
+      </footer>
+    </article>`;
+}
+
+function renderInspirationVolumeGoals() {
+  const data = state.inspiration;
+  if (!data) return;
+  const list = $("inspirationVolumeGoals");
+  const meta = $("inspirationGoalsMeta");
+  if (!list || !meta) return;
+  const goals = data.volume_goals || [];
+  const volumes = data.volumes || [];
+  const linkedIds = new Set(goals.map((goal) => goal.volume_id).filter(Boolean));
+  const missingVolumes = volumes.filter((volume) => !linkedIds.has(volume.id));
+  const confirmed = goals.filter((goal) => goal.status === "confirmed").length;
+  const draft = goals.length - confirmed;
+  meta.textContent = goals.length
+    ? `已确认 ${confirmed} 卷 · 草稿 ${draft} 卷 · 结构管理现有分卷 ${volumes.length} 个${
+        missingVolumes.length ? `，其中 ${missingVolumes.length} 个还没有卷目标` : ""
+      }。已确认目标会注入所属分卷章节的正文与审稿上下文。`
+    : volumes.length
+      ? `结构管理已有 ${volumes.length} 个分卷，但还没有卷目标；可以逐个补充，或让 AI 推演后再确认。`
+      : "还没有卷目标。可以先写总概要，再让 AI 推演卷目标，或者手动新增一卷。";
+
+  if (!goals.length && !missingVolumes.length) {
+    list.innerHTML = `
+      <div class="inspiration-empty">
+        <p class="hint">AI 推演结果只作为提案展示，确认前不会写入分卷，也不会影响正文上下文。</p>
+        <div class="inspiration-empty-actions">
+          <button class="ghost" type="button" data-inspiration-goal-new>手动新增第一卷</button>
+          <button class="ghost" type="button" data-inspiration-go-start>去章节写作看看</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const goalHtml = goals
+    .map((goal, index) => renderInspirationGoalCard(goal, index))
+    .join("");
+  const missingHtml = missingVolumes
+    .map((volume, offset) => {
+      const index = goals.length + offset;
+      const summary = (volume.summary || "").trim();
+      return `
+        <article class="inspiration-goal-item placeholder">
+          <header>
+            <span class="inspiration-goal-index">第 ${index + 1} 卷</span>
+            <strong>${escapeHtml(volume.title || "未命名分卷")}</strong>
+            <div class="inspiration-goal-badges">
+              <span class="inspiration-badge draft">待补充目标</span>
+              <span class="inspiration-badge linked">结构管理分卷</span>
+            </div>
+          </header>
+          <p class="hint">${
+            summary
+              ? escapeHtml(summary)
+              : "结构管理里已有这个分卷，但还没有卷目标。补上目标、推进安排和卷末钩子，确认后即可作为正文参考。"
+          }</p>
+          <footer>
+            <button class="ghost" type="button" data-inspiration-goal-add-volume="${escapeHtml(
+              volume.id
+            )}">添加卷目标</button>
+          </footer>
+        </article>`;
+    })
+    .join("");
+  list.innerHTML = goalHtml + missingHtml;
+}
+
+async function saveInspirationProfile() {
+  if (!state.currentProject || state.inspirationBusy) return;
+  const payload = {
+    premise: $("inspirationPremise").value.trim(),
+    protagonist: $("inspirationProtagonist").value.trim(),
+    core_conflict: $("inspirationCoreConflict").value.trim(),
+    desired_direction: $("inspirationDesiredDirection").value.trim(),
+  };
+  setInspirationBusy("save");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    const profile = await request(
+      `/api/projects/${state.currentProject.id}/inspiration/profile`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!state.inspiration) return;
+    state.inspiration.profile = profile;
+    state.inspiration.stats.has_premise = Boolean((profile.premise || "").trim());
+    state.inspiration.stats.premise_chars = Number(profile.premise_chars || 0);
+    state.inspirationFormProjectId = state.currentProject.id;
+    fillInspirationForm(profile);
+    const message = payload.premise
+      ? "总概要已保存。现在可以让 AI 审改概要，或推演各卷目标。"
+      : "已保存其他设定。总概要为空时，AI 审改和卷目标推演会先提示填写总概要。";
+    state.inspirationNotice = message;
+    state.inspirationNoticeType = "success";
+  } catch (error) {
+    state.inspirationNotice = error.message || "保存总概要失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+  } finally {
+    setInspirationBusy("");
+    if (state.inspiration) renderInspiration();
+    showInspirationNotice(state.inspirationNotice, state.inspirationNoticeType);
+  }
+}
+
+async function generatePremiseReview() {
+  if (!state.currentProject || state.inspirationBusy) return;
+  const profile = state.inspiration?.profile;
+  const savedPremise = (profile?.premise || "").trim();
+  if (!savedPremise) {
+    state.inspirationNotice = "请先填写并保存总概要，再进行概要审改。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+    return;
+  }
+  const currentPremise = $("inspirationPremise").value.trim();
+  if (state.inspirationDirty || currentPremise !== savedPremise) {
+    state.inspirationNotice = "总概要已修改，请先点“保存总概要”，再让 AI 审改。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+    return;
+  }
+  const instruction = $("inspirationReviewInstruction").value.trim();
+  setInspirationBusy("review");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    const response = await request(
+      `/api/projects/${state.currentProject.id}/inspiration/premise/review`,
+      {
+        method: "POST",
+        body: JSON.stringify({ instruction: instruction || null }),
+      }
+    );
+    if (!state.inspiration) return;
+    state.inspiration.revisions = [
+      response.revision,
+      ...(state.inspiration.revisions || []).filter(
+        (item) => item.id !== response.revision.id
+      ),
+    ].slice(0, 8);
+    state.inspiration.stats.revision_count =
+      Number(state.inspiration.stats.revision_count || 0) + 1;
+    state.inspirationSelectedRevisionId = response.revision.id;
+    state.inspirationNotice = "审改完成：已生成审改意见和修改稿，确认满意后再点“采用这份修改稿”。";
+    state.inspirationNoticeType = "success";
+  } catch (error) {
+    state.inspirationNotice = error.message || "概要审改失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+  } finally {
+    setInspirationBusy("");
+    if (state.inspiration) renderInspiration();
+    showInspirationNotice(state.inspirationNotice, state.inspirationNoticeType);
+  }
+}
+
+async function adoptInspirationRevision(revisionId) {
+  if (!state.currentProject || !revisionId || state.inspirationBusy) return;
+  if (
+    state.inspirationDirty &&
+    !window.confirm("采用修改稿会覆盖当前总概要输入，确定继续吗？")
+  ) {
+    return;
+  }
+  setInspirationBusy("adoptRevision");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    const response = await request(
+      `/api/projects/${state.currentProject.id}/inspiration/revisions/${revisionId}/adopt`,
+      { method: "POST" }
+    );
+    if (!state.inspiration) return;
+    state.inspiration.profile = response.profile;
+    state.inspiration.stats.has_premise = true;
+    state.inspiration.stats.premise_chars = Number(
+      response.profile.premise_chars || 0
+    );
+    state.inspiration.revisions = (state.inspiration.revisions || []).map((item) =>
+      item.id === response.revision.id ? response.revision : item
+    );
+    state.inspirationSelectedRevisionId = response.revision.id;
+    state.inspirationFormProjectId = state.currentProject.id;
+    fillInspirationForm(response.profile);
+    state.inspirationNotice = "已采用修改稿，当前总概要已更新；可以继续调整或推演卷目标。";
+    state.inspirationNoticeType = "success";
+  } catch (error) {
+    state.inspirationNotice = error.message || "采用修改稿失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+  } finally {
+    setInspirationBusy("");
+    if (state.inspiration) renderInspiration();
+    showInspirationNotice(state.inspirationNotice, state.inspirationNoticeType);
+  }
+}
+
+async function generateVolumeProposal() {
+  if (!state.currentProject || state.inspirationBusy) return;
+  const profile = state.inspiration?.profile;
+  const savedPremise = (profile?.premise || "").trim();
+  if (!savedPremise) {
+    state.inspirationNotice = "请先填写并保存总概要，再让 AI 推演卷目标。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+    return;
+  }
+  const currentPremise = $("inspirationPremise").value.trim();
+  if (state.inspirationDirty || currentPremise !== savedPremise) {
+    state.inspirationNotice = "总概要已修改，请先点“保存总概要”，再推演卷目标。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+    return;
+  }
+  const count = Number($("inspirationVolumeCount").value || 3);
+  if (!Number.isInteger(count) || count < 1 || count > 8) {
+    state.inspirationNotice = "卷数请选择 1 到 8 卷之间的整数。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+    return;
+  }
+  const instruction = $("inspirationVolumeInstruction").value.trim();
+  setInspirationBusy("volume");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    const response = await request(
+      `/api/projects/${state.currentProject.id}/inspiration/volume-goals/generate`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          instruction: instruction || null,
+          volume_count: count,
+        }),
+      }
+    );
+    if (!state.inspiration) return;
+    state.inspiration.proposal = response.proposal;
+    state.inspiration.profile = response.profile;
+    state.inspiration.stats.has_proposal = true;
+    state.inspirationNotice = `已生成 ${response.proposal.items.length} 卷提案（尚未写入）；确认方向后点“采用并同步为分卷”。`;
+    state.inspirationNoticeType = "success";
+  } catch (error) {
+    state.inspirationNotice = error.message || "推演卷目标失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+  } finally {
+    setInspirationBusy("");
+    if (state.inspiration) renderInspiration();
+    showInspirationNotice(state.inspirationNotice, state.inspirationNoticeType);
+  }
+}
+
+async function adoptVolumeProposal() {
+  if (!state.currentProject || state.inspirationBusy) return;
+  if (!state.inspiration?.proposal) return;
+  setInspirationBusy("adoptProposal");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/inspiration/volume-goals/adopt`,
+      { method: "POST" }
+    );
+    const selected = state.inspirationSelectedRevisionId;
+    state.inspiration = data;
+    const revisions = data.revisions || [];
+    state.inspirationSelectedRevisionId = revisions.some(
+      (item) => item.id === selected
+    )
+      ? selected
+      : revisions[0]?.id || "";
+    state.inspirationNotice = `已采用 ${data.volume_goals.length} 卷目标，并同步到结构管理；已确认目标会注入所属分卷章节的正文与审稿上下文。`;
+    state.inspirationNoticeType = "success";
+  } catch (error) {
+    state.inspirationNotice = error.message || "采用卷目标提案失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+  } finally {
+    setInspirationBusy("");
+    if (state.inspiration) renderInspiration();
+    showInspirationNotice(state.inspirationNotice, state.inspirationNoticeType);
+  }
+}
+
+async function dismissVolumeProposal() {
+  if (!state.currentProject || state.inspirationBusy) return;
+  if (!state.inspiration?.proposal) return;
+  setInspirationBusy("dismissProposal");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/inspiration/volume-goals/proposal`,
+      { method: "DELETE" }
+    );
+    const selected = state.inspirationSelectedRevisionId;
+    state.inspiration = data;
+    const revisions = data.revisions || [];
+    state.inspirationSelectedRevisionId = revisions.some(
+      (item) => item.id === selected
+    )
+      ? selected
+      : revisions[0]?.id || "";
+    state.inspirationNotice = "已放弃这组卷目标提案，现有卷目标和分卷未改动。";
+    state.inspirationNoticeType = "success";
+  } catch (error) {
+    state.inspirationNotice = error.message || "放弃提案失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+  } finally {
+    setInspirationBusy("");
+    if (state.inspiration) renderInspiration();
+    showInspirationNotice(state.inspirationNotice, state.inspirationNoticeType);
+  }
+}
+
+function openInspirationGoalModal(goalId = "", volumeId = "") {
+  if (!state.currentProject) return;
+  const data = state.inspiration;
+  const goal = goalId
+    ? (data?.volume_goals || []).find((item) => item.id === goalId)
+    : null;
+  const volume = volumeId
+    ? (data?.volumes || []).find((item) => item.id === volumeId)
+    : null;
+  state.editingInspirationGoalId = goal ? goal.id : "";
+  state.inspirationGoalVolumeId = volume ? volume.id : "";
+  state.inspirationGoalSaving = false;
+  $("inspirationGoalModalTitle").textContent = goal
+    ? "编辑卷目标"
+    : volume
+      ? "为分卷添加卷目标"
+      : "新增卷目标";
+  const hint = $("inspirationGoalModalHint");
+  if (goal) {
+    hint.textContent = goal.volume_id
+      ? `已关联结构管理中的分卷${goal.volume_title ? `《${goal.volume_title}》` : ""}。修改卷名只会更新规划卷名，不会改结构管理里的分卷名。`
+      : "这是一个未关联分卷的独立卷目标，保存后可在卡片上继续修改。";
+  } else if (volume) {
+    hint.textContent = `将关联结构管理中的分卷《${volume.title}》。卷目标确认后，会注入这一卷章节的正文和审稿上下文。`;
+  } else {
+    hint.textContent = "新增的卷目标暂不关联分卷；需要关联时，可以到结构管理已有分卷的卡片上点“添加卷目标”。";
+  }
+  $("inspirationGoalTitleInput").value = goal ? goal.title || "" : volume ? volume.title || "" : "";
+  $("inspirationGoalGoalInput").value = goal ? goal.goal || "" : "";
+  $("inspirationGoalPlotInput").value = goal ? goal.plot_direction || "" : "";
+  $("inspirationGoalProgressionInput").value = goal ? goal.progression || "" : "";
+  $("inspirationGoalHookInput").value = goal ? goal.ending_hook || "" : "";
+  $("inspirationGoalStatusSelect").value = goal ? goal.status || "draft" : "draft";
+  $("inspirationGoalModalError").textContent = "";
+  $("deleteInspirationGoalBtn").classList.toggle("hidden", !goal);
+  $("inspirationGoalModal").classList.remove("hidden");
+  updateInspirationButtons();
+  setTimeout(() => $("inspirationGoalTitleInput")?.focus(), 0);
+}
+
+function closeInspirationGoalModal() {
+  const modal = document.getElementById("inspirationGoalModal");
+  if (modal) modal.classList.add("hidden");
+  state.editingInspirationGoalId = "";
+  state.inspirationGoalVolumeId = "";
+  state.inspirationGoalSaving = false;
+  const error = document.getElementById("inspirationGoalModalError");
+  if (error) error.textContent = "";
+}
+
+async function saveInspirationGoal() {
+  if (!state.currentProject || state.inspirationGoalSaving) return;
+  const title = $("inspirationGoalTitleInput").value.trim();
+  const errorEl = $("inspirationGoalModalError");
+  if (!title) {
+    errorEl.textContent = "请填写卷名。";
+    return;
+  }
+  const payload = {
+    title,
+    goal: $("inspirationGoalGoalInput").value.trim(),
+    plot_direction: $("inspirationGoalPlotInput").value.trim(),
+    progression: $("inspirationGoalProgressionInput").value.trim(),
+    ending_hook: $("inspirationGoalHookInput").value.trim(),
+    status: $("inspirationGoalStatusSelect").value || "draft",
+  };
+  state.inspirationGoalSaving = true;
+  errorEl.textContent = "";
+  updateInspirationButtons();
+  try {
+    if (state.editingInspirationGoalId) {
+      await request(
+        `/api/projects/${state.currentProject.id}/inspiration/volume-goals/${state.editingInspirationGoalId}`,
+        { method: "PATCH", body: JSON.stringify(payload) }
+      );
+    } else {
+      await request(
+        `/api/projects/${state.currentProject.id}/inspiration/volume-goals`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...payload,
+            volume_id: state.inspirationGoalVolumeId || null,
+          }),
+        }
+      );
+    }
+    const message =
+      payload.status === "confirmed"
+        ? "卷目标已保存并确认，会注入所属分卷章节的正文与审稿上下文。"
+        : "卷目标已保存为草稿；改为“已确认”后才会注入正文上下文。";
+    closeInspirationGoalModal();
+    state.inspirationNotice = message;
+    state.inspirationNoticeType = "success";
+    await loadInspiration({ keepNotice: true });
+  } catch (error) {
+    errorEl.textContent = error.message || "保存卷目标失败，请稍后重试。";
+  } finally {
+    state.inspirationGoalSaving = false;
+    updateInspirationButtons();
+  }
+}
+
+async function deleteInspirationGoal() {
+  if (!state.currentProject || !state.editingInspirationGoalId) return;
+  if (!window.confirm("确定删除这个卷目标吗？结构管理里的分卷和章节不会被删除。")) {
+    return;
+  }
+  const goalId = state.editingInspirationGoalId;
+  state.inspirationGoalSaving = true;
+  const errorEl = $("inspirationGoalModalError");
+  errorEl.textContent = "";
+  updateInspirationButtons();
+  try {
+    await request(
+      `/api/projects/${state.currentProject.id}/inspiration/volume-goals/${goalId}`,
+      { method: "DELETE" }
+    );
+    closeInspirationGoalModal();
+    state.inspirationNotice = "卷目标已删除，结构管理里的分卷和章节保持不变。";
+    state.inspirationNoticeType = "success";
+    await loadInspiration({ keepNotice: true });
+  } catch (error) {
+    errorEl.textContent = error.message || "删除卷目标失败，请稍后重试。";
+  } finally {
+    state.inspirationGoalSaving = false;
+    updateInspirationButtons();
+  }
+}
+
+async function toggleInspirationGoalStatus(goalId) {
+  if (!state.currentProject || state.inspirationBusy) return;
+  const goal = (state.inspiration?.volume_goals || []).find(
+    (item) => item.id === goalId
+  );
+  if (!goal) return;
+  const nextStatus = goal.status === "confirmed" ? "draft" : "confirmed";
+  setInspirationBusy("toggleGoal");
+  state.inspirationNotice = "";
+  showInspirationNotice("");
+  try {
+    await request(
+      `/api/projects/${state.currentProject.id}/inspiration/volume-goals/${goalId}`,
+      { method: "PATCH", body: JSON.stringify({ status: nextStatus }) }
+    );
+    state.inspirationNotice =
+      nextStatus === "confirmed"
+        ? "已确认卷目标，会注入所属分卷章节的正文与审稿上下文。"
+        : "已改为草稿，暂不注入正文上下文。";
+    state.inspirationNoticeType = "success";
+    await loadInspiration({ keepNotice: true });
+  } catch (error) {
+    state.inspirationNotice = error.message || "更新卷目标状态失败，请稍后重试。";
+    state.inspirationNoticeType = "error";
+    showInspirationNotice(state.inspirationNotice, "error");
+  } finally {
+    setInspirationBusy("");
+  }
+}
+
+function handleInspirationContentClick(event) {
+  const adoptRevision = event.target.closest("[data-inspiration-adopt-revision]");
+  if (adoptRevision) {
+    void adoptInspirationRevision(adoptRevision.dataset.inspirationAdoptRevision);
+    return;
+  }
+  const revisionItem = event.target.closest("[data-inspiration-revision-id]");
+  if (revisionItem) {
+    state.inspirationSelectedRevisionId =
+      revisionItem.dataset.inspirationRevisionId || "";
+    renderInspirationReviewResult();
+    renderInspirationRevisionHistory();
+    updateInspirationButtons();
+    return;
+  }
+  const adoptProposal = event.target.closest("[data-inspiration-adopt-proposal]");
+  if (adoptProposal) {
+    void adoptVolumeProposal();
+    return;
+  }
+  const dismissProposal = event.target.closest("[data-inspiration-dismiss-proposal]");
+  if (dismissProposal) {
+    void dismissVolumeProposal();
+    return;
+  }
+  const editGoal = event.target.closest("[data-inspiration-goal-edit]");
+  if (editGoal) {
+    openInspirationGoalModal(editGoal.dataset.inspirationGoalEdit, "");
+    return;
+  }
+  const toggleGoal = event.target.closest("[data-inspiration-goal-toggle]");
+  if (toggleGoal) {
+    void toggleInspirationGoalStatus(toggleGoal.dataset.inspirationGoalToggle);
+    return;
+  }
+  const addVolumeGoal = event.target.closest("[data-inspiration-goal-add-volume]");
+  if (addVolumeGoal) {
+    openInspirationGoalModal("", addVolumeGoal.dataset.inspirationGoalAddVolume);
+    return;
+  }
+  if (event.target.closest("[data-inspiration-goal-new]")) {
+    openInspirationGoalModal();
+    return;
+  }
+  if (event.target.closest("[data-inspiration-go-start]")) {
+    void switchProjectTab("writing");
+  }
+}
+
 /* ---------- 写作统计 / 每日字数目标 ---------- */
 
 function showWritingStatsNotice(message, type = "success") {
@@ -8913,6 +9932,56 @@ $("foreshadowModal").addEventListener("click", (event) => {
   if (event.target === $("foreshadowModal")) closeForeshadowModal();
 });
 $("tabConsistency").addEventListener("click", () => switchProjectTab("consistency"));
+$("tabInspiration").addEventListener("click", () => {
+  void switchProjectTab("inspiration");
+});
+$("refreshInspirationBtn").addEventListener("click", () => {
+  if (
+    state.inspirationDirty &&
+    !window.confirm("当前总概要输入有未保存修改，刷新会丢失这些输入，确定继续吗？")
+  ) {
+    return;
+  }
+  state.inspirationDirty = false;
+  void loadInspiration({ syncForm: true });
+});
+$("saveInspirationProfileBtn").addEventListener("click", () => {
+  void saveInspirationProfile();
+});
+$("generatePremiseReviewBtn").addEventListener("click", () => {
+  void generatePremiseReview();
+});
+$("generateVolumeGoalsBtn").addEventListener("click", () => {
+  void generateVolumeProposal();
+});
+$("addInspirationGoalBtn").addEventListener("click", () => openInspirationGoalModal());
+$("inspirationContent").addEventListener("click", handleInspirationContentClick);
+$("inspirationContent").addEventListener("input", (event) => {
+  const trackedIds = [
+    "inspirationPremise",
+    "inspirationProtagonist",
+    "inspirationCoreConflict",
+    "inspirationDesiredDirection",
+  ];
+  if (!trackedIds.includes(event.target.id)) return;
+  state.inspirationDirty = true;
+  updateInspirationProfileMeta();
+});
+$("closeInspirationGoalModalBtn").addEventListener("click", closeInspirationGoalModal);
+$("cancelInspirationGoalBtn").addEventListener("click", closeInspirationGoalModal);
+$("saveInspirationGoalBtn").addEventListener("click", () => {
+  void saveInspirationGoal();
+});
+$("deleteInspirationGoalBtn").addEventListener("click", () => {
+  void deleteInspirationGoal();
+});
+$("inspirationGoalModal").addEventListener("click", (event) => {
+  if (event.target === $("inspirationGoalModal")) closeInspirationGoalModal();
+});
+$("inspirationGoalTitleInput").addEventListener("input", () => {
+  const error = $("inspirationGoalModalError");
+  if (error) error.textContent = "";
+});
 $("tabWritingStats").addEventListener("click", () => switchProjectTab("writingStats"));
 $("refreshWritingStatsBtn").addEventListener("click", () => {
   void loadWritingStats();

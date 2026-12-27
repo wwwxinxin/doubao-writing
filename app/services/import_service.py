@@ -11,6 +11,8 @@ from app.models import (
     CharacterStateEvent,
     ConsistencyDismissal,
     FactEvent,
+    InspirationProfile,
+    InspirationRevision,
     Job,
     JobEvent,
     ModelTrace,
@@ -20,6 +22,7 @@ from app.models import (
     SettingEntry,
     SettingRelationship,
     Volume,
+    VolumeGoal,
     WritingGoal,
     new_id,
 )
@@ -69,6 +72,9 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     character_state_rows = _rows(payload, "character_states")
     consistency_dismissal_rows = _rows(payload, "consistency_dismissals")
     writing_goal_rows = _rows(payload, "writing_goals")
+    inspiration_profile_rows = _rows(payload, "inspiration_profiles")
+    inspiration_revision_rows = _rows(payload, "inspiration_revisions")
+    volume_goal_rows = _rows(payload, "volume_goals")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -199,6 +205,54 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
                 },
             )
         )
+
+    imported_profile_count = 0
+    for row in inspiration_profile_rows[:1]:
+        objects.append(
+            _instantiate(
+                InspirationProfile,
+                row,
+                {"id": new_id(), "project_id": new_project_id},
+            )
+        )
+        imported_profile_count = 1
+
+    imported_revision_count = 0
+    for row in inspiration_revision_rows:
+        objects.append(
+            _instantiate(
+                InspirationRevision,
+                row,
+                {"id": new_id(), "project_id": new_project_id},
+            )
+        )
+        imported_revision_count += 1
+
+    imported_volume_goal_count = 0
+    seen_volume_ids: set[str] = set()
+    for row in volume_goal_rows:
+        old_volume_id = row.get("volume_id")
+        new_volume_id = (
+            volume_map.get(str(old_volume_id))
+            if old_volume_id and str(old_volume_id) in volume_map
+            else None
+        )
+        if new_volume_id:
+            if new_volume_id in seen_volume_ids:
+                continue
+            seen_volume_ids.add(new_volume_id)
+        objects.append(
+            _instantiate(
+                VolumeGoal,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "volume_id": new_volume_id,
+                },
+            )
+        )
+        imported_volume_goal_count += 1
 
     for row in outline_rows:
         objects.append(
@@ -378,6 +432,9 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "character_states": len(character_state_rows),
             "consistency_dismissals": len(consistency_dismissal_rows),
             "writing_goals": min(len(writing_goal_rows), 1),
+            "inspiration_profiles": imported_profile_count,
+            "inspiration_revisions": imported_revision_count,
+            "volume_goals": imported_volume_goal_count,
             "jobs": len(job_rows),
             "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),

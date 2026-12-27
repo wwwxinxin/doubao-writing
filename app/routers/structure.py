@@ -12,7 +12,7 @@ from app.services.character_state_service import build_character_state_tracker
 from app.services.consistency_service import build_consistency_tracker
 from app.services.fact_service import build_continuity_overview
 from app.services.setting_service import build_settings_stats
-from app.services import writing_stats_service
+from app.services import inspiration_service, writing_stats_service
 
 router = APIRouter()
 
@@ -154,6 +154,7 @@ def get_project_overview(
     consistency_tracker = build_consistency_tracker(session, project_id)
     consistency_stats = consistency_tracker["stats"]
     writing_summary = writing_stats_service.build_writing_summary(session, project_id)
+    inspiration_summary = inspiration_service.build_overview_summary(session, project_id)
     covered_consistency_types = {
         ("character", "after_death"),
         ("character", "post_death_mention"),
@@ -337,7 +338,23 @@ def get_project_overview(
             }
         )
 
+    inspiration_todos = []
+    if (
+        not inspiration_summary["has_premise"]
+        and inspiration_summary["volume_goal_count"] == 0
+    ):
+        inspiration_todos.append(
+            {
+                "key": "inspiration",
+                "title": "故事概要与卷目标还没梳理",
+                "count": 1,
+                "hint": "先写下总概要，再用 AI 审改概要、推演各卷目标；AI 只给提案，确认后才写入",
+                "items": [],
+            }
+        )
+
     todos = [
+        *inspiration_todos,
         *daily_goal_todos,
         {
             "key": "foreshadows",
@@ -486,6 +503,7 @@ def get_project_overview(
             "extra_warning_count": len(extra_consistency_warnings),
         },
         "writing": writing_summary,
+        "inspiration": inspiration_summary,
     }
 
 

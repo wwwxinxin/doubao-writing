@@ -1128,6 +1128,9 @@ def build_continuity_bundle(
         chapter,
         max_chars=min(2400, max(700, max_chars // 3)),
     )
+    from app.services.inspiration_service import build_chapter_volume_goal_context
+
+    volume_goal_section = build_chapter_volume_goal_context(session, chapter)
 
     overview = build_continuity_overview(
         session,
@@ -1200,7 +1203,11 @@ def build_continuity_bundle(
 
     content_budget = max(
         400,
-        max_chars - len(previous_context or "") - len(settings_section or "") - 260,
+        max_chars
+        - len(previous_context or "")
+        - len(settings_section or "")
+        - len(volume_goal_section or "")
+        - 260,
     )
     weighted_sections = [
         ("history", history_lines, 0.28, 380),
@@ -1223,6 +1230,8 @@ def build_continuity_bundle(
         sections.append(previous_context)
     if settings_section:
         sections.append(settings_section)
+    if volume_goal_section:
+        sections.append(volume_goal_section)
     if history_text:
         sections.append("相关历史正文片段：\n" + history_text)
     if entity_text:
@@ -1245,6 +1254,8 @@ def build_continuity_bundle(
         "recent_recap_chars": len(recent_recaps or ""),
         "settings_included": bool(settings_section),
         "settings_chars": len(settings_section),
+        "volume_goal_included": bool(volume_goal_section),
+        "volume_goal_chars": len(volume_goal_section),
         "history_scanned_chapters": history["scanned_chapters"],
         "history_candidates": history["candidates"],
         "history_included": history_included,

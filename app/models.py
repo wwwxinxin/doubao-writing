@@ -232,6 +232,60 @@ class WritingGoal(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class InspirationProfile(SQLModel, table=True):
+    __tablename__ = "inspiration_profiles"
+    __table_args__ = (
+        UniqueConstraint("project_id", name="uq_inspiration_profile_project"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    premise: str = Field(default="")
+    protagonist: str = Field(default="")
+    core_conflict: str = Field(default="")
+    desired_direction: str = Field(default="")
+    volume_proposal_json: str = Field(default="{}")
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class InspirationRevision(SQLModel, table=True):
+    __tablename__ = "inspiration_revisions"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    kind: str = Field(default="premise_review", index=True)
+    instruction: str | None = None
+    input_premise: str
+    review_md: str
+    revised_premise: str
+    model_name: str | None = None
+    prompt_version: str = Field(default="inspiration_premise_v1")
+    adopted_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class VolumeGoal(SQLModel, table=True):
+    __tablename__ = "volume_goals"
+    __table_args__ = (
+        UniqueConstraint("project_id", "volume_id", name="uq_volume_goal_volume"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    volume_id: str | None = Field(default=None, index=True)
+    order_index: int = Field(default=0, index=True)
+    title: str
+    goal: str = Field(default="")
+    plot_direction: str = Field(default="")
+    progression: str = Field(default="")
+    ending_hook: str = Field(default="")
+    status: str = Field(default="draft", index=True)
+    source: str = Field(default="manual")
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ReverseAnalysisReport(SQLModel, table=True):
     __tablename__ = "reverse_analysis_reports"
 
