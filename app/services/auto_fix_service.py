@@ -12,7 +12,7 @@ from app.agents.outline_agent import OutlineAgent, OutlineParseError
 from app.agents.review_agent import COMPRESS_PROMPT_VERSION, FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine
 from app.llm.gateway import llm_gateway
-from app.models import Chapter, Project
+from app.models import Chapter, ChapterVersion, Project
 from app.services import (
     draft_service,
     fact_service,
@@ -79,6 +79,60 @@ def _split_compression_chunks(text: str, max_chunk_words: int = 500) -> list[str
     return chunks
 
 
+def _should_restore_best_attempt(
+    best_attempt: dict[str, Any] | None,
+    *,
+    current_blocking: int,
+    current_score: int,
+    current_version_id: str | None,
+) -> bool:
+    """最后一轮修复让问题变多或评分明显下降时，回退到此前较优版本。
+
+    仅当更优尝试对应一个可恢复的历史版本时才回退；历史版本本身全部保留。
+    """
+    if not best_attempt or not best_attempt.get("version_id"):
+        return False
+    if best_attempt["version_id"] == current_version_id:
+        return False
+    if best_attempt["blocking"] < current_blocking:
+        return True
+    return (
+        best_attempt["blocking"] == current_blocking
+        and best_attempt["score"] >= current_score + 5
+    )
+
+
+def _restore_best_attempt(
+    session: Session,
+    *,
+    chapter_id: str,
+    best_attempt: dict[str, Any],
+    current_version_id: str | None,
+) -> dict[str, Any] | None:
+    chapter = session.get(Chapter, chapter_id)
+    best_version = session.get(ChapterVersion, best_attempt["version_id"])
+    if chapter is None or best_version is None:
+        return None
+    old_version = (
+        session.get(ChapterVersion, current_version_id) if current_version_id else None
+    )
+    chapter.current_version_id = best_version.id
+    chapter.word_count = count_text_words(best_version.content_md or "")
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    return {
+        "reverted": True,
+        "reverted_from_version_id": current_version_id,
+        "reverted_from_version_no": old_version.version_no if old_version else None,
+        "reverted_to_version_id": best_version.id,
+        "reverted_to_version_no": best_version.version_no,
+        "reverted_to_round_no": best_attempt["round_no"],
+        "reverted_to_score": best_attempt["score"],
+        "restored_word_count": chapter.word_count,
+    }
+
+
 class AutoFixLoopError(RuntimeError):
     """自动审稿修复循环中的可展示错误。"""
 
@@ -98,7 +152,7 @@ async def _run_review(
     if chapter is None or project is None:
         raise AutoFixLoopError("章节或项目不存在")
 
-    draft_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_version = review_service.get_current_content_version(session, chapter)
     draft_text = (draft_version.content_md or "").strip() if draft_version else ""
     if not draft_text:
         raise AutoFixLoopError("当前章节没有可审阅的正文")
@@ -218,6 +272,7 @@ async def run_auto_fix_loop(
     fix_count = 0
     persistent_counts: dict[str, int] = {}
     stalled_fingerprints: list[str] = []
+    best_attempt: dict[str, Any] | None = None
 
     yield "start", {
         "chapter_id": chapter_id,
@@ -238,6 +293,9 @@ async def run_auto_fix_loop(
             for fix_round in range(max_fix_rounds + 1):
                 if cancel_token is not None:
                     cancel_token.raise_if_cancelled()
+                chapter = session.get(Chapter, chapter_id)
+                if chapter is None:
+                    raise AutoFixLoopError("章节不存在")
 
                 yield "review_start", {
                     "chapter_id": chapter_id,
@@ -267,8 +325,8 @@ async def run_auto_fix_loop(
                     },
                     generation_settings_service.get_repair_view_chars(),
                 )
-                latest_version = review_service.get_latest_content_version(
-                    session, chapter_id
+                latest_version = review_service.get_current_content_version(
+                    session, chapter
                 )
                 version_payload = {
                     "version_id": latest_version.id if latest_version else None,
@@ -280,6 +338,22 @@ async def run_auto_fix_loop(
                 unresolved_blocking_count = review_service.count_blocking_issues(
                     review_data.get("issues") or []
                 )
+                try:
+                    attempt_score = int(review_data.get("score") or 0)
+                except (TypeError, ValueError):
+                    attempt_score = 0
+                attempt_summary = {
+                    "review": review,
+                    "review_data": review_data,
+                    "blocking": unresolved_blocking_count,
+                    "score": attempt_score,
+                    "version_id": review.draft_version_id,
+                    "round_no": review.round_no,
+                }
+                if best_attempt is None or (
+                    attempt_summary["blocking"], -attempt_summary["score"]
+                ) <= (best_attempt["blocking"], -best_attempt["score"]):
+                    best_attempt = attempt_summary
                 current_blocking_fps = {
                     review_service.issue_fingerprint(issue)
                     for issue in (review_data.get("issues") or [])
@@ -346,6 +420,48 @@ async def run_auto_fix_loop(
                     return
 
                 if fix_round >= max_fix_rounds:
+                    rollback_payload: dict[str, Any] = {"reverted": False}
+                    done_review_data = review_data
+                    done_convergence = convergence_payload
+                    done_version_payload = version_payload
+                    done_blocking_count = unresolved_blocking_count
+                    rollback_note = ""
+                    if _should_restore_best_attempt(
+                        best_attempt,
+                        current_blocking=unresolved_blocking_count,
+                        current_score=attempt_score,
+                        current_version_id=version_payload.get("version_id"),
+                    ):
+                        restored = _restore_best_attempt(
+                            session,
+                            chapter_id=chapter_id,
+                            best_attempt=best_attempt,
+                            current_version_id=version_payload.get("version_id"),
+                        )
+                        if restored:
+                            rollback_payload = restored
+                            done_review_data = best_attempt["review_data"]
+                            done_blocking_count = best_attempt["blocking"]
+                            restored_issues = done_review_data.get("issues") or []
+                            done_convergence = {
+                                "unresolved_issues": review_service.build_unresolved_issue_view(
+                                    restored_issues
+                                ),
+                                "unresolved_issue_count": len(restored_issues),
+                                "unresolved_blocking_count": done_blocking_count,
+                                "needs_attention": done_blocking_count > 0,
+                                "persistent_issue_count": len(stalled_fingerprints),
+                                "stalled": bool(stalled_fingerprints),
+                            }
+                            done_version_payload = {
+                                "version_id": restored["reverted_to_version_id"],
+                                "version_no": restored["reverted_to_version_no"],
+                            }
+                            rollback_note = (
+                                f"检测到最后一轮修复使问题增多或评分明显下降，"
+                                f"已自动回退到第 {restored['reverted_to_round_no']} 轮审稿对应的第 "
+                                f"{restored['reverted_to_version_no']} 版（较差修复稿仍保留在历史版本中）。"
+                            )
                     if stalled_fingerprints:
                         yield "convergence", {
                             "chapter_id": chapter_id,
@@ -356,26 +472,70 @@ async def run_auto_fix_loop(
                                 f"连续 {fix_count} 轮修复后仍有 {len(stalled_fingerprints)} 个问题反复出现，"
                                 "已达到最大修复轮数，建议人工介入。"
                             ),
-                            **convergence_payload,
+                            **done_convergence,
                         }
                     yield "done", {
                         "reason": "max_fix_rounds_reached",
-                        "review": review_data,
+                        "review": done_review_data,
                         "round_no": review.round_no,
                         "fix_count": fix_count,
                         "actionable_issue_count": len(actionable_issues),
                         "skipped_issue_count": skipped_issue_count,
-                        **convergence_payload,
-                        **version_payload,
+                        **done_convergence,
+                        **done_version_payload,
+                        **rollback_payload,
                         "message": (
                             f"已达到最大修复轮数 {max_fix_rounds}，仍有 "
-                            f"{len(review_data.get('issues') or [])} 个问题待处理"
-                            f"（其中阻断/重要 {unresolved_blocking_count} 个）。"
+                            f"{len(done_review_data.get('issues') or [])} 个问题待处理"
+                            f"（其中阻断/重要 {done_blocking_count} 个）。"
+                            + (f" {rollback_note}" if rollback_note else "")
                         ),
                     }
                     return
 
                 if fix_count >= 2 and stalled_fingerprints:
+                    rollback_payload = {"reverted": False}
+                    done_review_data = review_data
+                    done_convergence = convergence_payload
+                    done_version_payload = version_payload
+                    done_blocking_count = unresolved_blocking_count
+                    rollback_note = ""
+                    if _should_restore_best_attempt(
+                        best_attempt,
+                        current_blocking=unresolved_blocking_count,
+                        current_score=attempt_score,
+                        current_version_id=version_payload.get("version_id"),
+                    ):
+                        restored = _restore_best_attempt(
+                            session,
+                            chapter_id=chapter_id,
+                            best_attempt=best_attempt,
+                            current_version_id=version_payload.get("version_id"),
+                        )
+                        if restored:
+                            rollback_payload = restored
+                            done_review_data = best_attempt["review_data"]
+                            done_blocking_count = best_attempt["blocking"]
+                            restored_issues = done_review_data.get("issues") or []
+                            done_convergence = {
+                                "unresolved_issues": review_service.build_unresolved_issue_view(
+                                    restored_issues
+                                ),
+                                "unresolved_issue_count": len(restored_issues),
+                                "unresolved_blocking_count": done_blocking_count,
+                                "needs_attention": done_blocking_count > 0,
+                                "persistent_issue_count": len(stalled_fingerprints),
+                                "stalled": bool(stalled_fingerprints),
+                            }
+                            done_version_payload = {
+                                "version_id": restored["reverted_to_version_id"],
+                                "version_no": restored["reverted_to_version_no"],
+                            }
+                            rollback_note = (
+                                f"检测到最后一轮修复使问题增多或评分明显下降，"
+                                f"已自动回退到第 {restored['reverted_to_round_no']} 轮审稿对应的第 "
+                                f"{restored['reverted_to_version_no']} 版（较差修复稿仍保留在历史版本中）。"
+                            )
                     yield "convergence", {
                         "chapter_id": chapter_id,
                         "round_no": review.round_no,
@@ -385,28 +545,30 @@ async def run_auto_fix_loop(
                             f"连续 2 轮修复后仍有 {len(stalled_fingerprints)} 个问题反复出现，"
                             "判定为修复收敛停滞，已提前停止以节省调用；剩余问题保留给人工处理。"
                         ),
-                        **convergence_payload,
+                        **done_convergence,
                     }
                     yield "done", {
                         "reason": "stalled_issue",
-                        "review": review_data,
+                        "review": done_review_data,
                         "round_no": review.round_no,
                         "fix_count": fix_count,
                         "actionable_issue_count": len(actionable_issues),
                         "skipped_issue_count": skipped_issue_count,
-                        **convergence_payload,
-                        **version_payload,
+                        **done_convergence,
+                        **done_version_payload,
+                        **rollback_payload,
                         "message": (
                             f"自动修复收敛停滞：连续 2 轮修复后仍有 {len(stalled_fingerprints)} 个问题未解决，"
                             "已提前停止并保留给人工处理。"
+                            + (f" {rollback_note}" if rollback_note else "")
                         ),
                     }
                     return
 
                 chapter = session.get(Chapter, chapter_id)
                 project = session.get(Project, project_id)
-                draft_version = review_service.get_latest_content_version(
-                    session, chapter_id
+                draft_version = review_service.get_current_content_version(
+                    session, chapter
                 )
                 draft_text = (draft_version.content_md or "").strip() if draft_version else ""
                 if chapter is None or project is None or not draft_text:

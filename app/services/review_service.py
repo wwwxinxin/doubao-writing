@@ -29,6 +29,22 @@ CATEGORIES = {
 }
 
 
+def get_current_content_version(
+    session: Session,
+    chapter: Chapter,
+) -> ChapterVersion | None:
+    """读取章节当前正在展示的正文版本，优先使用 current_version_id。
+
+    自动修复回退到较优历史版本后，最新版本号仍可能是更差的修复稿；
+    审稿/继续修复必须读取 current_version_id，避免又改回被回退的版本。
+    """
+    if chapter.current_version_id:
+        version = session.get(ChapterVersion, chapter.current_version_id)
+        if version is not None and version.content_md is not None:
+            return version
+    return get_latest_content_version(session, chapter.id)
+
+
 def get_latest_content_version(
     session: Session,
     chapter_id: str,
