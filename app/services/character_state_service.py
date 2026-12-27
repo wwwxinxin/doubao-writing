@@ -405,7 +405,7 @@ def build_character_state_stats(session: Session, project_id: str) -> dict[str, 
 def build_character_state_tracker(
     session: Session, project_id: str
 ) -> dict[str, Any]:
-    entries = list(
+    all_entries = list(
         session.exec(
             select(SettingEntry)
             .where(
@@ -415,6 +415,8 @@ def build_character_state_tracker(
             .order_by(SettingEntry.created_at.asc())
         ).all()
     )
+    archived_entries = [entry for entry in all_entries if entry.status == "archived"]
+    entries = [entry for entry in all_entries if entry.status != "archived"]
     chapters, chapter_by_id, chapter_by_no = _chapter_maps(session, project_id)
     grouped = _state_rows(session, project_id)
     mention_cache: dict[str, str] = {}
@@ -473,6 +475,7 @@ def build_character_state_tracker(
         "progress_chapter_no": progress_chapter_no,
         "stats": {
             "character_count": len(characters),
+            "archived_count": len(archived_entries),
             "tracked_count": tracked_count,
             "untracked_count": len(characters) - tracked_count,
             "active_count": active_count,

@@ -52,6 +52,13 @@ def validate_blueprint(data: Any) -> dict[str, Any]:
     if scenes is not None and not isinstance(scenes, list):
         raise BlueprintValidationError("scenes 必须是数组")
 
+    if "function_type" in data:
+        from app.services.rhythm_service import normalize_function_type
+
+        normalized_data = dict(data)
+        normalized_data["function_type"] = normalize_function_type(data.get("function_type"))
+        data = normalized_data
+
     return data
 
 

@@ -3,9 +3,20 @@ from __future__ import annotations
 from typing import Any
 
 from app.models import Project
+from app.services.prompt_registry_service import get_prompt
 
 L2_PROMPT_VERSION = "l2_v1"
 CHAPTER_PLAN_PROMPT_VERSION = "chapter_plan_v1"
+
+DEFAULT_L2_SYSTEM_PROMPT = """你是长篇网文卷级结构师。
+请基于已批准的 L1 全局锚点设计第一卷弧线。只输出 JSON，不要输出 Markdown 代码块或解释。
+JSON 必须包含 volume_title、volume_goal、opening_state、core_conflict、midpoint_turn、climax、ending_hook、arc_beats、foreshadow_ops 字段。
+arc_beats 至少给出 5 个有因果关系的阶段节点，不能只是零散事件。"""
+
+DEFAULT_CHAPTER_PLAN_SYSTEM_PROMPT = """你是网文章节规划师。
+请把第一卷弧线拆成连续章节计划。只输出 JSON，不要输出 Markdown 代码块或解释。
+chapters 数组长度必须等于用户指定章节数；chapter_no 从 1 连续递增。
+每章必须有明确目标、冲突、摘要和章末钩子，不能多章重复同一个事件。"""
 
 
 def _text(value: Any, default: str = "待补充") -> str:
@@ -37,10 +48,7 @@ class PlanningAgent:
     ) -> list[dict[str, str]]:
         extra = instruction.strip() if instruction and instruction.strip() else "请基于已批准 L1 生成第一卷 L2 卷弧线。"
 
-        system = """你是长篇网文卷级结构师。
-请基于已批准的 L1 全局锚点设计第一卷弧线。只输出 JSON，不要输出 Markdown 代码块或解释。
-JSON 必须包含 volume_title、volume_goal、opening_state、core_conflict、midpoint_turn、climax、ending_hook、arc_beats、foreshadow_ops 字段。
-arc_beats 至少给出 5 个有因果关系的阶段节点，不能只是零散事件。"""
+        system = get_prompt("planning_l2_system", DEFAULT_L2_SYSTEM_PROMPT)
 
         user = f"""项目：{project.title}
 题材：{project.genre or '未指定'}
@@ -108,10 +116,9 @@ arc_beats 至少给出 5 个有因果关系的阶段节点，不能只是零散�
     ) -> list[dict[str, str]]:
         extra = instruction.strip() if instruction and instruction.strip() else "请生成节奏紧凑、每章有推进和章末钩子的章节规划。"
 
-        system = """你是网文章节规划师。
-请把第一卷弧线拆成连续章节计划。只输出 JSON，不要输出 Markdown 代码块或解释。
-chapters 数组长度必须等于用户指定章节数；chapter_no 从 1 连续递增。
-每章必须有明确目标、冲突、摘要和章末钩子，不能多章重复同一个事件。"""
+        system = get_prompt(
+            "planning_chapter_plan_system", DEFAULT_CHAPTER_PLAN_SYSTEM_PROMPT
+        )
 
         user = f"""项目：{project.title}
 题材：{project.genre or '未指定'}

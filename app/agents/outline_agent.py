@@ -5,8 +5,17 @@ import re
 from typing import Any
 
 from app.models import Project
+from app.services.prompt_registry_service import get_prompt
 
 PROMPT_VERSION = "l1_v1"
+
+DEFAULT_L1_SYSTEM_PROMPT = """你是资深长篇小说主编和故事架构师。
+你的任务是为商业网文生成 L1 全局设定与故事锚点。
+必须遵守：
+1. 只输出 JSON，不要输出 Markdown 代码块、解释或前后缀文字。
+2. JSON 必须包含 title、logline、theme、selling_points、core_conflicts、protagonist、antagonist、world_setting、volume_direction、opening_hook 字段。
+3. 内容要具体、可执行，避免空泛形容词；冲突必须能支撑长篇连载。
+4. 不输出违法、低俗或明显侵权的内容。"""
 
 
 class OutlineParseError(ValueError):
@@ -21,13 +30,7 @@ class OutlineAgent:
     def build_l1_messages(project: Project, instruction: str | None = None) -> list[dict[str, str]]:
         user_instruction = instruction.strip() if instruction and instruction.strip() else "请基于现有信息生成完整的 L1 全局故事锚点。"
 
-        system = """你是资深长篇小说主编和故事架构师。
-你的任务是为商业网文生成 L1 全局设定与故事锚点。
-必须遵守：
-1. 只输出 JSON，不要输出 Markdown 代码块、解释或前后缀文字。
-2. JSON 必须包含 title、logline、theme、selling_points、core_conflicts、protagonist、antagonist、world_setting、volume_direction、opening_hook 字段。
-3. 内容要具体、可执行，避免空泛形容词；冲突必须能支撑长篇连载。
-4. 不输出违法、低俗或明显侵权的内容。"""
+        system = get_prompt("outline_l1_system", DEFAULT_L1_SYSTEM_PROMPT)
 
         user = f"""书名：{project.title}
 题材：{project.genre or '未指定'}

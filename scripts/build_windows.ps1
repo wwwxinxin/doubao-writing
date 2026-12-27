@@ -1,20 +1,28 @@
 ﻿# 构建 Windows 本地版（onedir）。
-# 用法：在项目根目录执行 powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+# 用法：
+#   powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1 -ReleaseApply
+# 默认打包后只做发布校验 dry-run；-ReleaseApply 才会备份旧产物并写入 SHA256 清单。
+
+param(
+    [switch]$SkipReleaseCheck,
+    [switch]$ReleaseApply
+)
 
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
 
-Write-Host "[1/3] 检查 uv..." -ForegroundColor Cyan
+Write-Host "[1/4] 检查 uv..." -ForegroundColor Cyan
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     throw "未找到 uv，请先安装 uv：https://docs.astral.sh/uv/"
 }
 
-Write-Host "[2/3] 编译检查..." -ForegroundColor Cyan
+Write-Host "[2/4] 编译检查..." -ForegroundColor Cyan
 uv run python -m compileall app run_desktop.py
 
-Write-Host "[3/3] 使用 PyInstaller 打包..." -ForegroundColor Cyan
+Write-Host "[3/4] 使用 PyInstaller 打包..." -ForegroundColor Cyan
 $DistDir = Join-Path $ProjectRoot "dist"
 $AppDir = Join-Path $DistDir "DoubaoWriting"
 $IconPath = Join-Path $ProjectRoot "assets\icon.ico"
@@ -46,6 +54,18 @@ if (Test-Path $EnvExample) {
 $DistReadme = Join-Path $PSScriptRoot "windows_dist_readme.txt"
 if (Test-Path $DistReadme) {
     Copy-Item $DistReadme (Join-Path $AppDir "使用说明.txt") -Force
+}
+
+Write-Host "[4/4] 发布校验：检查 dist\DoubaoWriting..." -ForegroundColor Cyan
+if (-not $SkipReleaseCheck) {
+    $ReleaseArgs = @("scripts\release_check.py", "--target", $AppDir)
+    if ($ReleaseApply) {
+        $ReleaseArgs += "--apply"
+    }
+    & uv run python @ReleaseArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "发布校验未通过，已保留本次 dist 产物供排查；未写入清单或备份。"
+    }
 }
 
 Write-Host ""

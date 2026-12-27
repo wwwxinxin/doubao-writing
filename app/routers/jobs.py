@@ -27,6 +27,12 @@ JOB_RUNNERS = {
 RETRYABLE_BLUEPRINT_STATUSES = {"empty", "generating"}
 
 
+@router.post("/reap-stale")
+def reap_stale_jobs(session: Session = Depends(get_session)):
+    """手动触发一次任务兜底回收，便于排查与测试。"""
+    return job_service.reap_stale_jobs(session)
+
+
 @router.get("", response_model=list[JobRead])
 def list_jobs(
     project_id: str | None = None,

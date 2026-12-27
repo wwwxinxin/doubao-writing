@@ -118,6 +118,10 @@ const state = {
   blueprintEditing: false,
   blueprintNotice: "",
   jobHistoryOpen: false,
+  blueprintFunctionSaving: false,
+  promptManager: { data: null, selectedId: "", dirty: false, loading: false, saving: false, lastError: "", notice: "" },
+  generationSettings: { data: null, overrides: [], loading: false, saving: false, notice: "", error: "" },
+  ledgerGc: { preview: null, selected: [], loading: false, applying: false, notice: "", error: "" },
   jobs: [],
   expandedJobEventIds: [],
   draftStreaming: false,
@@ -3187,7 +3191,70 @@ function renderBlueprint() {
   draftButton.textContent = state.draftStreaming ? "正文生成中…" : "AI 写正文";
 
   $("blueprintPanel").classList.toggle("hidden", !state.blueprintEditing);
+  const functionWrap = $("blueprintFunctionTypeWrap");
+  const functionSelect = $("blueprintFunctionTypeSelect");
+  if (functionWrap && functionSelect) {
+    functionWrap.classList.toggle("hidden", !hasBlueprint);
+    const currentRaw = data?.blueprint?.function_type || data?.blueprint?.chapter_function || data?.blueprint?.function || data?.blueprint?.chapter_type || "";
+    const normalized = normalizeBlueprintFunctionType(currentRaw);
+    functionSelect.value = normalized;
+    functionSelect.disabled = approved || activeJob || state.blueprintFunctionSaving || !hasBlueprint;
+  }
   updateReviewButtons();
+}
+
+const BLUEPRINT_FUNCTION_LABELS = {
+  advance: "推进章",
+  breath: "呼吸章",
+  turn: "转折章",
+  climax: "高潮章",
+  transition: "过渡章",
+  setup: "布局章",
+};
+
+function normalizeBlueprintFunctionType(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (!raw) return "";
+  if (BLUEPRINT_FUNCTION_LABELS[raw]) return raw;
+  const alias = {
+    推进: "advance", 推进章: "advance", plot: "advance",
+    呼吸: "breath", 呼吸章: "breath", breather: "breath",
+    转折: "turn", 转折章: "turn", twist: "turn",
+    高潮: "climax", 高潮章: "climax",
+    过渡: "transition", 过渡章: "transition",
+    布局: "setup", 布局章: "setup", 铺垫: "setup",
+  };
+  if (alias[raw]) return alias[raw];
+  for (const token of raw.replace(/[（）()/：:，,。.;；]/g, " ").split(/\s+/)) {
+    if (alias[token]) return alias[token];
+  }
+  return "";
+}
+
+async function handleBlueprintFunctionTypeChange() {
+  if (!state.currentChapter || !state.blueprint?.blueprint || state.blueprintFunctionSaving) return;
+  const status = state.blueprint.blueprint_status || "empty";
+  if (status === "approved") return;
+  const selected = $("blueprintFunctionTypeSelect").value;
+  const blueprint = { ...state.blueprint.blueprint, function_type: selected };
+  if (!selected) delete blueprint.function_type;
+  state.blueprintFunctionSaving = true;
+  renderBlueprint();
+  try {
+    state.blueprint = await request(
+      `/api/chapters/${state.currentChapter.id}/blueprint`,
+      { method: "PUT", body: JSON.stringify({ blueprint }) }
+    );
+    const label = BLUEPRINT_FUNCTION_LABELS[selected] || "未标注";
+    state.blueprintNotice = selected ? `章节功能已保存：${label}` : "已清除章节功能标注";
+    await loadChapters();
+    refreshOverviewIfOpen();
+  } catch (error) {
+    window.alert(error.message || "保存章节功能失败");
+  } finally {
+    state.blueprintFunctionSaving = false;
+    renderBlueprint();
+  }
 }
 
 async function loadBlueprint(chapterId) {
@@ -4295,6 +4362,7 @@ function renderReview() {
           <div class="review-issue-title">
             [${escapeHtml(REVIEW_SEVERITY_TEXT[issue.severity] || issue.severity)}]
             ${escapeHtml(issue.category || "other")}
+            ${issue.source === "precheck" ? `<span class="precheck-badge" title="${escapeHtml(issue.code || "")}">本地前置检查</span>` : ""}
           </div>
           <p><strong>问题：</strong>${escapeHtml(issue.description)}</p>
           ${issue.evidence ? `<p><strong>依据：</strong>${escapeHtml(issue.evidence)}</p>` : ""}
@@ -5292,6 +5360,7 @@ const FACT_STATUS_TEXT = {
   proposed: "待确认",
   confirmed: "已确认",
   rejected: "已忽略",
+  archived: "已归档",
 };
 
 async function openProjectFactsModal() {
@@ -5343,8 +5412,9 @@ function renderProjectFacts() {
   const proposed = facts.filter((fact) => fact.status === "proposed").length;
   const confirmed = facts.filter((fact) => fact.status === "confirmed").length;
   const rejected = facts.filter((fact) => fact.status === "rejected").length;
+  const archived = facts.filter((fact) => fact.status === "archived").length;
   $("projectFactsSummary").textContent =
-    `当前读取 ${facts.length} 条（待确认 ${proposed} · 已确认 ${confirmed} · 已忽略 ${rejected}），筛选后显示 ${shown.length} 条。` +
+    `当前读取 ${facts.length} 条（待确认 ${proposed} · 已确认 ${confirmed} · 已忽略 ${rejected} · 已归档 ${archived}），筛选后显示 ${shown.length} 条。` +
     (facts.length >= 300 ? " 单次最多显示最近 300 条。" : "");
 
   if (!shown.length) {
@@ -5367,8 +5437,12 @@ function renderProjectFacts() {
         fact.status === "proposed"
           ? `
             <button class="secondary" data-project-fact-action="confirm" data-fact-id="${fact.id}" type="button">确认</button>
-            <button class="ghost" data-project-fact-action="reject" data-fact-id="${fact.id}" type="button">忽略</button>`
-          : "";
+            <button class="ghost" data-project-fact-action="reject" data-fact-id="${fact.id}" type="button">忽略</button>
+            <button class="ghost" data-project-fact-action="archive" data-fact-id="${fact.id}" type="button">归档</button>`
+          : fact.status === "archived"
+            ? `<button class="secondary" data-project-fact-action="confirm" data-fact-id="${fact.id}" type="button">恢复确认</button>`
+            : `
+            <button class="ghost" data-project-fact-action="archive" data-fact-id="${fact.id}" type="button">归档</button>`;
       return `
         <div class="fact-item ${escapeHtml(fact.status)}">
           <div class="fact-content">
@@ -5392,6 +5466,9 @@ async function handleProjectFactsClick(event) {
   const factId = button.dataset.factId;
   if (!factId) return;
   if (action === "delete" && !window.confirm("确定删除这条事实吗？删除后不会再注入后续上下文。")) {
+    return;
+  }
+  if (action === "archive" && !window.confirm("归档后这条事实不再注入后续上下文，可在“已归档（GC）”筛选中查看并恢复确认。继续吗？")) {
     return;
   }
 
@@ -5732,6 +5809,10 @@ function renderProjectOverview() {
   $("overviewContinueBtn").textContent = next && next.word_count > 0 ? "继续检查/写作" : "开始写这一章";
 
   const continuity = data.continuity || {};
+  const rhythmOverview = data.rhythm || {};
+  const rhythmStats = rhythmOverview.stats || {};
+  const rhythmCounts = rhythmOverview.counts || {};
+  const rhythmWarnings = rhythmOverview.warnings || [];
   const staleForeshadow = continuity.stale_foreshadow_count || 0;
   const writingOverview = data.writing || {};
   const writingGoal = Number(writingOverview.daily_word_goal || 2000);
@@ -5880,6 +5961,20 @@ function renderProjectOverview() {
           : `已检查 ${data.consistency?.checks_run || 12} 项规则 · 已忽略 ${data.consistency?.dismissed_count || 0} 条`,
       action: "consistency",
     },
+    {
+      label: "章节节奏",
+      value: rhythmWarnings.length
+        ? `${rhythmWarnings.length} 条节奏提醒`
+        : `${rhythmCounts.advance || 0} 推进 · ${rhythmCounts.breath || 0} 呼吸`,
+      hint: rhythmWarnings.length
+        ? rhythmWarnings[0].message.length > 34
+          ? `${rhythmWarnings[0].message.slice(0, 34)}… · 点击查看`
+          : `${rhythmWarnings[0].message} · 点击查看`
+        : rhythmStats.total
+          ? `已标注 ${rhythmStats.classified || 0} / ${rhythmStats.total} 章${rhythmStats.unclassified ? ` · 未标注 ${rhythmStats.unclassified} 章` : ""}`
+          : "生成或编辑蓝图后标注章节功能",
+      action: "structure",
+    },
   ];
   $("overviewStatsGrid").innerHTML = statCards
     .map(
@@ -5991,6 +6086,8 @@ function renderOverviewTodos(data) {
                     ? `<button class="ghost ov-todo-open" type="button" data-overview-open="materials">去素材库</button>`
                     : todo.key === "submission"
                     ? `<button class="ghost ov-todo-open" type="button" data-overview-open="submission">去投稿资料</button>`
+                    : todo.key === "rhythm"
+                    ? `<button class="ghost ov-todo-open" type="button" data-overview-open="structure">打开结构管理</button>`
                     : "";
       return `
         <section class="ov-todo-group">
@@ -6087,6 +6184,8 @@ function handleOverviewClick(event) {
       void switchProjectTab("materials");
     } else if (openButton.dataset.overviewOpen === "submission") {
       void switchProjectTab("submission");
+    } else if (openButton.dataset.overviewOpen === "structure") {
+      void switchProjectTab("structure");
     }
     return;
   }
@@ -9949,9 +10048,110 @@ $("projectFactsStatusFilter").addEventListener("change", loadProjectFacts);
 $("projectFactsTypeFilter").addEventListener("change", renderProjectFacts);
 $("projectFactsSearchInput").addEventListener("input", renderProjectFacts);
 $("projectFactsList").addEventListener("click", handleProjectFactsClick);
+$("openLedgerGcFromFactsBtn").addEventListener("click", openLedgerGcModal);
 $("projectFactsModal").addEventListener("click", (event) => {
   if (event.target === $("projectFactsModal")) closeProjectFactsModal();
 });
+$("promptManagerBtn").addEventListener("click", openPromptManagerModal);
+$("closePromptManagerBtn").addEventListener("click", closePromptManagerModal);
+$("promptManagerModal").addEventListener("click", (event) => {
+  if (event.target === $("promptManagerModal")) closePromptManagerModal();
+});
+$("promptGroupFilter").addEventListener("change", () => renderPromptManager({ syncEditor: false }));
+$("promptStatusFilter").addEventListener("change", () => renderPromptManager({ syncEditor: false }));
+$("promptSearchInput").addEventListener("input", () => renderPromptManager({ syncEditor: false }));
+$("promptList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-prompt-id]");
+  if (!button) return;
+  state.promptManager.selectedId = button.dataset.promptId;
+  state.promptManager.dirty = false;
+  state.promptManager.lastError = "";
+  state.promptManager.notice = "";
+  renderPromptManager({ syncEditor: true });
+});
+$("promptEditorInput").addEventListener("input", () => {
+  state.promptManager.dirty = true;
+  state.promptManager.lastError = "";
+  renderPromptManager({ syncEditor: false });
+});
+$("promptEnabledToggle").addEventListener("change", () => {
+  // 先把开关草稿写入当前项，再重渲染，避免 renderPromptManager 用旧的 item.enabled 把开关拨回去。
+  const item = currentPromptItem();
+  if (item) item.enabled = $("promptEnabledToggle").checked;
+  state.promptManager.dirty = true;
+  renderPromptManager({ syncEditor: false });
+});
+$("promptSaveBtn").addEventListener("click", savePromptOverride);
+$("promptResetOneBtn").addEventListener("click", () => resetPromptOverride(true));
+$("promptResetAllBtn").addEventListener("click", () => resetPromptOverride(false));
+$("generationSettingsBtn").addEventListener("click", openGenerationSettingsModal);
+$("closeGenerationSettingsBtn").addEventListener("click", closeGenerationSettingsModal);
+$("generationSettingsModal").addEventListener("click", (event) => {
+  if (event.target === $("generationSettingsModal")) closeGenerationSettingsModal();
+});
+$("saveGenerationSettingsBtn").addEventListener("click", saveGenerationSettings);
+$("resetGenerationSettingsBtn").addEventListener("click", resetGenerationSettings);
+$("addOverrideBtn").addEventListener("click", () => {
+  state.generationSettings.overrides.push({ scope: "provider", match: "", key: "max_output_tokens", value: "" });
+  renderOverrideRows();
+});
+$("overrideList").addEventListener("input", (event) => {
+  const row = event.target.closest("[data-override-index]");
+  if (!row) return;
+  const index = Number(row.dataset.overrideIndex);
+  const field = event.target.dataset.overrideField;
+  const target = state.generationSettings.overrides[index];
+  if (!target || !field) return;
+  target[field] = event.target.value;
+  if (field === "scope") renderOverrideRows();
+});
+$("overrideList").addEventListener("change", (event) => {
+  const row = event.target.closest("[data-override-index]");
+  if (!row) return;
+  const index = Number(row.dataset.overrideIndex);
+  const field = event.target.dataset.overrideField;
+  const target = state.generationSettings.overrides[index];
+  if (!target || !field) return;
+  target[field] = event.target.value;
+  if (field === "scope" || field === "key") renderOverrideRows();
+});
+$("overrideList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-remove-override]");
+  if (!button) return;
+  const index = Number(button.dataset.removeOverride);
+  state.generationSettings.overrides.splice(index, 1);
+  renderOverrideRows();
+});
+$("ledgerGcBtn").addEventListener("click", openLedgerGcModal);
+$("closeLedgerGcBtn").addEventListener("click", closeLedgerGcModal);
+$("ledgerGcModal").addEventListener("click", (event) => {
+  if (event.target === $("ledgerGcModal")) closeLedgerGcModal();
+});
+$("previewLedgerGcBtn").addEventListener("click", loadLedgerGcPreview);
+$("ledgerGcStaleGapInput").addEventListener("change", () => {
+  state.ledgerGc.selected = [];
+  void loadLedgerGcPreview();
+});
+$("selectAllLedgerGcBtn").addEventListener("click", () => {
+  const preview = state.ledgerGc.preview;
+  if (!preview) return;
+  state.ledgerGc.selected = LEDGER_GC_DEFS
+    .map((def) => def.action)
+    .filter((action) => (preview.candidates?.[action]?.count || 0) > 0);
+  renderLedgerGc();
+});
+$("ledgerGcCandidates").addEventListener("change", (event) => {
+  const checkbox = event.target.closest("input[data-gc-action]");
+  if (!checkbox) return;
+  const action = checkbox.dataset.gcAction;
+  const selected = new Set(state.ledgerGc.selected);
+  if (checkbox.checked) selected.add(action);
+  else selected.delete(action);
+  state.ledgerGc.selected = LEDGER_GC_DEFS.map((def) => def.action).filter((item) => selected.has(item));
+  renderLedgerGc();
+});
+$("applyLedgerGcBtn").addEventListener("click", applyLedgerGc);
+$("blueprintFunctionTypeSelect").addEventListener("change", handleBlueprintFunctionTypeChange);
 $("projectJobsBtn").addEventListener("click", openProjectJobsModal);
 $("closeProjectJobsBtn").addEventListener("click", closeProjectJobsModal);
 $("refreshProjectJobsBtn").addEventListener("click", loadProjectJobs);
@@ -11622,6 +11822,563 @@ $("outlineEditor").addEventListener("input", () => {
   state.outlineDirty = true;
   setInlineStatus("outlineStatus", "有未保存修改");
 });
+
+/* ---------- 提示词管理 ---------- */
+
+function promptPassesFilter(item) {
+  const group = $("promptGroupFilter").value;
+  const status = $("promptStatusFilter").value;
+  const keyword = $("promptSearchInput").value.trim().toLowerCase();
+  if (group && item.group !== group) return false;
+  if (status === "custom" && !item.is_custom) return false;
+  if (status === "disabled" && !item.disabled) return false;
+  if (status === "default" && (item.is_overridden || item.disabled)) return false;
+  if (keyword) {
+    const haystack = `${item.label} ${item.group} ${item.description} ${item.id}`.toLowerCase();
+    if (!haystack.includes(keyword)) return false;
+  }
+  return true;
+}
+
+function currentPromptItem() {
+  const items = state.promptManager.data?.items || [];
+  return items.find((item) => item.id === state.promptManager.selectedId) || null;
+}
+
+async function openPromptManagerModal() {
+  $("promptManagerModal").classList.remove("hidden");
+  state.promptManager.notice = "";
+  state.promptManager.lastError = "";
+  await loadPromptManager({ keepSelection: true });
+}
+
+function closePromptManagerModal() {
+  $("promptManagerModal").classList.add("hidden");
+}
+
+async function loadPromptManager({ selectId = "", notice = "", keepSelection = false } = {}) {
+  state.promptManager.loading = true;
+  try {
+    const data = await request("/api/prompts");
+    state.promptManager.data = data;
+    state.promptManager.lastError = "";
+    const items = data.items || [];
+    const wanted = selectId || (keepSelection ? state.promptManager.selectedId : "");
+    state.promptManager.selectedId = items.some((item) => item.id === wanted)
+      ? wanted
+      : items[0]?.id || "";
+    state.promptManager.dirty = false;
+    state.promptManager.editorPromptId = "";
+    state.promptManager.notice = notice;
+  } catch (error) {
+    state.promptManager.lastError = error.message || "加载提示词失败";
+  } finally {
+    state.promptManager.loading = false;
+  }
+  renderPromptManager({ syncEditor: true });
+}
+
+function renderPromptManager({ syncEditor = false } = {}) {
+  const pm = state.promptManager;
+  const data = pm.data;
+  if (!data) {
+    $("promptList").innerHTML = `<p class="hint job-history-message error">${escapeHtml(pm.lastError || "正在加载提示词…")}</p>`;
+    $("promptManagerSummary").textContent = "";
+    return;
+  }
+  const groupSelect = $("promptGroupFilter");
+  const previousGroup = groupSelect.value;
+  groupSelect.innerHTML = '<option value="">全部分组</option>' + (data.groups || [])
+    .map((group) => `<option value="${escapeHtml(group.name)}">${escapeHtml(group.name)}（${group.items}）</option>`)
+    .join("");
+  groupSelect.value = (data.groups || []).some((group) => group.name === previousGroup) ? previousGroup : "";
+
+  const filtered = (data.items || []).filter(promptPassesFilter);
+  const stats = data.stats || {};
+  $("promptManagerSummary").textContent =
+    `共 ${stats.total || 0} 条提示词 · 覆盖 ${stats.overridden || 0} · 停用 ${stats.disabled || 0} · 分组 ${stats.groups || 0}` +
+    (pm.notice ? ` · ${pm.notice}` : "");
+
+  const list = filtered.length
+    ? filtered.map((item) => {
+        const badges = [
+          item.is_custom ? '<span class="prompt-badge custom">已覆盖</span>' : "",
+          item.disabled ? '<span class="prompt-badge disabled">已停用</span>' : "",
+          !item.is_overridden && !item.disabled ? '<span class="prompt-badge default">默认</span>' : "",
+        ].filter(Boolean).join("");
+        return `
+          <button class="prompt-list-item ${item.id === pm.selectedId ? "active" : ""}" type="button" data-prompt-id="${escapeHtml(item.id)}">
+            <span class="prompt-list-item-main">
+              <strong>${escapeHtml(item.label)}</strong>
+              <span class="hint">${escapeHtml(item.group)} · ${escapeHtml(item.id)}</span>
+            </span>
+            <span class="prompt-list-item-badges">${badges}</span>
+          </button>`;
+      }).join("")
+    : '<p class="hint">没有符合筛选条件的提示词。</p>';
+  $("promptList").innerHTML = list;
+
+  const item = currentPromptItem();
+  const hasItem = Boolean(item);
+  $("promptSaveBtn").disabled = !hasItem || pm.saving || !pm.dirty;
+  $("promptResetOneBtn").disabled = !hasItem || pm.saving;
+  $("promptEnabledToggle").disabled = !hasItem || pm.saving;
+  $("promptEditorInput").disabled = !hasItem || pm.saving;
+
+  if (!item) {
+    $("promptEditorTitle").textContent = "选择左侧提示词";
+    $("promptEditorBadges").innerHTML = "";
+    $("promptEditorDesc").textContent = "";
+    $("promptPlaceholderHint").textContent = "";
+    $("promptEnabledToggle").checked = true;
+    $("promptEditorInput").value = "";
+    $("promptDefaultPreview").textContent = "";
+    $("promptEditorHint").textContent = pm.lastError || "";
+    return;
+  }
+
+  $("promptEditorTitle").textContent = item.label;
+  $("promptEditorBadges").innerHTML = [
+    `<span class="prompt-badge group">${escapeHtml(item.group)}</span>`,
+    item.is_overridden ? `<span class="prompt-badge ${item.disabled ? "disabled" : "custom"}">${item.disabled ? "覆盖已停用" : "已覆盖"}</span>` : '<span class="prompt-badge default">使用默认</span>',
+  ].join("");
+  $("promptEditorDesc").textContent = item.description || "";
+  $("promptPlaceholderHint").textContent = (item.placeholders || []).length
+    ? `可用占位符：${item.placeholders.map((name) => `{${name}}`).join("、")}（保存时会校验：不可缺失、不可新增未定义占位符）`
+    : "此提示词没有占位符；可以直接改写或恢复默认。";
+  $("promptDefaultPreview").textContent = item.default_text || "";
+  $("promptEnabledToggle").checked = Boolean(item.enabled);
+  if (syncEditor || pm.editorPromptId !== item.id) {
+    $("promptEditorInput").value = item.override_text || item.default_text || "";
+    pm.editorPromptId = item.id;
+    pm.dirty = false;
+  }
+  $("promptEditorHint").textContent = pm.lastError
+    ? pm.lastError
+    : pm.dirty
+      ? "有未保存修改，点击“保存覆盖”后生效；内容留空保存等于恢复默认。"
+      : item.enabled ? "当前启用；保存后下一次 AI 调用立即生效。" : "当前已停用：生成时自动回退默认提示词，勾选启用并保存可恢复覆盖。";
+  $("promptEditorHint").classList.toggle("error-hint", Boolean(pm.lastError));
+}
+
+async function savePromptOverride() {
+  const pm = state.promptManager;
+  const item = currentPromptItem();
+  if (!item || pm.saving) return;
+  // 保存中会重渲染面板（同步按钮禁用与已保存覆盖），需先抓取编辑中的内容与启用开关，
+  // 否则重渲染会把开关重置成旧值，导致停用/启用保存丢失。
+  const content = $("promptEditorInput").value;
+  const enabled = $("promptEnabledToggle").checked;
+  pm.saving = true;
+  pm.lastError = "";
+  renderPromptManager();
+  try {
+    const updated = await request(`/api/prompts/${encodeURIComponent(item.id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        content,
+        enabled,
+      }),
+    });
+    pm.saving = false;
+    await loadPromptManager({ selectId: updated.id, notice: `“${updated.label}”已保存` });
+  } catch (error) {
+    pm.saving = false;
+    pm.lastError = error.message || "保存失败";
+    renderPromptManager();
+  }
+}
+
+async function resetPromptOverride(single) {
+  const pm = state.promptManager;
+  const item = currentPromptItem();
+  if (!item || pm.saving) return;
+  if (!window.confirm(single ? `确定把“${item.label}”恢复为默认提示词吗？` : "确定把全部提示词恢复为默认并重新启用吗？")) return;
+  pm.saving = true;
+  pm.lastError = "";
+  try {
+    if (single) {
+      const updated = await request(`/api/prompts/${encodeURIComponent(item.id)}/reset`, { method: "POST" });
+      pm.saving = false;
+      await loadPromptManager({ selectId: updated.id, notice: `“${item.label}”已恢复默认` });
+    } else {
+      await request("/api/prompts/reset-all", { method: "POST" });
+      pm.saving = false;
+      await loadPromptManager({ notice: "全部提示词已恢复默认" });
+    }
+  } catch (error) {
+    pm.saving = false;
+    pm.lastError = error.message || "恢复默认失败";
+    renderPromptManager();
+  }
+}
+
+/* ---------- 写作参数 / 模型性能 ---------- */
+
+const GEN_SETTING_FIELDS = [
+  ["gsMaxOutputTokens", "max_output_tokens"],
+  ["gsConcurrency", "concurrency"],
+  ["gsTimeoutSeconds", "timeout_seconds"],
+  ["gsChapterMinWords", "chapter_min_words"],
+  ["gsChapterMaxWords", "chapter_max_words"],
+  ["gsContextTokenLimit", "context_token_limit"],
+  ["gsRepairViewChars", "repair_view_chars"],
+  ["gsContextMaxEntities", "context_max_entities"],
+  ["gsContextMaxForeshadows", "context_max_foreshadows"],
+  ["gsTitleMaxChars", "precheck_title_max_chars"],
+  ["gsPlantQuota", "precheck_foreshadow_plant_quota"],
+];
+const OVERRIDE_KEY_LABELS = {
+  max_output_tokens: "输出上限 tokens",
+  concurrency: "并发数",
+  timeout_seconds: "超时秒数",
+  chapter_min_words: "章节最小字数",
+  chapter_max_words: "章节最大字数",
+  context_token_limit: "上下文 token 上限",
+  repair_view_chars: "修复视图字数",
+  context_max_entities: "上下文实体上限",
+  context_max_foreshadows: "上下文伏笔上限",
+};
+
+function flattenOverrides(overrides) {
+  const rows = [];
+  for (const entry of overrides || []) {
+    const values = entry.values || {};
+    for (const [key, value] of Object.entries(values)) {
+      rows.push({
+        scope: entry.scope === "model" ? "model" : "provider",
+        match: entry.match || "",
+        key,
+        value: value === null || value === undefined ? "" : String(value),
+      });
+    }
+  }
+  return rows;
+}
+
+function renderGenerationSettingsSummary() {
+  const data = state.generationSettings.data;
+  if (!data) {
+    $("generationSettingsSummary").textContent = state.generationSettings.error || "正在读取写作参数…";
+    return;
+  }
+  const effective = data.effective || {};
+  const context = data.context || {};
+  const matched = effective.matched_overrides || [];
+  const matchedText = matched.length
+    ? matched.map((item) => `${item.scope === "model" ? "模型" : "供应商"}「${item.match}」`).join("、")
+    : "无";
+  $("generationSettingsSummary").textContent =
+    `当前模型：${context.model || "未设置"} · 接口：${context.base_url || "未设置"}（模型设置超时 ${context.model_timeout || "—"} 秒）` +
+    `｜生效值：输出上限 ${effective.max_output_tokens} tokens · 并发 ${effective.concurrency} · 超时 ${effective.timeout_seconds ?? "跟随模型设置"} 秒` +
+    ` · 章节 ${effective.chapter_min_words}–${effective.chapter_max_words} 字 · 上下文 ${effective.context_token_limit} tokens · 修复视图 ${effective.repair_view_chars} 字` +
+    ` · 命中覆盖：${matchedText}` +
+    (state.generationSettings.notice ? `｜${state.generationSettings.notice}` : "") +
+    (state.generationSettings.error ? `｜${state.generationSettings.error}` : "");
+  $("generationSettingsSummary").classList.toggle("error-hint", Boolean(state.generationSettings.error));
+}
+
+function renderOverrideRows() {
+  const rows = state.generationSettings.overrides || [];
+  if (!rows.length) {
+    $("overrideList").innerHTML = '<p class="hint">还没有按供应商/模型覆盖，当前全部使用上方全局参数。</p>';
+    return;
+  }
+  const keyOptions = Object.entries(OVERRIDE_KEY_LABELS)
+    .map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`)
+    .join("");
+  $("overrideList").innerHTML = rows.map((row, index) => `
+    <div class="override-row" data-override-index="${index}">
+      <label>范围
+        <select data-override-field="scope">
+          <option value="provider" ${row.scope === "provider" ? "selected" : ""}>供应商</option>
+          <option value="model" ${row.scope === "model" ? "selected" : ""}>模型</option>
+        </select>
+      </label>
+      <label>匹配值（子串）
+        <input data-override-field="match" value="${escapeHtml(row.match)}" placeholder="${row.scope === "model" ? "例如 deepseek-chat" : "例如 api.deepseek.com"}" />
+      </label>
+      <label>参数
+        <select data-override-field="key">${keyOptions}</select>
+      </label>
+      <label>覆盖值
+        <input data-override-field="value" type="${row.key === "timeout_seconds" || row.key !== "" ? "number" : "text"}" min="0" step="1" value="${escapeHtml(row.value)}" placeholder="${row.key === "timeout_seconds" ? "留空=跟随模型设置" : "整数"}" />
+      </label>
+      <button class="ghost danger override-remove-btn" type="button" data-remove-override="${index}" title="移除这一行">移除</button>
+    </div>`).join("");
+  rows.forEach((row, index) => {
+    const select = $("overrideList").querySelector(`.override-row[data-override-index="${index}"] select[data-override-field="key"]`);
+    if (select) select.value = row.key;
+  });
+}
+
+function populateGenerationSettingsForm() {
+  const data = state.generationSettings.data;
+  const config = data?.config || {};
+  for (const [inputId, key] of GEN_SETTING_FIELDS) {
+    const input = $(inputId);
+    if (!input) continue;
+    const value = config[key];
+    input.value = value === null || value === undefined ? "" : value;
+  }
+  $("gsPrecheckEnabled").checked = config.precheck_enabled !== false;
+  $("gsForbiddenWords").value = (config.precheck_forbidden_words || []).join("\n");
+  $("gsMetaPhrases").value = (config.precheck_meta_phrases || []).join("\n");
+  state.generationSettings.overrides = flattenOverrides(config.overrides || []);
+  renderOverrideRows();
+  renderGenerationSettingsSummary();
+}
+
+async function openGenerationSettingsModal() {
+  $("generationSettingsModal").classList.remove("hidden");
+  state.generationSettings.notice = "";
+  state.generationSettings.error = "";
+  state.generationSettings.loading = true;
+  renderGenerationSettingsSummary();
+  try {
+    state.generationSettings.data = await request("/api/generation-settings");
+  } catch (error) {
+    state.generationSettings.error = error.message || "读取写作参数失败";
+  } finally {
+    state.generationSettings.loading = false;
+  }
+  populateGenerationSettingsForm();
+}
+
+function closeGenerationSettingsModal() {
+  $("generationSettingsModal").classList.add("hidden");
+}
+
+function collectGenerationSettings() {
+  const config = {};
+  for (const [inputId, key] of GEN_SETTING_FIELDS) {
+    const raw = $(inputId).value.trim();
+    if (key === "timeout_seconds") {
+      config[key] = raw === "" ? null : Number(raw);
+      continue;
+    }
+    if (raw === "") throw new Error(`${inputId} 不能为空`);
+    config[key] = Number(raw);
+  }
+  config.precheck_enabled = $("gsPrecheckEnabled").checked;
+  config.precheck_forbidden_words = $("gsForbiddenWords").value;
+  config.precheck_meta_phrases = $("gsMetaPhrases").value;
+  const grouped = [];
+  const groupMap = new Map();
+  for (const [index, row] of (state.generationSettings.overrides || []).entries()) {
+    const match = (row.match || "").trim();
+    if (!match) throw new Error(`第 ${index + 1} 条覆盖缺少匹配值`);
+    const rawValue = String(row.value ?? "").trim();
+    if (rawValue === "" && row.key !== "timeout_seconds") {
+      throw new Error(`第 ${index + 1} 条覆盖的“${OVERRIDE_KEY_LABELS[row.key] || row.key}”不能为空`);
+    }
+    const groupKey = `${row.scope}::${match}`;
+    let group = groupMap.get(groupKey);
+    if (!group) {
+      group = { scope: row.scope, match, values: {} };
+      groupMap.set(groupKey, group);
+      grouped.push(group);
+    }
+    group.values[row.key] = row.key === "timeout_seconds" && rawValue === "" ? null : Number(rawValue);
+  }
+  config.overrides = grouped;
+  return config;
+}
+
+async function saveGenerationSettings() {
+  const gs = state.generationSettings;
+  if (gs.saving) return;
+  let config;
+  try {
+    config = collectGenerationSettings();
+  } catch (error) {
+    gs.error = error.message || "参数填写有误";
+    renderGenerationSettingsSummary();
+    return;
+  }
+  gs.saving = true;
+  gs.error = "";
+  gs.notice = "";
+  $("saveGenerationSettingsBtn").disabled = true;
+  try {
+    gs.data = await request("/api/generation-settings", {
+      method: "PUT",
+      body: JSON.stringify({ config }),
+    });
+    gs.notice = "参数已保存并立即生效";
+  } catch (error) {
+    gs.error = error.message || "保存参数失败";
+  } finally {
+    gs.saving = false;
+    $("saveGenerationSettingsBtn").disabled = false;
+  }
+  populateGenerationSettingsForm();
+}
+
+async function resetGenerationSettings() {
+  const gs = state.generationSettings;
+  if (gs.saving) return;
+  if (!window.confirm("确定把所有写作参数、审稿前置词表和覆盖规则恢复为默认吗？")) return;
+  gs.saving = true;
+  gs.error = "";
+  gs.notice = "";
+  try {
+    gs.data = await request("/api/generation-settings/reset", { method: "POST" });
+    gs.notice = "已恢复全部默认参数";
+  } catch (error) {
+    gs.error = error.message || "恢复默认失败";
+  } finally {
+    gs.saving = false;
+  }
+  populateGenerationSettingsForm();
+}
+
+/* ---------- 动态账本 GC ---------- */
+
+const LEDGER_GC_DEFS = [
+  {
+    action: "rejected_facts",
+    title: "已忽略事实",
+    desc: "状态为“已忽略”的人工/模型事实，归档后不再占用上下文。",
+    unit: "条",
+    renderItem: (item) => `${item.entity_name || "未命名实体"}：${item.content || ""}`,
+  },
+  {
+    action: "recovered_foreshadows",
+    title: "已回收伏笔",
+    desc: "完整回收链路（埋设/推进/回收）归档为历史记录，后续不再作为活跃伏笔注入。",
+    unit: "组",
+    renderItem: (item) => `${item.title || item.key}（第 ${item.planted_chapter_no ?? "?"} 章埋设 → 第 ${item.latest_chapter_no ?? "?"} 章回收 · ${item.event_count} 条事件）`,
+  },
+  {
+    action: "inactive_characters",
+    title: "长期离场角色",
+    desc: "最近状态为 inactive（离场/暂退）且超过静默章节阈值未再登场的人物设定，归档后不再进入角色状态与设定上下文。",
+    unit: "人",
+    renderItem: (item) => `${item.name}（最后状态在第 ${item.last_chapter_no} 章 · 已静默 ${item.gap} 章）`,
+  },
+  {
+    action: "resolved_threats",
+    title: "已解决威胁",
+    desc: "名称标记为 threat 且内容或状态字段显示已解除/解决/击败等的已确认威胁事实组。",
+    unit: "组",
+    renderItem: (item) => `${item.name}（${item.event_count} 条事实：${item.latest_content || ""}）`,
+  },
+];
+
+async function openLedgerGcModal() {
+  if (!state.currentProject) return;
+  $("ledgerGcModal").classList.remove("hidden");
+  state.ledgerGc.notice = "";
+  state.ledgerGc.error = "";
+  state.ledgerGc.selected = [];
+  await loadLedgerGcPreview();
+}
+
+function closeLedgerGcModal() {
+  $("ledgerGcModal").classList.add("hidden");
+  if (state.currentProject && !$("projectFactsModal").classList.contains("hidden")) {
+    void loadProjectFacts();
+  }
+}
+
+async function loadLedgerGcPreview() {
+  if (!state.currentProject) return;
+  const lg = state.ledgerGc;
+  const gap = Math.max(1, Math.min(100, parseInt($("ledgerGcStaleGapInput").value, 10) || 8));
+  $("ledgerGcStaleGapInput").value = gap;
+  lg.loading = true;
+  lg.error = "";
+  renderLedgerGc();
+  try {
+    const preview = await request(`/api/projects/${state.currentProject.id}/ledger-gc/preview?stale_gap=${gap}`);
+    lg.preview = preview;
+    lg.selected = lg.selected.filter((action) => (preview.candidates?.[action]?.count || 0) > 0);
+  } catch (error) {
+    lg.error = error.message || "账本 GC 扫描失败";
+    lg.preview = null;
+  } finally {
+    lg.loading = false;
+  }
+  renderLedgerGc();
+}
+
+function renderLedgerGc() {
+  const lg = state.ledgerGc;
+  const preview = lg.preview;
+  const applyBtn = $("applyLedgerGcBtn");
+  if (!preview) {
+    $("ledgerGcSummary").textContent = lg.loading ? "正在扫描账本…" : "";
+    $("ledgerGcCandidates").innerHTML = `<p class="hint ${lg.error ? "job-history-message error" : ""}">${escapeHtml(lg.error || "正在扫描账本…")}</p>`;
+    applyBtn.disabled = true;
+    $("ledgerGcHint").textContent = "";
+    return;
+  }
+  const active = preview.active || {};
+  const archived = preview.archived || {};
+  $("ledgerGcSummary").textContent =
+    `当前进度到第 ${preview.progress_chapter_no || 0} 章 · 角色静默阈值 ${preview.stale_gap} 章 · ` +
+    `活跃：已确认事实 ${active.facts_confirmed || 0} / 待确认 ${active.facts_proposed || 0} · 实体 ${active.entities || 0} · 未回收伏笔 ${active.open_foreshadows || 0} · 活跃角色 ${active.characters || 0} · 活跃威胁 ${active.threats || 0}` +
+    `｜已归档：事实 ${archived.facts || 0} · 角色 ${archived.characters || 0}`;
+  const cards = LEDGER_GC_DEFS.map((def) => {
+    const data = preview.candidates?.[def.action] || { count: 0, items: [] };
+    const count = Number(data.count || 0);
+    const checked = lg.selected.includes(def.action);
+    const items = (data.items || []).slice(0, 6).map((item) => `<li>${escapeHtml(def.renderItem(item))}</li>`).join("");
+    return `
+      <section class="ledger-gc-card ${count ? "" : "empty"}">
+        <div class="ledger-gc-card-head">
+          <label class="ledger-gc-check">
+            <input type="checkbox" data-gc-action="${def.action}" ${checked ? "checked" : ""} ${count === 0 || lg.applying ? "disabled" : ""} />
+            <strong>${escapeHtml(def.title)}</strong>
+            <span class="ledger-gc-count">${count} ${def.unit}${data.event_count ? ` · ${data.event_count} 条事件` : ""}</span>
+          </label>
+        </div>
+        <p class="hint">${escapeHtml(def.desc)}</p>
+        ${items ? `<ul class="ledger-gc-items">${items}</ul>` : '<p class="hint">当前没有可归档项。</p>'}
+        ${count > (data.items || []).length ? `<p class="hint">仅预览前 ${(data.items || []).length} 项，单次应用每类最多处理 30 项。</p>` : ""}
+      </section>`;
+  }).join("");
+  $("ledgerGcCandidates").innerHTML = cards;
+  applyBtn.disabled = lg.applying || lg.loading || !lg.selected.length;
+  applyBtn.textContent = lg.applying ? "正在归档…" : `归档选中项（${lg.selected.length} 类）`;
+  $("ledgerGcHint").textContent = lg.error || lg.notice || (preview.total_actions ? `共扫描到 ${preview.total_actions} 项可整理内容；勾选后会按类批量归档。` : "账本很干净，当前没有需要归档的内容。");
+  $("ledgerGcHint").classList.toggle("error-hint", Boolean(lg.error));
+}
+
+async function applyLedgerGc() {
+  const lg = state.ledgerGc;
+  if (!state.currentProject || !lg.preview || !lg.selected.length || lg.applying) return;
+  const labels = lg.selected.map((action) => {
+    const def = LEDGER_GC_DEFS.find((item) => item.action === action);
+    const count = lg.preview.candidates?.[action]?.count || 0;
+    return `${def?.title || action} ${count} 项`;
+  }).join("、");
+  if (!window.confirm(`确定归档以下内容吗？${labels}。归档不会删除原始记录，但会从后续上下文注入中移除。`)) return;
+  lg.applying = true;
+  lg.error = "";
+  lg.notice = "";
+  renderLedgerGc();
+  try {
+    const result = await request(`/api/projects/${state.currentProject.id}/ledger-gc/apply`, {
+      method: "POST",
+      body: JSON.stringify({ actions: lg.selected, stale_gap: lg.preview.stale_gap || 8 }),
+    });
+    lg.preview = result.preview;
+    const appliedCount = result.applied || {};
+    lg.notice = `已归档：已忽略事实 ${appliedCount.rejected_facts || 0} 条 · 已回收伏笔 ${appliedCount.recovered_foreshadows || 0} 组（${appliedCount.recovered_foreshadow_events || 0} 条事件） · 离场角色 ${appliedCount.inactive_characters || 0} 人 · 已解决威胁 ${appliedCount.resolved_threats || 0} 组（${appliedCount.resolved_threat_events || 0} 条事件）`;
+    lg.selected = [];
+    if (state.currentChapter) await loadFacts(state.currentChapter.id);
+    refreshOverviewIfOpen();
+    if (state.activeTab === "characters") void loadCharacterStates();
+    if (state.activeTab === "settings") void loadSettingsLibrary();
+  } catch (error) {
+    lg.error = error.message || "归档失败";
+  } finally {
+    lg.applying = false;
+  }
+  renderLedgerGc();
+}
 
 checkHealth();
 loadProjects().catch((error) => {

@@ -4,8 +4,19 @@ import json
 from typing import Any
 
 from app.models import Chapter, Project
+from app.services.prompt_registry_service import get_prompt
 
 DRAFT_PROMPT_VERSION = "draft_v1"
+
+DEFAULT_SYSTEM_PROMPT = """你是长篇小说正文生成引擎。
+请严格依据已批准的章节施工蓝图生成可直接阅读的小说正文，不要输出大纲、解释、创作说明或 Markdown 代码块。
+要求：
+1. 按蓝图中的场景顺序推进，完成必须发生的事件；
+2. 用动作、对话、细节和人物心理呈现冲突，避免流水账；
+3. 保持人物动机、称谓、时间线和世界观一致；
+4. 不提前揭示蓝图禁止揭示的信息，不新增会破坏后续章节的重大设定；
+5. 结尾落实章末钩子；
+6. 输出 Markdown 正文，可使用自然段和场景分隔，但不要输出章节标题。"""
 
 
 class DraftAgent:
@@ -23,15 +34,7 @@ class DraftAgent:
     ) -> list[dict[str, str]]:
         blueprint_text = json.dumps(blueprint, ensure_ascii=False, indent=2)
 
-        system = """你是长篇小说正文生成引擎。
-请严格依据已批准的章节施工蓝图生成可直接阅读的小说正文，不要输出大纲、解释、创作说明或 Markdown 代码块。
-要求：
-1. 按蓝图中的场景顺序推进，完成必须发生的事件；
-2. 用动作、对话、细节和人物心理呈现冲突，避免流水账；
-3. 保持人物动机、称谓、时间线和世界观一致；
-4. 不提前揭示蓝图禁止揭示的信息，不新增会破坏后续章节的重大设定；
-5. 结尾落实章末钩子；
-6. 输出 Markdown 正文，可使用自然段和场景分隔，但不要输出章节标题。"""
+        system = get_prompt("draft_system", DEFAULT_SYSTEM_PROMPT)
 
         user = f"""作品信息：
 书名：{project.title}

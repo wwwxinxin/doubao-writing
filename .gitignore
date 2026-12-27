@@ -23,6 +23,8 @@ data/exports/
 build/
 dist/
 *.spec
+backups/
+releases/
 
 # IDE / 系统
 .idea/

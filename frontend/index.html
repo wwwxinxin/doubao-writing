@@ -105,7 +105,10 @@
             <button id="projectFactsBtn" class="ghost" type="button">全书事实账本</button>
             <button id="projectJobsBtn" class="ghost" type="button">任务记录</button>
             <button id="modelTracesBtn" class="ghost" type="button">模型调用记录</button>
-            <span class="feature-bar-hint">改书名简介 · 跨章查事实 · 看任务与模型用量</span>
+            <button id="promptManagerBtn" class="ghost" type="button">提示词管理</button>
+            <button id="generationSettingsBtn" class="ghost" type="button">写作参数</button>
+            <button id="ledgerGcBtn" class="ghost" type="button">账本 GC</button>
+            <span class="feature-bar-hint">提示词 · 写作参数 · 账本归档 · 模型用量</span>
           </div>
 
           <section id="overviewPanel" class="overview-panel">
@@ -899,6 +902,18 @@
                 <div class="blueprint-summary">
                   <strong>施工蓝图</strong>
                   <span id="blueprintStatus" class="hint">未生成</span>
+                  <label id="blueprintFunctionTypeWrap" class="blueprint-function-wrap hidden">
+                    章节功能
+                    <select id="blueprintFunctionTypeSelect" title="章节功能类型会参与全书节奏统计">
+                      <option value="">未标注</option>
+                      <option value="advance">推进章</option>
+                      <option value="breath">呼吸章</option>
+                      <option value="turn">转折章</option>
+                      <option value="climax">高潮章</option>
+                      <option value="transition">过渡章</option>
+                      <option value="setup">布局章</option>
+                    </select>
+                  </label>
                   <span id="blueprintJobMessage" class="blueprint-job-message"></span>
                 </div>
                 <div class="blueprint-actions">
@@ -1700,6 +1715,7 @@
               <option value="proposed">待确认</option>
               <option value="confirmed">已确认</option>
               <option value="rejected">已忽略</option>
+              <option value="archived">已归档（GC）</option>
             </select>
           </label>
           <label>
@@ -1716,6 +1732,7 @@
           <input id="projectFactsSearchInput" placeholder="搜索实体或内容关键词" />
           <button id="refreshProjectFactsBtn" class="ghost" type="button">刷新</button>
           <button id="exportProjectFactsBtn" class="secondary" type="button">导出账本 MD</button>
+          <button id="openLedgerGcFromFactsBtn" class="ghost" type="button">账本 GC</button>
         </div>
         <div id="projectFactsSummary" class="hint"></div>
         <div id="projectFactsList" class="project-facts-list"></div>
@@ -1781,6 +1798,142 @@
         </div>
         <div id="modelTracesSummary" class="hint"></div>
         <div id="modelTracesList" class="model-traces-list"></div>
+      </div>
+    </div>
+
+    <div id="promptManagerModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card prompt-manager-card">
+        <div class="modal-head">
+          <h3>提示词管理</h3>
+          <button id="closePromptManagerBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">这里只管理豆包写作自己的系统提示词：默认值快照保存在本机数据库，可改写覆盖、恢复默认或临时停用（停用后回退默认）。不会导入或展示任何外部源码文本。</p>
+        <div class="data-toolbar prompt-toolbar">
+          <label>
+            分组
+            <select id="promptGroupFilter">
+              <option value="">全部分组</option>
+            </select>
+          </label>
+          <label>
+            状态
+            <select id="promptStatusFilter">
+              <option value="">全部状态</option>
+              <option value="custom">已覆盖</option>
+              <option value="disabled">已停用</option>
+              <option value="default">使用默认</option>
+            </select>
+          </label>
+          <input id="promptSearchInput" placeholder="搜索名称、说明或 ID" />
+          <button id="promptResetAllBtn" class="ghost danger" type="button">全部恢复默认</button>
+        </div>
+        <div id="promptManagerSummary" class="hint"></div>
+        <div class="prompt-manager-layout">
+          <div id="promptList" class="prompt-list"></div>
+          <div class="prompt-editor-pane">
+            <div class="prompt-editor-head">
+              <strong id="promptEditorTitle">选择左侧提示词</strong>
+              <span id="promptEditorBadges" class="prompt-editor-badges"></span>
+            </div>
+            <p id="promptEditorDesc" class="hint"></p>
+            <div id="promptPlaceholderHint" class="hint"></div>
+            <label class="prompt-enabled-row">
+              <input id="promptEnabledToggle" type="checkbox" />
+              <span>启用该提示词（取消勾选后生成时自动回退默认内容）</span>
+            </label>
+            <label class="prompt-edit-label">
+              覆盖内容
+              <textarea id="promptEditorInput" class="prompt-editor" spellcheck="false" placeholder="选择左侧提示词后在这里编辑；内容留空保存等于恢复默认。"></textarea>
+            </label>
+            <details class="prompt-default-details">
+              <summary>查看默认提示词快照</summary>
+              <pre id="promptDefaultPreview" class="prompt-default-preview"></pre>
+            </details>
+            <div id="promptEditorHint" class="hint"></div>
+            <div class="modal-actions">
+              <button id="promptResetOneBtn" class="ghost" type="button" disabled>恢复此条默认</button>
+              <button id="promptSaveBtn" class="primary" type="button" disabled>保存覆盖</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="generationSettingsModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card generation-settings-card">
+        <div class="modal-head">
+          <h3>写作参数 / 模型性能</h3>
+          <button id="closeGenerationSettingsBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">统一管理输出上限、并发、超时、章节字数、上下文预算、修复视图和审稿前置检查；可按供应商（Base URL 子串）和模型名子串覆盖，模型级优先级最高。</p>
+        <div id="generationSettingsSummary" class="generation-settings-summary hint"></div>
+        <div class="settings-grid">
+          <label>输出上限（tokens）<input id="gsMaxOutputTokens" type="number" min="256" max="64000" step="256" /></label>
+          <label>并发数（1–8）<input id="gsConcurrency" type="number" min="1" max="8" step="1" /></label>
+          <label>超时时间（秒，留空跟随模型设置）<input id="gsTimeoutSeconds" type="number" min="5" max="600" step="5" placeholder="跟随模型设置" /></label>
+          <label>章节最小字数<input id="gsChapterMinWords" type="number" min="300" max="20000" step="100" /></label>
+          <label>章节最大字数<input id="gsChapterMaxWords" type="number" min="300" max="20000" step="100" /></label>
+          <label>上下文 token 上限（约 1 token≈1 汉字）<input id="gsContextTokenLimit" type="number" min="800" max="64000" step="500" /></label>
+          <label>修复视图字数上限<input id="gsRepairViewChars" type="number" min="1000" max="100000" step="1000" /></label>
+          <label>上下文实体上限<input id="gsContextMaxEntities" type="number" min="1" max="100" step="1" /></label>
+          <label>上下文伏笔上限<input id="gsContextMaxForeshadows" type="number" min="1" max="120" step="1" /></label>
+        </div>
+        <fieldset class="precheck-fieldset">
+          <legend>审稿前置检查</legend>
+          <label class="prompt-enabled-row">
+            <input id="gsPrecheckEnabled" type="checkbox" />
+            <span>启用本地前置检查（伏笔配对、伏笔配额、标题规则、禁用词、元叙述泄漏）</span>
+          </label>
+          <div class="settings-grid compact">
+            <label>章节标题最大长度<input id="gsTitleMaxChars" type="number" min="4" max="120" step="1" /></label>
+            <label>单章新埋伏笔配额<input id="gsPlantQuota" type="number" min="0" max="20" step="1" /></label>
+          </div>
+          <div class="settings-grid two-col">
+            <label>禁用词（每行或逗号分隔）
+              <textarea id="gsForbiddenWords" rows="4" placeholder="每行一个禁用词"></textarea>
+            </label>
+            <label>元叙述 / 提示词泄漏词（每行或逗号分隔）
+              <textarea id="gsMetaPhrases" rows="4" placeholder="每行一个词"></textarea>
+            </label>
+          </div>
+        </fieldset>
+        <section class="override-section">
+          <div class="override-head">
+            <strong>按供应商 / 模型覆盖</strong>
+            <button id="addOverrideBtn" class="ghost" type="button">新增覆盖</button>
+          </div>
+          <p class="hint">每一行是一条覆盖值：同样“范围 + 匹配值”的多行会在保存时合并为一组，后写覆盖先写。</p>
+          <div id="overrideList" class="override-list"></div>
+        </section>
+        <div id="generationSettingsHint" class="hint"></div>
+        <div class="modal-actions">
+          <button id="resetGenerationSettingsBtn" class="ghost" type="button">恢复全部默认</button>
+          <button id="saveGenerationSettingsBtn" class="primary" type="button">保存参数</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="ledgerGcModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card ledger-gc-card">
+        <div class="modal-head">
+          <h3>动态账本 GC</h3>
+          <button id="closeLedgerGcBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">把已忽略事实、已回收伏笔、长期离场角色和已解决威胁归档，减少上下文占用。归档只改状态、不删除原始记录，可在全书事实账本按“已归档（GC）”查看；每类单次最多处理 30 项。</p>
+        <div class="data-toolbar">
+          <label>
+            角色静默章节阈值
+            <input id="ledgerGcStaleGapInput" type="number" min="1" max="100" value="8" />
+          </label>
+          <button id="previewLedgerGcBtn" class="secondary" type="button">重新扫描</button>
+          <button id="selectAllLedgerGcBtn" class="ghost" type="button">全选有候选项</button>
+        </div>
+        <div id="ledgerGcSummary" class="hint"></div>
+        <div id="ledgerGcCandidates" class="ledger-gc-candidates"></div>
+        <div id="ledgerGcHint" class="hint"></div>
+        <div class="modal-actions">
+          <button id="applyLedgerGcBtn" class="primary" type="button" disabled>归档选中项</button>
+        </div>
       </div>
     </div>
 

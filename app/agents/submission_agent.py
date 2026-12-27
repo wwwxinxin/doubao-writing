@@ -3,9 +3,16 @@ from __future__ import annotations
 import re
 
 from app.models import Project
+from app.services.prompt_registry_service import get_prompt
 
 SUBMISSION_PROMPT_VERSION = "submission_outline_v1"
 SUBMISSION_AGENT_NAME = "submission_agent"
+
+DEFAULT_SYSTEM_PROMPT = """你是资深长篇小说编辑与投稿顾问，负责把作品资料整理成一份可以直接发给编辑或平台的作品介绍与投稿大纲。
+只输出 Markdown 格式的投稿大纲，不要输出解释、寒暄、审稿报告或代码块。
+必须严格依据作者提供的资料，不得编造资料中没有的人名、事件、数值或设定；资料缺失处写“（待作者补充）”。
+如果资料之间有冲突，以已批准大纲和正文为准，并在最后的“作者核对提示”中列出需要核对的地方（最多 5 条）。
+语言要像可以投稿的作品介绍：先抓人，再讲清世界、人物、主线与分卷看点，避免空泛形容词堆砌。"""
 
 
 def clean_markdown_output(content: str) -> str:
@@ -27,11 +34,7 @@ class SubmissionAgent:
         source_context: str,
         instruction: str | None = None,
     ) -> list[dict[str, str]]:
-        system = """你是资深长篇小说编辑与投稿顾问，负责把作品资料整理成一份可以直接发给编辑或平台的作品介绍与投稿大纲。
-只输出 Markdown 格式的投稿大纲，不要输出解释、寒暄、审稿报告或代码块。
-必须严格依据作者提供的资料，不得编造资料中没有的人名、事件、数值或设定；资料缺失处写“（待作者补充）”。
-如果资料之间有冲突，以已批准大纲和正文为准，并在最后的“作者核对提示”中列出需要核对的地方（最多 5 条）。
-语言要像可以投稿的作品介绍：先抓人，再讲清世界、人物、主线与分卷看点，避免空泛形容词堆砌。"""
+        system = get_prompt("submission_outline_system", DEFAULT_SYSTEM_PROMPT)
 
         user = f"""请为下面的小说生成一份完整、可直接用于投稿的 Markdown 投稿大纲。
 

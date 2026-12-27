@@ -4,9 +4,15 @@ import json
 from typing import Any
 
 from app.models import Chapter, Project
+from app.services.prompt_registry_service import get_prompt
 
 POLISH_PROMPT_VERSION = "polish_v1"
 POLISH_AGENT_NAME = "materials_polish_agent"
+
+DEFAULT_SYSTEM_PROMPT = """你是长篇小说正文润色引擎。请在完全保留原意、情节、人物关系、设定、事件顺序和章末钩子的前提下，对当前章节做一次完整润色，输出完整润色后的正文。
+润色目标：去掉赘余、重复和生硬表达，让叙述更顺、更有画面感，让对话更符合人物身份，保持原有段落节奏和叙事视角。
+如果提供了“润色风格参考”或风格模板、个人范文，只学习其句式、节奏、氛围和表达方式，不得照搬其中的情节、人物、设定或原句。
+不要扩写新剧情，不要改变事实，不要输出解释、修改说明、标题、审稿报告或 Markdown 代码块。"""
 
 
 class MaterialsAgent:
@@ -24,10 +30,7 @@ class MaterialsAgent:
         material_context: str = "",
         continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
-        system = """你是长篇小说正文润色引擎。请在完全保留原意、情节、人物关系、设定、事件顺序和章末钩子的前提下，对当前章节做一次完整润色，输出完整润色后的正文。
-润色目标：去掉赘余、重复和生硬表达，让叙述更顺、更有画面感，让对话更符合人物身份，保持原有段落节奏和叙事视角。
-如果提供了“润色风格参考”或风格模板、个人范文，只学习其句式、节奏、氛围和表达方式，不得照搬其中的情节、人物、设定或原句。
-不要扩写新剧情，不要改变事实，不要输出解释、修改说明、标题、审稿报告或 Markdown 代码块。"""
+        system = get_prompt("polish_system", DEFAULT_SYSTEM_PROMPT)
 
         material_block = material_context.strip() or (
             "本次未选用润色模板。请按通用出版级标准润色：保持原意，改掉赘余、重复、生硬对话和不清晰指代，让语言更顺、更有画面感。"

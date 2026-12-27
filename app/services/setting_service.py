@@ -93,6 +93,8 @@ def tags_to_json(tags: list[str]) -> str:
 
 
 def status_label(category: str, status: str | None) -> str:
+    if status == "archived":
+        return "已归档"
     labels = STATUS_LABELS.get(category, {})
     return labels.get(status or "active", status or "未知")
 
@@ -202,8 +204,12 @@ def build_library_payload(session: Session, project_id: str) -> dict[str, Any]:
 
 def build_settings_stats(session: Session, project_id: str) -> dict[str, Any]:
     payload = build_library_payload(session, project_id)
+    entries = list_project_entries(session, project_id)
+    archived_count = sum(1 for entry in entries if entry.status == "archived")
     return {
         "entry_count": payload["counts"]["total"],
+        "archived_entry_count": archived_count,
+        "active_entry_count": max(0, payload["counts"]["total"] - archived_count),
         "relationship_count": payload["counts"]["relationship"],
         "by_category": {
             key: payload["counts"][key] for key in [*CATEGORY_ORDER, "relationship"]
@@ -277,7 +283,7 @@ def build_settings_context(
     entries = [
         entry
         for entry in list_project_entries(session, project_id)
-        if (entry.name or "").strip()
+        if (entry.name or "").strip() and entry.status != "archived"
     ]
     if not entries:
         return ""

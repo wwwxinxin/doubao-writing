@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -14,12 +15,14 @@ from app.routers import (
     character_states,
     consistency,
     facts,
+    generation_settings,
     inspiration,
     jobs,
     materials,
     model,
     outlines,
     projects,
+    prompts,
     settings_library,
     structure,
     submission,
@@ -27,6 +30,7 @@ from app.routers import (
     writing_stats,
 )
 from app.services import job_service
+from app.services.job_watchdog import run_job_watchdog
 
 FRONTEND_DIR = RESOURCE_DIR / "frontend"
 
@@ -37,7 +41,15 @@ async def lifespan(app: FastAPI):
     with Session(engine) as session:
         job_service.mark_interrupted_jobs(session)
         job_service.recover_interrupted_blueprint_chapters(session)
-    yield
+    watchdog_task = asyncio.create_task(run_job_watchdog())
+    try:
+        yield
+    finally:
+        watchdog_task.cancel()
+        try:
+            await watchdog_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -69,6 +81,8 @@ app.include_router(facts.router, prefix="/api", tags=["facts"])
 app.include_router(outlines.router, prefix="/api/outlines", tags=["outlines"])
 app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
 app.include_router(model.router, prefix="/api/model", tags=["model"])
+app.include_router(generation_settings.router, prefix="/api/generation-settings", tags=["generation-settings"])
+app.include_router(prompts.router, prefix="/api/prompts", tags=["prompts"])
 app.include_router(traces.router, prefix="/api", tags=["traces"])
 
 

@@ -296,6 +296,7 @@ FACT_STATUS_TEXT = {
     "proposed": "待确认",
     "confirmed": "已确认",
     "rejected": "已忽略",
+    "archived": "已归档",
 }
 
 
@@ -331,7 +332,7 @@ def build_fact_ledger_markdown(
     facts = sorted(facts, key=sort_key)
     status_counts = {
         item_status: sum(fact.status == item_status for fact in facts)
-        for item_status in ("confirmed", "proposed", "rejected")
+        for item_status in ("confirmed", "proposed", "rejected", "archived")
     }
 
     lines = [
@@ -345,6 +346,7 @@ def build_fact_ledger_markdown(
         f"- 已确认：{status_counts['confirmed']} 条",
         f"- 待确认：{status_counts['proposed']} 条",
         f"- 已忽略：{status_counts['rejected']} 条",
+        f"- 已归档（GC）：{status_counts['archived']} 条",
         "",
     ]
 

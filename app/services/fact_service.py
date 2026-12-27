@@ -26,8 +26,10 @@ ENTITY_TYPES = {
     "goal",
     "power",
     "world",
+    "threat",
     "other",
 }
+FACT_STATUSES = {"proposed", "confirmed", "rejected", "archived"}
 
 
 def fact_to_dict(fact: FactEvent) -> dict[str, Any]:
@@ -229,7 +231,7 @@ def set_fact_status(
     fact: FactEvent,
     status: str,
 ) -> FactEvent:
-    if status not in {"proposed", "confirmed", "rejected"}:
+    if status not in FACT_STATUSES:
         raise ValueError("无效的事实状态")
 
     fact.status = status
@@ -340,7 +342,7 @@ def update_manual_fact(
 
     status = data.get("status")
     if status is not None:
-        if status not in {"proposed", "confirmed", "rejected"}:
+        if status not in FACT_STATUSES:
             raise ValueError("无效的事实状态")
         fact.status = status
         fact.confirmed_at = datetime.now(timezone.utc) if status == "confirmed" else None
@@ -1189,7 +1191,19 @@ def build_continuity_bundle(
         ranked_entities.append((score, entity, [line]))
 
     ranked_entities.sort(key=lambda item: item[0], reverse=True)
-    entity_lines = [item[2][0] for item in ranked_entities]
+    total_entities = len(ranked_entities)
+    entity_limit = 30
+    foreshadow_limit = 40
+    try:
+        from app.services import generation_settings_service
+
+        gen_config = generation_settings_service.get_effective_generation_config()
+        entity_limit = max(1, int(gen_config.get("context_max_entities") or 30))
+        foreshadow_limit = max(1, int(gen_config.get("context_max_foreshadows") or 40))
+    except Exception:  # noqa: BLE001 - 配置读取失败时沿用默认活跃上限
+        pass
+    entity_lines = [item[2][0] for item in ranked_entities][:entity_limit]
+    entity_limited = total_entities > len(entity_lines)
 
     active_foreshadows = [
         item for item in overview["foreshadows"] if item["status"] != "recovered"
@@ -1216,7 +1230,9 @@ def build_continuity_bundle(
         ranked_foreshadows.append((score, line))
 
     ranked_foreshadows.sort(key=lambda item: item[0], reverse=True)
-    foreshadow_lines = [line for _, line in ranked_foreshadows]
+    total_foreshadows = len(ranked_foreshadows)
+    foreshadow_lines = [line for _, line in ranked_foreshadows][:foreshadow_limit]
+    foreshadow_limited = total_foreshadows > len(foreshadow_lines)
 
     history = search_history_excerpts(
         session,
@@ -1294,16 +1310,22 @@ def build_continuity_bundle(
         "history_candidates": history["candidates"],
         "history_included": history_included,
         "history_omitted": history_omitted,
-        "entity_candidates": len(entity_lines),
+        "entity_candidates": total_entities,
+        "entity_active_limit": entity_limit,
+        "entity_limited": entity_limited,
         "entity_included": entity_included,
         "entity_omitted": entity_omitted,
-        "foreshadow_candidates": len(foreshadow_lines),
+        "foreshadow_candidates": total_foreshadows,
+        "foreshadow_active_limit": foreshadow_limit,
+        "foreshadow_limited": foreshadow_limited,
         "foreshadow_included": foreshadow_included,
         "foreshadow_omitted": foreshadow_omitted,
         "truncated": (
             history_omitted > 0
             or entity_omitted > 0
             or foreshadow_omitted > 0
+            or entity_limited
+            or foreshadow_limited
             or len(context) >= max_chars
         ),
     }
@@ -1319,10 +1341,18 @@ def build_continuity_context(
     material_id: str | None = None,
 ) -> str:
     """组装当前章节生成所需的最小连续性上下文。"""
+    max_chars = 6000
+    try:
+        from app.services import generation_settings_service
+
+        max_chars = generation_settings_service.get_runtime_context_chars()
+    except Exception:  # noqa: BLE001
+        pass
     return build_continuity_bundle(
         session,
         project_id,
         chapter,
+        max_chars=max_chars,
         purpose=purpose,
         material_id=material_id,
     )["context"]

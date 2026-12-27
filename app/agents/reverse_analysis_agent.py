@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+from app.services.prompt_registry_service import get_prompt
+
 REVERSE_ANALYSIS_PROMPT_VERSION = "reverse_analysis_v1"
+
+DEFAULT_SYSTEM_PROMPT = """你是资深网文结构编辑和反向拆书分析师。
+只能依据用户提供的章节摘要、章节回顾、实体状态和伏笔资料分析，不要编造原文中没有的具体情节、数据或作者意图。
+资料不足时明确标注“现有资料不足”，并给出需要补充哪些章节回顾或事实。
+输出可直接保存为 Markdown 的中文报告，不要输出 JSON，不要使用代码块包裹整篇报告。"""
 
 
 class ReverseAnalysisAgent:
@@ -9,10 +16,7 @@ class ReverseAnalysisAgent:
 
     @staticmethod
     def build_messages(project_title: str, analysis_context: str) -> list[dict[str, str]]:
-        system = """你是资深网文结构编辑和反向拆书分析师。
-只能依据用户提供的章节摘要、章节回顾、实体状态和伏笔资料分析，不要编造原文中没有的具体情节、数据或作者意图。
-资料不足时明确标注“现有资料不足”，并给出需要补充哪些章节回顾或事实。
-输出可直接保存为 Markdown 的中文报告，不要输出 JSON，不要使用代码块包裹整篇报告。"""
+        system = get_prompt("reverse_analysis_system", DEFAULT_SYSTEM_PROMPT)
 
         user = f"""作品：《{project_title}》
 

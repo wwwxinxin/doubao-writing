@@ -87,6 +87,7 @@ def main() -> None:
         assert tracker["progress_chapter_no"] == 8, tracker["progress_chapter_no"]
         assert tracker["stats"] == {
             "character_count": 4,
+            "archived_count": 0,
             "tracked_count": 0,
             "untracked_count": 4,
             "active_count": 3,
@@ -283,6 +284,7 @@ def main() -> None:
         stats = tracker["stats"]
         assert stats == {
             "character_count": 4,
+            "archived_count": 0,
             "tracked_count": 4,
             "untracked_count": 0,
             "active_count": 3,

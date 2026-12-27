@@ -3,8 +3,17 @@ from __future__ import annotations
 from typing import Any
 
 from app.models import Chapter, Project
+from app.services import generation_settings_service
+from app.services.prompt_registry_service import get_prompt
 
-BLUEPRINT_PROMPT_VERSION = "blueprint_v2"
+BLUEPRINT_PROMPT_VERSION = "blueprint_v3"
+
+DEFAULT_SYSTEM_PROMPT = """你是长篇小说单章施工蓝图架构师。
+请根据已批准的 L1、L2、章节规划和当前章节信息，生成可直接交给正文模型执行的章节蓝图。
+只输出 JSON，不要输出 Markdown 代码块或解释。
+蓝图必须约束本章功能类型、目标、场景、冲突、人物变化、伏笔操作、章末钩子和禁止偏离项；不要直接写完整正文。
+function_type 必须是 advance（推进章）/breath（呼吸章）/turn（转折章）/climax（高潮章）/transition（过渡章）/setup（布局章）之一，用于全书节奏统计；注意与前后章交替，避免连续推进或连续呼吸造成机械节奏。
+foreshadow_ops 涉及已有伏笔时，应尽量复用连续性上下文或设定中给出的伏笔 key/title，并填写 foreshadow_key，方便本地前置检查核对伏笔 ID 配对。"""
 
 
 def _value(value: Any, default: str = "待补充") -> str:
@@ -31,10 +40,10 @@ class BlueprintAgent:
         l2_markdown: str,
         setting_context: str = "",
     ) -> list[dict[str, str]]:
-        system = """你是长篇小说单章施工蓝图架构师。
-请根据已批准的 L1、L2、章节规划和当前章节信息，生成可直接交给正文模型执行的章节蓝图。
-只输出 JSON，不要输出 Markdown 代码块或解释。
-蓝图必须约束本章目标、场景、冲突、人物变化、伏笔操作、章末钩子和禁止偏离项；不要直接写完整正文。"""
+        system = get_prompt("blueprint_system", DEFAULT_SYSTEM_PROMPT)
+        gen_settings = generation_settings_service.get_effective_generation_config()
+        min_words = int(gen_settings.get("chapter_min_words") or 2500)
+        max_words = int(gen_settings.get("chapter_max_words") or 3500)
 
         setting_block = (
             f"设定资料库（必须遵守，不得改写人物状态、关系与世界观规则）：\n{setting_context}\n\n"
@@ -59,9 +68,10 @@ L2 卷纲：
 {{
   "chapter_no": {chapter.chapter_no},
   "title": "章节标题",
+  "function_type": "advance/breath/turn/climax/transition/setup",
   "summary": "本章剧情摘要",
   "pov": "叙事视角",
-  "target_word_count": [2500, 3500],
+  "target_word_count": [{min_words}, {max_words}],
   "scenes": [
     {{
       "scene_no": 1,
@@ -81,7 +91,7 @@ L2 卷纲：
     }}
   ],
   "foreshadow_ops": [
-    {{"operation": "plant/advance/recover", "content": "伏笔内容"}}
+    {{"operation": "plant/advance/recover", "foreshadow_key": "已有伏笔的 key 或稳定标识；新埋伏笔可留空由系统生成", "content": "伏笔内容"}}
   ],
   "expected_state_changes": [
     {{"type": "relation/location/item/goal/power", "content": "预期状态变化"}}
@@ -107,6 +117,9 @@ L2 卷纲：
             "",
             "## 本章摘要",
             _value(data.get("summary")),
+            "",
+            "## 章节功能",
+            _value(data.get("function_type"), "未标注（advance/breath/turn/climax/transition/setup）"),
             "",
             "## 视角与字数",
             f"- 视角：{_value(data.get('pov'))}",

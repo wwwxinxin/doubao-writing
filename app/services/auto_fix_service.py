@@ -15,6 +15,8 @@ from app.services import (
     draft_service,
     fact_service,
     generation_control,
+    generation_settings_service,
+    precheck_service,
     review_config_service,
     review_service,
 )
@@ -83,6 +85,16 @@ async def _run_review(
             parsed,
             ignored_categories=review_config["ignored_categories"],
             severity_overrides=review_config["severity_overrides"],
+        )
+        precheck_result = precheck_service.run_prechecks(
+            session,
+            project,
+            chapter,
+            draft_text,
+            blueprint,
+        )
+        normalized = review_service.merge_precheck_issues(
+            normalized, precheck_result["issues"]
         )
     except (OutlineParseError, ValueError) as exc:
         record_model_trace(
@@ -184,10 +196,13 @@ async def run_auto_fix_loop(
                 actionable_issues, skipped_issue_count = (
                     review_service.select_actionable_issues(review_data, fix_scope)
                 )
-                actionable_review_data = {
-                    **review_data,
-                    "issues": actionable_issues,
-                }
+                actionable_review_data = review_service.build_fix_review_view(
+                    {
+                        **review_data,
+                        "issues": actionable_issues,
+                    },
+                    generation_settings_service.get_repair_view_chars(),
+                )
                 latest_version = review_service.get_latest_content_version(
                     session, chapter_id
                 )
@@ -274,7 +289,9 @@ async def run_auto_fix_loop(
                 started = time.perf_counter()
                 chunks: list[str] = []
                 async for delta in llm_gateway.chat_stream(
-                    messages, temperature=0.7, max_tokens=12000
+                    messages,
+                    temperature=0.7,
+                    max_tokens=generation_settings_service.get_main_output_tokens(),
                 ):
                     if cancel_token is not None:
                         cancel_token.raise_if_cancelled()

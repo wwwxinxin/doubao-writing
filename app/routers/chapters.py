@@ -58,8 +58,10 @@ from app.services import (
     export_service,
     fact_service,
     generation_control,
+    generation_settings_service,
     job_service,
     materials_service,
+    precheck_service,
     recap_service,
     review_config_service,
     review_service,
@@ -977,7 +979,11 @@ async def stream_ai_draft(
             )
 
         try:
-            async for delta in llm_gateway.chat_stream(messages, temperature=0.85, max_tokens=12000):
+            async for delta in llm_gateway.chat_stream(
+                messages,
+                temperature=0.85,
+                max_tokens=generation_settings_service.get_main_output_tokens(),
+            ):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
                 hub_session.append_content(delta)
@@ -1177,6 +1183,16 @@ async def review_chapter(
             ignored_categories=review_config["ignored_categories"],
             severity_overrides=review_config["severity_overrides"],
         )
+        precheck_result = precheck_service.run_prechecks(
+            session,
+            project,
+            chapter,
+            draft_text,
+            blueprint_data,
+        )
+        normalized = review_service.merge_precheck_issues(
+            normalized, precheck_result["issues"]
+        )
     except (OutlineParseError, ValueError) as exc:
         record_model_trace(
             project_id=chapter.project_id,
@@ -1242,6 +1258,9 @@ async def fix_chapter_stream(
     review_data = review_service.review_to_dict(review)
     if review.passed or not review_data["issues"]:
         raise HTTPException(status_code=409, detail="最新审稿未发现需要修复的问题")
+    review_data = review_service.build_fix_review_view(
+        review_data, generation_settings_service.get_repair_view_chars()
+    )
 
     project = session.get(Project, chapter.project_id)
     if project is None:
@@ -1337,7 +1356,11 @@ async def fix_chapter_stream(
             )
 
         try:
-            async for delta in llm_gateway.chat_stream(messages, temperature=0.7, max_tokens=12000):
+            async for delta in llm_gateway.chat_stream(
+                messages,
+                temperature=0.7,
+                max_tokens=generation_settings_service.get_main_output_tokens(),
+            ):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
                 hub_session.append_content(delta)
@@ -1517,7 +1540,7 @@ async def polish_chapter(
         raw_content, usage = await llm_gateway.chat(
             messages,
             temperature=0.55,
-            max_tokens=12000,
+            max_tokens=generation_settings_service.get_main_output_tokens(),
         )
     except ModelNotConfiguredError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

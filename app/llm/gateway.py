@@ -25,6 +25,19 @@ RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 8.0
 MAX_PROVIDER_DETAIL_LENGTH = 300
+_SEMAPHORES: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+async def _acquire_generation_slot(limit: int) -> asyncio.Semaphore:
+    normalized = max(1, min(8, int(limit or 1)))
+    loop = asyncio.get_running_loop()
+    key = (id(loop), normalized)
+    semaphore = _SEMAPHORES.get(key)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(normalized)
+        _SEMAPHORES[key] = semaphore
+    await semaphore.acquire()
+    return semaphore
 
 
 def _error_message_from_payload(payload: Any) -> str:
@@ -233,6 +246,34 @@ class LLMGateway:
             return "minimal"
         return ""
 
+    def _runtime_limits(self, max_tokens: int | None) -> tuple[int | None, float, int]:
+        """读取统一生成参数：输出上限、超时与并发；读取失败时回退原有配置。"""
+        timeout = float(self.timeout)
+        concurrency = 1
+        try:
+            from app.services.generation_settings_service import (
+                get_effective_generation_config,
+            )
+
+            config = get_effective_generation_config(
+                base_url=self.base_url, model=self.model
+            )
+            cap = config.get("max_output_tokens")
+            if cap:
+                cap_int = int(cap)
+                if cap_int > 0:
+                    if max_tokens is None:
+                        max_tokens = cap_int
+                    else:
+                        max_tokens = min(int(max_tokens), cap_int)
+            configured_timeout = config.get("timeout_seconds")
+            if configured_timeout:
+                timeout = float(configured_timeout)
+            concurrency = max(1, min(8, int(config.get("concurrency") or 1)))
+        except Exception:  # noqa: BLE001 - 参数读取异常不能阻断模型调用
+            pass
+        return max_tokens, timeout, concurrency
+
     async def chat(
         self,
         messages: list[dict[str, str]],
@@ -240,6 +281,28 @@ class LLMGateway:
         temperature: float = 0.8,
         max_tokens: int | None = None,
         json_mode: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        effective_tokens, effective_timeout, concurrency = self._runtime_limits(max_tokens)
+        semaphore = await _acquire_generation_slot(concurrency)
+        try:
+            return await self._chat_impl(
+                messages,
+                temperature=temperature,
+                max_tokens=effective_tokens,
+                json_mode=json_mode,
+                timeout=effective_timeout,
+            )
+        finally:
+            semaphore.release()
+
+    async def _chat_impl(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_tokens: int | None,
+        json_mode: bool,
+        timeout: float,
     ) -> tuple[str, dict[str, Any]]:
         self.ensure_configured()
 
@@ -257,7 +320,7 @@ class LLMGateway:
             payload["reasoning_effort"] = reasoning_effort
 
         last_error: Exception | None = None
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             for attempt in range(1, self.max_attempts + 1):
                 response: httpx.Response | None = None
                 try:
@@ -346,6 +409,27 @@ class LLMGateway:
         temperature: float = 0.85,
         max_tokens: int | None = None,
     ) -> AsyncIterator[str]:
+        effective_tokens, effective_timeout, concurrency = self._runtime_limits(max_tokens)
+        semaphore = await _acquire_generation_slot(concurrency)
+        try:
+            async for chunk in self._chat_stream_impl(
+                messages,
+                temperature=temperature,
+                max_tokens=effective_tokens,
+                timeout=effective_timeout,
+            ):
+                yield chunk
+        finally:
+            semaphore.release()
+
+    async def _chat_stream_impl(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_tokens: int | None,
+        timeout: float,
+    ) -> AsyncIterator[str]:
         """调用 OpenAI 兼容流式接口，逐段 yield 正文增量。
 
         仅允许在尚未向调用方输出任何分片前重试建连或首个响应错误；一旦已经
@@ -372,7 +456,7 @@ class LLMGateway:
             stream_finish_reason: str | None = None
             response: httpx.Response | None = None
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     async with client.stream(
                         "POST",
                         f"{self.base_url}/chat/completions",

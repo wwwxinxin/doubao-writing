@@ -15,12 +15,14 @@ from app.schemas import (
     ForeshadowManualCreateRequest,
     JobRead,
 )
+from pydantic import BaseModel, Field
 from app.services import (
     export_service,
     fact_batch_service,
     fact_extraction_service,
     fact_service,
     job_service,
+    ledger_gc_service,
 )
 
 router = APIRouter(tags=["facts"])
@@ -43,7 +45,7 @@ def list_project_facts(
 @router.get("/projects/{project_id}/facts/export")
 def export_project_facts(
     project_id: str,
-    status: str | None = Query(default=None, pattern="^(proposed|confirmed|rejected)$"),
+    status: str | None = Query(default=None, pattern="^(proposed|confirmed|rejected|archived)$"),
     session: Session = Depends(get_session),
 ):
     project = session.get(Project, project_id)
@@ -209,6 +211,55 @@ def start_batch_extract_facts(
     )
     background_tasks.add_task(fact_batch_service.run_batch_fact_job, job.id)
     return job
+
+
+class LedgerGCApplyRequest(BaseModel):
+    actions: list[str] = Field(default_factory=list)
+    stale_gap: int = Field(default=ledger_gc_service.DEFAULT_INACTIVE_GAP, ge=1, le=100)
+
+
+@router.get("/projects/{project_id}/ledger-gc/preview")
+def preview_ledger_gc(
+    project_id: str,
+    stale_gap: int = Query(default=ledger_gc_service.DEFAULT_INACTIVE_GAP, ge=1, le=100),
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return ledger_gc_service.preview_gc(session, project_id, stale_gap=stale_gap)
+
+
+@router.post("/projects/{project_id}/ledger-gc/apply")
+def apply_ledger_gc(
+    project_id: str,
+    payload: LedgerGCApplyRequest,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    try:
+        return ledger_gc_service.apply_gc(
+            session,
+            project_id,
+            payload.actions,
+            stale_gap=payload.stale_gap,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/facts/{fact_id}/archive", response_model=FactRead)
+def archive_fact(
+    fact_id: str,
+    session: Session = Depends(get_session),
+):
+    fact = session.get(FactEvent, fact_id)
+    if not fact:
+        raise HTTPException(status_code=404, detail="事实不存在")
+    fact = fact_service.set_fact_status(session, fact, "archived")
+    return fact_service.fact_to_dict(fact)
 
 
 @router.post("/facts/{fact_id}/confirm", response_model=FactRead)

@@ -134,6 +134,116 @@ def select_actionable_issues(
     return actionable, len(issues) - len(actionable)
 
 
+def merge_precheck_issues(
+    normalized: dict[str, Any],
+    precheck_issues: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """把本地前置检查问题并入模型审稿结果，并重新计算是否通过。"""
+    extra = [item for item in (precheck_issues or []) if isinstance(item, dict)]
+    if not extra:
+        return normalized
+    merged = dict(normalized)
+    issues = list(normalized.get("issues") or [])
+    issues.extend(extra)
+    has_major = any(
+        isinstance(issue, dict) and issue.get("severity") in {"blocker", "major"}
+        for issue in issues
+    )
+    merged["issues"] = issues
+    merged["passed"] = bool(normalized.get("passed")) and not has_major
+    summary = str(merged.get("summary") or "").strip()
+    note = f"本地前置检查发现 {len(extra)} 项问题。"
+    merged["summary"] = f"{summary} {note}".strip() if summary else note
+    return merged
+
+
+def _trim_text(value: Any, limit: int) -> str:
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:limit]
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def build_fix_review_view(
+    review_data: dict[str, Any],
+    max_chars: int = 12000,
+) -> dict[str, Any]:
+    """按“修复视图字数”预算裁剪审稿报告，避免超长意见挤爆修复上下文。"""
+    limit = max(1000, int(max_chars or 12000))
+    raw_issues = [
+        item for item in (review_data.get("issues") or []) if isinstance(item, dict)
+    ]
+    priority = {"blocker": 0, "major": 1, "minor": 2}
+    ordered_issues = sorted(
+        raw_issues,
+        key=lambda item: priority.get(str(item.get("severity") or "minor"), 3),
+    )
+
+    def build(scale: float, keep_count: int) -> dict[str, Any]:
+        summary_limit = max(80, int(1400 * scale))
+        desc_limit = max(120, int(900 * scale))
+        evidence_limit = max(60, int(500 * scale))
+        suggestion_limit = max(80, int(650 * scale))
+        view = {
+            "score": review_data.get("score"),
+            "passed": review_data.get("passed"),
+            "summary": _trim_text(review_data.get("summary"), summary_limit),
+            "issues": [
+                {
+                    "severity": item.get("severity", "minor"),
+                    "category": item.get("category", "other"),
+                    "description": _trim_text(item.get("description"), desc_limit),
+                    "evidence": _trim_text(item.get("evidence"), evidence_limit),
+                    "suggestion": _trim_text(item.get("suggestion"), suggestion_limit),
+                }
+                for item in ordered_issues[:keep_count]
+            ],
+        }
+        return view
+
+    def serialized_size(view: dict[str, Any]) -> int:
+        return len(json.dumps(view, ensure_ascii=False, default=str))
+
+    if serialized_size(build(1.0, len(ordered_issues))) <= limit:
+        return build(1.0, len(ordered_issues))
+
+    scale = 1.0
+    keep_count = len(ordered_issues)
+    best = build(scale, keep_count)
+    for _ in range(18):
+        scale = max(0.12, scale * 0.72)
+        candidate = build(scale, keep_count)
+        if serialized_size(candidate) <= limit:
+            return candidate
+        best = candidate
+    while keep_count > 1:
+        keep_count -= 1
+        candidate = build(scale, keep_count)
+        if serialized_size(candidate) <= limit:
+            return candidate
+        best = candidate
+    # 极端情况下继续压缩摘要与首条问题，保证不超过预算。
+    while serialized_size(best) > limit:
+        summary = best.get("summary") or ""
+        if len(summary) > 40:
+            best["summary"] = _trim_text(summary, max(40, len(summary) // 2))
+            continue
+        issue = best["issues"][0] if best.get("issues") else None
+        if issue:
+            changed = False
+            for field in ("description", "evidence", "suggestion"):
+                value = issue.get(field) or ""
+                if len(value) > 40:
+                    issue[field] = _trim_text(value, max(40, len(value) // 2))
+                    changed = True
+            if changed:
+                continue
+        break
+    return best
+
+
 def create_review(
     session: Session,
     *,

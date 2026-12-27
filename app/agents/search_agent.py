@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from app.models import Project
+from app.services.prompt_registry_service import get_prompt
 
 SEMANTIC_SEARCH_AGENT_NAME = "semantic_search_agent"
 SEMANTIC_SEARCH_PROMPT_VERSION = "semantic_search_v1"
@@ -13,6 +14,22 @@ SEMANTIC_MIN_RANK_SCORE = 30
 SEMANTIC_MAX_KEYWORDS = 10
 SEMANTIC_MAX_RANKING = 8
 SEMANTIC_SNIPPET_CHARS = 280
+
+DEFAULT_SYSTEM_PROMPT = """你是长篇小说全文检索助手。作者的搜索词可能与正文用词不同，请理解真实意图，完成三件事：
+1. 生成 4-10 个适合在正文中命中的关键词：同义词、近义动作、相关物件/地点/人物称谓、因果或氛围线索；不要泛词（如“故事”“情节”“内容”“小说”“章节”），每个 2-12 个字。
+2. 阅读候选片段，只保留与搜索意图真正相关的片段，按相关度从高到低排序，最多 8 条；不要因为出现相同字或同一人物就判定相关。
+3. 用一句不超过 40 字的中文说明你理解作者想找什么。
+如果候选片段都不相关，ranking 返回空数组，但仍要给出可用于重新检索的关键词。
+只输出 JSON，不要输出 Markdown 代码块、前后解释或多余文字。
+
+输出 JSON 结构：
+{
+  "interpretation": "一句话说明搜索意图",
+  "keywords": ["扩展词1", "扩展词2"],
+  "ranking": [
+    {"id": "c1", "score": 88, "reason": "简短说明为什么相关"}
+  ]
+}"""
 
 
 class SemanticSearchAgentError(ValueError):
@@ -34,21 +51,7 @@ class SemanticSearchAgent:
         *,
         scope: str = "current",
     ) -> list[dict[str, str]]:
-        system = """你是长篇小说全文检索助手。作者的搜索词可能与正文用词不同，请理解真实意图，完成三件事：
-1. 生成 4-10 个适合在正文中命中的关键词：同义词、近义动作、相关物件/地点/人物称谓、因果或氛围线索；不要泛词（如“故事”“情节”“内容”“小说”“章节”），每个 2-12 个字。
-2. 阅读候选片段，只保留与搜索意图真正相关的片段，按相关度从高到低排序，最多 8 条；不要因为出现相同字或同一人物就判定相关。
-3. 用一句不超过 40 字的中文说明你理解作者想找什么。
-如果候选片段都不相关，ranking 返回空数组，但仍要给出可用于重新检索的关键词。
-只输出 JSON，不要输出 Markdown 代码块、前后解释或多余文字。
-
-输出 JSON 结构：
-{
-  "interpretation": "一句话说明搜索意图",
-  "keywords": ["扩展词1", "扩展词2"],
-  "ranking": [
-    {"id": "c1", "score": 88, "reason": "简短说明为什么相关"}
-  ]
-}"""
+        system = get_prompt("semantic_search_system", DEFAULT_SYSTEM_PROMPT)
 
         scope_label = "全部历史版本" if scope == "versions" else "各章当前版本"
         if candidates:

@@ -12,6 +12,7 @@ from app.services.character_state_service import build_character_state_tracker
 from app.services.consistency_service import build_consistency_tracker
 from app.services.fact_service import build_continuity_overview
 from app.services.setting_service import build_settings_stats
+from app.services.rhythm_service import build_rhythm_stats, get_chapter_function_type, label_for
 from app.services import (
     inspiration_service,
     materials_service,
@@ -156,6 +157,7 @@ def get_project_overview(
     char_tracker = build_character_state_tracker(session, project_id)
     char_stats = char_tracker["stats"]
     settings_stats["character_states"] = char_stats
+    rhythm_stats = build_rhythm_stats(session, project_id, chapters)
     consistency_tracker = build_consistency_tracker(session, project_id)
     consistency_stats = consistency_tracker["stats"]
     writing_summary = writing_stats_service.build_writing_summary(session, project_id)
@@ -201,6 +203,8 @@ def get_project_overview(
                 "word_count": int(chapter.word_count or 0),
                 "target_words": chapter.target_words or project.chapter_target_words,
                 "blueprint_status": chapter.blueprint_status,
+                "function_type": get_chapter_function_type(chapter),
+                "function_label": label_for(get_chapter_function_type(chapter)),
                 "locked": chapter.locked,
                 "updated_at": chapter.updated_at.isoformat() if chapter.updated_at else None,
                 "latest_review": (
@@ -425,6 +429,27 @@ def get_project_overview(
             if extra_consistency_warnings
             else []
         ),
+        *(
+            [
+                {
+                    "key": "rhythm",
+                    "title": "章节节奏提醒",
+                    "count": len(rhythm_stats["warnings"]),
+                    "hint": "连续推进章或连续呼吸章容易显得机械，点开对应章节调整 blueprint.function_type",
+                    "items": [
+                        {
+                            "chapter_id": warning["chapter_ids"][-1],
+                            "chapter_no": warning["end_chapter_no"],
+                            "title": warning["message"][:60],
+                            "detail": warning["suggestion"],
+                        }
+                        for warning in rhythm_stats["warnings"][:6]
+                    ],
+                }
+            ]
+            if rhythm_stats["warnings"]
+            else []
+        ),
         {
             "key": "facts",
             "title": "待确认事实",
@@ -539,6 +564,7 @@ def get_project_overview(
         "inspiration": inspiration_summary,
         "materials": materials_summary,
         "submission": submission_summary,
+        "rhythm": rhythm_stats,
     }
 
 

@@ -408,6 +408,33 @@ class JobEvent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class PromptOverride(SQLModel, table=True):
+    """提示词默认快照与本地覆盖；只保存豆包写作自己的提示词，不导入外部文本。"""
+
+    __tablename__ = "prompt_overrides"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    prompt_id: str = Field(index=True, unique=True)
+    label: str
+    group: str = Field(default="通用", index=True)
+    description: str = Field(default="")
+    default_text: str
+    override_text: str = Field(default="")
+    enabled: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class GenerationSettings(SQLModel, table=True):
+    """全局生成参数（输出上限、并发、超时、字数、上下文预算与检查规则）。"""
+
+    __tablename__ = "generation_settings"
+
+    id: str = Field(default="global", primary_key=True)
+    config_json: str = Field(default="{}")
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ModelTrace(SQLModel, table=True):
     __tablename__ = "model_traces"
 

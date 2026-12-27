@@ -5,11 +5,48 @@ import re
 from typing import Any
 
 from app.models import Project
+from app.services.prompt_registry_service import get_prompt
 
 PREMISE_REVIEW_PROMPT_VERSION = "inspiration_premise_v1"
 VOLUME_PLAN_PROMPT_VERSION = "inspiration_volume_v1"
 PREMISE_REVIEW_AGENT_NAME = "inspiration_premise_agent"
 VOLUME_PLAN_AGENT_NAME = "inspiration_volume_agent"
+
+DEFAULT_PREMISE_REVIEW_SYSTEM_PROMPT = """你是资深长篇小说策划编辑，擅长把作者的故事概要审改得更清楚、更有推进力。
+请遵守：
+1. 先肯定值得保留的核心创意，再指出问题，不要为了显得专业而推翻作者方向；
+2. 修改稿必须保留原概要的主要人物、核心冲突和题材气质，除非作者在修改要求里明确要求改变；
+3. 修改稿是一份完整、可直接替换原总概要的中文故事概要，不要写成大纲清单或创作说明；
+4. 只输出 JSON，不要输出 Markdown 代码块、前后解释或多余文字。
+
+输出 JSON 结构：
+{
+  "overall": "总体判断，2-3 句",
+  "strengths": ["值得保留的亮点，2-4 条"],
+  "weaknesses": ["需要补强的问题，2-4 条"],
+  "suggestions": ["具体可执行的修改建议，2-5 条"],
+  "revised_premise": "修改后的完整故事概要"
+}"""
+
+DEFAULT_VOLUME_PLAN_SYSTEM_PROMPT = """你是长篇小说分卷策划编辑，负责把全书构思拆解为可执行的各卷目标与推进安排。
+请遵守：
+1. 每卷都要有明确的本卷目标、主要情节方向、推进安排和卷末钩子；
+2. 各卷之间要形成因果递进和冲突升级，不能只是把同一个冲突重复三遍；
+3. 尊重作者给出的题材、人物、核心冲突与期望方向，不擅自更换主角或改变结局基调；
+4. 只输出 JSON，不要输出 Markdown 代码块或解释；volumes 数组必须恰好包含指定卷数。
+
+输出 JSON 结构：
+{
+  "volumes": [
+    {
+      "title": "本卷名称",
+      "goal": "本卷主角要达成的核心目标",
+      "plot_direction": "本卷主要情节方向和关键事件",
+      "progression": "本卷节奏与推进安排，可按前中后段说明",
+      "ending_hook": "卷末钩子或下一卷引线"
+    }
+  ]
+}"""
 
 
 class InspirationAgentError(ValueError):
@@ -53,21 +90,9 @@ class InspirationAgent:
         instruction: str | None,
         reference_context: str = "",
     ) -> list[dict[str, str]]:
-        system = """你是资深长篇小说策划编辑，擅长把作者的故事概要审改得更清楚、更有推进力。
-请遵守：
-1. 先肯定值得保留的核心创意，再指出问题，不要为了显得专业而推翻作者方向；
-2. 修改稿必须保留原概要的主要人物、核心冲突和题材气质，除非作者在修改要求里明确要求改变；
-3. 修改稿是一份完整、可直接替换原总概要的中文故事概要，不要写成大纲清单或创作说明；
-4. 只输出 JSON，不要输出 Markdown 代码块、前后解释或多余文字。
-
-输出 JSON 结构：
-{
-  "overall": "总体判断，2-3 句",
-  "strengths": ["值得保留的亮点，2-4 条"],
-  "weaknesses": ["需要补强的问题，2-4 条"],
-  "suggestions": ["具体可执行的修改建议，2-5 条"],
-  "revised_premise": "修改后的完整故事概要"
-}"""
+        system = get_prompt(
+            "inspiration_premise_system", DEFAULT_PREMISE_REVIEW_SYSTEM_PROMPT
+        )
 
         instruction_text = (instruction or "").strip() or "请审改总概要：保留核心创意，补强主线冲突、人物目标和推进动力。"
         reference_block = (
@@ -127,25 +152,9 @@ class InspirationAgent:
         volume_count: int,
         instruction: str | None,
     ) -> list[dict[str, str]]:
-        system = """你是长篇小说分卷策划编辑，负责把全书构思拆解为可执行的各卷目标与推进安排。
-请遵守：
-1. 每卷都要有明确的本卷目标、主要情节方向、推进安排和卷末钩子；
-2. 各卷之间要形成因果递进和冲突升级，不能只是把同一个冲突重复三遍；
-3. 尊重作者给出的题材、人物、核心冲突与期望方向，不擅自更换主角或改变结局基调；
-4. 只输出 JSON，不要输出 Markdown 代码块或解释；volumes 数组必须恰好包含指定卷数。
-
-输出 JSON 结构：
-{
-  "volumes": [
-    {
-      "title": "本卷名称",
-      "goal": "本卷主角要达成的核心目标",
-      "plot_direction": "本卷主要情节方向和关键事件",
-      "progression": "本卷节奏与推进安排，可按前中后段说明",
-      "ending_hook": "卷末钩子或下一卷引线"
-    }
-  ]
-}"""
+        system = get_prompt(
+            "inspiration_volume_system", DEFAULT_VOLUME_PLAN_SYSTEM_PROMPT
+        )
 
         instruction_text = (
             (instruction or "").strip()
