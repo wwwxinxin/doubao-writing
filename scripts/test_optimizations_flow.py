@@ -62,7 +62,7 @@ def _ok(response, status=200):
 
 def test_prompts():
     data = _ok(client.get("/api/prompts"))
-    assert data["stats"]["total"] == 15, data["stats"]
+    assert data["stats"]["total"] == 16, data["stats"]
     assert data["stats"]["groups"] >= 5
     assert all(item["default_text"].strip() for item in data["items"])
     draft = next(item for item in data["items"] if item["id"] == "draft_system")

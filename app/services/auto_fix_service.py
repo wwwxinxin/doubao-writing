@@ -6,8 +6,9 @@ from typing import Any
 
 from sqlmodel import Session
 
+from app.agents.base import count_text_words, resolve_word_bounds
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
-from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
+from app.agents.review_agent import COMPRESS_PROMPT_VERSION, FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine
 from app.llm.gateway import llm_gateway
 from app.models import Chapter, Project
@@ -390,6 +391,134 @@ async def run_auto_fix_loop(
                 content = "".join(chunks).strip()
                 if not content:
                     raise AutoFixLoopError("模型未返回有效修复稿")
+                generated_content = content
+
+                # 篇幅兜底：模型修复时可能继续扩写或只压缩不足，若修复稿仍超蓝图上限，
+                # 追加一次独立的“只做删减”压缩调用，避免自动修复反而变长。
+                compress_bounds = resolve_word_bounds(blueprint, chapter, project)
+                content_words = count_text_words(content)
+                if compress_bounds and content_words > compress_bounds[1]:
+                    max_words = compress_bounds[1]
+                    before_words = content_words
+                    compress_messages = ReviewAgent.build_compress_messages(
+                        project=project,
+                        chapter=chapter,
+                        draft=content,
+                        blueprint=blueprint,
+                    )
+                    yield "length_compress_start", {
+                        "chapter_id": chapter_id,
+                        "review_id": review.id,
+                        "round_no": review.round_no,
+                        "fix_round": fix_count + 1,
+                        "current_words": before_words,
+                        "target_max_words": max_words,
+                        "overflow_words": before_words - max_words,
+                        "message": (
+                            f"修复稿约 {before_words} 字，仍超目标上限 {max_words} 字，"
+                            "正在自动压缩篇幅…"
+                        ),
+                    }
+                    compress_attempts = 0
+                    accepted_any = False
+                    last_compress_error: str | None = None
+                    for compress_attempt in range(1, 4):
+                        if content_words <= max_words:
+                            break
+                        compress_attempts = compress_attempt
+                        retry_hint = None
+                        if compress_attempt > 1:
+                            retry_hint = (
+                                f"上一轮压缩稿仍有约 {content_words} 字，尚未降到上限 {max_words} 字以内。"
+                                "这一次必须大幅删减：优先删除环境铺陈、重复解释、次要动作描写和过渡句，"
+                                f"直接压到 {max_words} 字以内（建议更短一些），不要再保留所有细节。"
+                            )
+                        attempt_messages = ReviewAgent.build_compress_messages(
+                            project=project,
+                            chapter=chapter,
+                            draft=content,
+                            blueprint=blueprint,
+                            retry_hint=retry_hint,
+                        )
+                        attempt_started = time.perf_counter()
+                        compressed_content: str | None = None
+                        compress_error: str | None = None
+                        compress_usage: dict[str, Any] | None = None
+                        try:
+                            compressed_content, compress_usage = await llm_gateway.chat(
+                                attempt_messages,
+                                temperature=0.2,
+                                max_tokens=generation_settings_service.get_main_output_tokens(),
+                            )
+                        except generation_control.GenerationCancelled:
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - 压缩失败不影响原修复稿保存
+                            compress_error = str(exc)
+                        attempt_latency_ms = int((time.perf_counter() - attempt_started) * 1000)
+                        if compress_error is not None:
+                            last_compress_error = compress_error
+                            record_model_trace(
+                                project_id=project_id,
+                                chapter_id=chapter_id,
+                                agent_name="fix_agent",
+                                prompt_version=COMPRESS_PROMPT_VERSION,
+                                messages=attempt_messages,
+                                latency_ms=attempt_latency_ms,
+                                status="failed",
+                                error_message=compress_error,
+                            )
+                            break
+                        record_model_trace(
+                            project_id=project_id,
+                            chapter_id=chapter_id,
+                            agent_name="fix_agent",
+                            prompt_version=COMPRESS_PROMPT_VERSION,
+                            messages=attempt_messages,
+                            response_content=compressed_content or "",
+                            usage=compress_usage or {},
+                            latency_ms=attempt_latency_ms,
+                            status="success",
+                        )
+                        compressed_text = (compressed_content or "").strip()
+                        compressed_words = (
+                            count_text_words(compressed_text)
+                            if compressed_text
+                            else content_words
+                        )
+                        if compressed_text and compressed_words < content_words:
+                            content = compressed_text
+                            content_words = compressed_words
+                            accepted_any = True
+                            last_compress_error = None
+                            continue
+                        last_compress_error = "本轮压缩稿未比当前稿更短，继续尝试下一轮。"
+                        continue
+                    if content_words > max_words:
+                        last_compress_error = (
+                            f"经过 {compress_attempts} 次压缩仍超出上限 {content_words - max_words} 字。"
+                        )
+                    if accepted_any and content_words <= max_words:
+                        compress_message = f"自动压缩完成：{before_words}→{content_words} 字"
+                    elif accepted_any:
+                        compress_message = (
+                            f"已自动压缩 {before_words}→{content_words} 字，"
+                            f"仍超上限 {content_words - max_words} 字。"
+                        )
+                    else:
+                        compress_message = last_compress_error or "压缩未生效，已保留原修复稿。"
+                    yield "length_compress_done", {
+                        "chapter_id": chapter_id,
+                        "round_no": review.round_no,
+                        "fix_round": fix_count + 1,
+                        "accepted": accepted_any,
+                        "attempts": compress_attempts,
+                        "before_words": before_words,
+                        "after_words": content_words,
+                        "target_max_words": max_words,
+                        "within_limit": content_words <= max_words,
+                        "error": last_compress_error,
+                        "message": compress_message,
+                    }
 
                 if content == draft_text.strip():
                     yield "convergence", {
@@ -434,7 +563,7 @@ async def run_auto_fix_loop(
                     agent_name="fix_agent",
                     prompt_version=FIX_PROMPT_VERSION,
                     messages=messages,
-                    response_content=content,
+                    response_content=generated_content,
                     latency_ms=int((time.perf_counter() - started) * 1000),
                     status="success",
                 )
@@ -447,6 +576,7 @@ async def run_auto_fix_loop(
                     "version_id": version.id,
                     "version_no": version.version_no,
                     "word_count": chapter.word_count,
+                    "length_compressed": content != generated_content,
                 }
 
             raise AutoFixLoopError("自动修复循环异常结束")

@@ -4162,6 +4162,8 @@ const JOB_EVENT_TEXT = {
   review_start: "开始审稿",
   review: "审稿完成",
   fix_start: "开始修复",
+  length_compress_start: "开始压缩篇幅",
+  length_compress_done: "篇幅压缩完成",
   fix_saved: "修复版本已保存",
   fix_skipped: "跳过修复",
   convergence: "收敛监测",
@@ -4191,6 +4193,11 @@ function summarizeJobEvent(event) {
     }
     case "fix_start":
       return `第 ${data.fix_round || ""} 轮修复开始`.trim();
+    case "length_compress_start":
+      return `修复稿约 ${data.current_words || 0} 字，超出上限 ${data.overflow_words || 0} 字（上限 ${data.target_max_words || 0} 字），正在自动压缩`;
+    case "length_compress_done":
+      if (data.accepted) return `自动压缩完成：${data.before_words || 0}→${data.after_words || 0} 字`;
+      return data.message || data.error || "压缩未生效，已保留原修复稿";
     case "fix_saved":
       return `已保存修复版本 v${data.version_no || ""} · ${data.word_count || 0} 字`;
     case "fix_skipped":
@@ -4827,6 +4834,19 @@ function handleAutoFixStreamEvent(chapterId, editor) {
       setInlineStatus(
         "saveStatus",
         data.message || "当前问题不在自动修复范围内，已保留给人工处理。"
+      );
+    } else if (event === "length_compress_start") {
+      setInlineStatus(
+        "saveStatus",
+        data.message ||
+          `修复稿约 ${data.current_words || 0} 字，超出上限 ${data.target_max_words || 0} 字，正在自动压缩篇幅…`,
+        "warning"
+      );
+    } else if (event === "length_compress_done") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || (data.accepted ? "自动压缩完成。" : "压缩未生效，已保留原修复稿。"),
+        data.accepted ? "success" : "warning"
       );
     } else if (event === "convergence") {
       setInlineStatus(

@@ -5,6 +5,7 @@ from typing import Any
 
 from app.agents.base import (
     count_text_words,
+    render_compress_length_constraint,
     render_fix_length_constraint,
     resolve_word_bounds,
 )
@@ -18,6 +19,7 @@ from app.services.review_config_service import (
 
 REVIEW_PROMPT_VERSION = "review_v3"
 FIX_PROMPT_VERSION = "fix_v4"
+COMPRESS_PROMPT_VERSION = "length_compress_v1"
 
 DEFAULT_REVIEW_SYSTEM_PROMPT = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
 只输出 JSON，不要输出 Markdown 代码块或正文改写。
@@ -29,6 +31,13 @@ DEFAULT_FIX_SYSTEM_PROMPT = """你是小说正文修复引擎。请根据审稿�
 不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
 保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。
 必须遵守用户消息给出的【篇幅硬约束】和蓝图目标字数区间：修复后不得超出上限，超长时优先压缩重复描写、次要动作与解释性句子，但保留必写事件、关键线索和章末钩子。"""
+
+
+
+DEFAULT_COMPRESS_SYSTEM_PROMPT = """你是小说正文篇幅压缩编辑。你的唯一任务是积极压缩字数，把正文压到目标上限以下（通常还要比硬上限再低 3%–5%，为硬上限留出余量），不处理审稿意见。
+在保持原意、事件顺序和关键信息不变的前提下：删除重复的环境描写、次要动作、解释性句子、同义反复与可删减的次要细节；合并可合并的段落；把啰嗦句子改写得紧凑。可以改写句子，但不得新增蓝图之外的情节、设定、人物、对话或心理描写。
+必须保留全部必写事件、关键证据、人物动机变化和章末钩子。
+只输出完整修订版正文，不要解释、标题、Markdown 代码块或压缩说明。"""
 
 
 class ReviewAgent:
@@ -131,6 +140,59 @@ L2 卷纲：
 
 请输出完整修订版正文。"""
 
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+    @staticmethod
+    def build_compress_messages(
+        project: Project,
+        chapter: Chapter,
+        draft: str,
+        blueprint: dict[str, Any],
+        retry_hint: str | None = None,
+    ) -> list[dict[str, str]]:
+        system = get_prompt("length_compress_system", DEFAULT_COMPRESS_SYSTEM_PROMPT)
+        bounds = resolve_word_bounds(blueprint, chapter, project)
+        current_words = count_text_words(draft)
+        length_constraint = render_compress_length_constraint(bounds, current_words)
+        scenes = blueprint.get("scenes") if isinstance(blueprint.get("scenes"), list) else []
+        must_happen = blueprint.get("must_happen")
+        if not must_happen and scenes:
+            must_happen = [
+                str(scene.get("goal")).strip()
+                for scene in scenes
+                if isinstance(scene, dict) and str(scene.get("goal") or "").strip()
+            ]
+        compact_blueprint = {
+            "summary": blueprint.get("summary") or "",
+            "must_happen": must_happen or [],
+            "character_decisions": [
+                {
+                    "name": arc.get("name"),
+                    "decision": arc.get("decision"),
+                }
+                for arc in (blueprint.get("character_arcs") or [])
+                if isinstance(arc, dict) and arc.get("decision")
+            ],
+            "foreshadow_ops": blueprint.get("foreshadow_ops") or [],
+            "chapter_end_hook": blueprint.get("chapter_end_hook") or "",
+        }
+        user = f"""任务：积极压缩下面正文的篇幅，在保留情节和关键信息的前提下改写啰嗦句子、合并段落并删减次要内容；不新增任何情节，不处理审稿意见。
+作品：{project.title}
+章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+
+必须保留的关键信息（仅用于核对，不需要把每条要点展开成完整场景或解释）：
+{json.dumps(compact_blueprint, ensure_ascii=False)}
+
+待压缩正文（当前约 {current_words} 字）：
+{draft}
+{length_constraint}
+
+请输出压缩后的完整正文，篇幅必须达到本次压缩目标；不要输出标题、解释或压缩说明。"""
+        if retry_hint:
+            user += f"\n\n{retry_hint}"
         return [
             {"role": "system", "content": system},
             {"role": "user", "content": user},

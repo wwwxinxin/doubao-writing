@@ -37,6 +37,14 @@ PROMPT_SPECS: list[dict[str, str]] = [
         "description": "根据审稿意见与蓝图输出完整修订正文。",
     },
     {
+        "id": "length_compress_system",
+        "module": "app.agents.review_agent",
+        "attr": "DEFAULT_COMPRESS_SYSTEM_PROMPT",
+        "label": "篇幅压缩",
+        "group": "审稿修复",
+        "description": "只对超长正文做删减压缩，保留必写事件、关键证据、人物动机与章末钩子。",
+    },
+    {
         "id": "blueprint_system",
         "module": "app.agents.blueprint_agent",
         "attr": "DEFAULT_SYSTEM_PROMPT",

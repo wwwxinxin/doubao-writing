@@ -87,6 +87,22 @@ def main() -> None:
             assert "900–1200" in fix_user
             assert "当前正文约 1400 字" in fix_user
 
+            # 2.5) 超长兜底压缩提示词包含“只删减不新增”和需删减字数。
+            compress_messages = ReviewAgent.build_compress_messages(
+                project=project,
+                chapter=chapter,
+                draft="灯" * 1500,
+                blueprint=BLUEPRINT,
+            )
+            compress_user = compress_messages[-1]["content"]
+            assert "积极压缩" in compress_user
+            assert "不新增任何情节" in compress_user
+            assert "绝对不得超过 1200 字" in compress_user
+            assert "目标为 900–1155 字" in compress_user
+            assert "当前待压缩正文约 1500 字" in compress_user
+            assert "至少需要再删减约 345 字" in compress_user
+            assert "不得新增蓝图之外的情节" in compress_messages[0]["content"]
+
             # 3) 明显超长：本地前置检查给出 major，合并后直接阻断通过。
             over = precheck_service.run_prechecks(
                 session, project, chapter, "灯" * 1400, BLUEPRINT

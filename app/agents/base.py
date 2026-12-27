@@ -89,6 +89,20 @@ def render_fix_length_constraint(bounds: tuple[int, int] | None, current_words: 
 如当前超长，请优先压缩重复描写、次要动作与解释性句子，但必须保留全部必写事件、关键证据、人物动机和章末钩子；如不足，只补足必要细节，不得新增蓝图外重大设定。"""
 
 
+def render_compress_length_constraint(bounds: tuple[int, int] | None, current_words: int) -> str:
+    if bounds is None:
+        return ""
+    low, high = bounds
+    margin = max(20, int(round((high - low) * 0.15)))
+    safe_high = max(low, high - margin)
+    safe_target = int(round((low + safe_high) / 2))
+    need_cut = max(0, current_words - safe_high)
+    return f"""
+【篇幅硬约束】
+输出完整正文按“汉字+中文标点+英文数字词”统计，必须控制在 {low}–{high} 字之间，绝对不得超过 {high} 字。为一次压到位，本次压缩目标为 {low}–{safe_high} 字（建议约 {safe_target} 字），当前待压缩正文约 {current_words} 字，至少需要再删减约 {need_cut} 字。
+允许改写啰嗦句子、合并段落和删减内容使表达更紧凑，但不得新增蓝图之外的情节、设定、人物、对话或心理描写，不得改变事件顺序、关键证据、人物动机和章末钩子；优先删除重复的环境/动作/心理描写、次要动作、解释性句子与同义反复。"""
+
+
 @dataclass
 class AgentResult:
     content: str
