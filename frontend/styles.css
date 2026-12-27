@@ -5457,3 +5457,274 @@ button.ov-todo-item:hover {
     display: none;
   }
 }
+
+/* ---------- 章节版本对比 ---------- */
+
+.version-compare-panel {
+  margin: 0 0 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.version-compare-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.version-compare-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 190px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.version-compare-field select {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.version-compare-swap,
+.version-compare-run {
+  flex: none;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.version-compare-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.version-compare-summary.is-error {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.version-compare-headline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.version-compare-route {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.compare-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.compare-chip-add {
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.compare-chip-del {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.compare-chip-same {
+  border-color: var(--border);
+  background: var(--surface-3);
+  color: var(--text-soft);
+}
+
+.version-compare-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.version-compare-arrow {
+  margin: 0 4px;
+  color: var(--muted);
+}
+
+.version-compare-message {
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.version-compare-summary.is-error .version-compare-message {
+  color: var(--danger);
+}
+
+.version-compare-view {
+  max-height: 320px;
+  margin-top: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12.5px;
+  line-height: 1.72;
+}
+
+.version-compare-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px dashed var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.version-compare-legend .legend-del,
+.version-compare-legend .legend-add {
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+.version-compare-legend .legend-del {
+  background: #fdf1ef;
+  color: #7a3327;
+}
+
+.version-compare-legend .legend-add {
+  background: #eef7f1;
+  color: #235c3d;
+}
+
+.version-compare-empty {
+  padding: 16px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.diff-block {
+  padding: 4px 0;
+}
+
+.diff-block + .diff-block {
+  border-top: 1px dashed var(--border);
+}
+
+.diff-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-prefix {
+  flex: none;
+  width: 12px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: center;
+  user-select: none;
+}
+
+.diff-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.diff-context {
+  color: var(--text-soft);
+}
+
+.diff-del {
+  background: #fdf1ef;
+  color: #7a3327;
+}
+
+.diff-add {
+  background: #eef7f1;
+  color: #235c3d;
+}
+
+.diff-seg-del {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: #f5c9c2;
+  color: #7d2419;
+  text-decoration: line-through;
+}
+
+.diff-seg-add {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: #c8e7d3;
+  color: #1f5a3b;
+}
+
+.diff-expand-btn {
+  display: block;
+  width: calc(100% - 20px);
+  margin: 4px 10px;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.diff-expand-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (max-width: 760px) {
+  .version-compare-controls {
+    align-items: stretch;
+  }
+
+  .version-compare-field {
+    flex-basis: 100%;
+  }
+
+  .version-compare-swap,
+  .version-compare-run {
+    flex: 1;
+  }
+}

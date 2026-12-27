@@ -104,6 +104,12 @@ const state = {
   expandedProjectJobIds: [],
   modelTraces: [],
   modelTracesSummary: null,
+  versionHistory: [],
+  versionCompareLeftId: "",
+  versionCompareRightId: "",
+  versionCompareResult: null,
+  versionCompareExpanded: [],
+  versionCompareLoading: false,
 };
 
 let blueprintPollTimer = null;
@@ -2287,11 +2293,48 @@ const VERSION_KIND_LABELS = {
   ai_fixed: "AI 修复",
 };
 
+function resetVersionCompareUI() {
+  state.versionHistory = [];
+  state.versionCompareLeftId = "";
+  state.versionCompareRightId = "";
+  state.versionCompareResult = null;
+  state.versionCompareExpanded = [];
+  state.versionCompareLoading = false;
+  const panel = $("versionComparePanel");
+  const leftSelect = $("versionCompareLeft");
+  const rightSelect = $("versionCompareRight");
+  const summary = $("versionCompareSummary");
+  const view = $("versionCompareView");
+  if (panel) panel.classList.add("hidden");
+  if (leftSelect) leftSelect.innerHTML = "";
+  if (rightSelect) rightSelect.innerHTML = "";
+  if (summary) {
+    summary.className = "version-compare-summary hidden";
+    summary.innerHTML = "";
+  }
+  if (view) {
+    view.classList.add("hidden");
+    view.innerHTML = "";
+  }
+}
+
+function clearVersionCompareOutput() {
+  state.versionCompareResult = null;
+  state.versionCompareExpanded = [];
+  const summary = $("versionCompareSummary");
+  const view = $("versionCompareView");
+  summary.className = "version-compare-summary hidden";
+  summary.innerHTML = "";
+  view.classList.add("hidden");
+  view.innerHTML = "";
+}
+
 function resetVersionHistoryUI() {
   $("toggleVersionsBtn").disabled = true;
   $("toggleVersionsBtn").textContent = "历史版本";
   $("versionHistoryPanel").classList.add("hidden");
   $("versionHistoryList").innerHTML = "";
+  resetVersionCompareUI();
 }
 
 async function toggleVersionHistoryPanel() {
@@ -2302,14 +2345,283 @@ async function toggleVersionHistoryPanel() {
   if (willOpen) await loadVersionHistory();
 }
 
+function setupVersionCompare(versions, chapter) {
+  resetVersionCompareUI();
+  state.versionHistory = versions;
+  if (versions.length < 2) return;
+
+  const panel = $("versionComparePanel");
+  const leftSelect = $("versionCompareLeft");
+  const rightSelect = $("versionCompareRight");
+  const optionsHtml = versions
+    .map((version) => {
+      const kindLabel = VERSION_KIND_LABELS[version.kind] || version.kind;
+      const current = version.id === chapter.current_version_id ? " · 当前" : "";
+      const text = `v${version.version_no} · ${version.label || "未命名版本"} · ${kindLabel}${current}`;
+      return `<option value="${escapeHtml(version.id)}">${escapeHtml(text)}</option>`;
+    })
+    .join("");
+  leftSelect.innerHTML = optionsHtml;
+  rightSelect.innerHTML = optionsHtml;
+
+  const defaultRight =
+    versions.find((version) => version.id === chapter.current_version_id) || versions[0];
+  const defaultLeft =
+    versions.find(
+      (version) => version.id !== defaultRight.id && version.version_no < defaultRight.version_no
+    ) || versions.find((version) => version.id !== defaultRight.id);
+  if (!defaultLeft) return;
+
+  state.versionCompareLeftId = defaultLeft.id;
+  state.versionCompareRightId = defaultRight.id;
+  leftSelect.value = defaultLeft.id;
+  rightSelect.value = defaultRight.id;
+  panel.classList.remove("hidden");
+}
+
+function handleVersionCompareSelectionChange() {
+  state.versionCompareLeftId = $("versionCompareLeft").value;
+  state.versionCompareRightId = $("versionCompareRight").value;
+  clearVersionCompareOutput();
+  const summary = $("versionCompareSummary");
+  if (!state.versionCompareLeftId || !state.versionCompareRightId) return;
+  if (state.versionCompareLeftId === state.versionCompareRightId) {
+    summary.className = "version-compare-summary";
+    summary.innerHTML =
+      '<span class="version-compare-message">左右选到了同一个版本，请换成两个不同版本再对比。</span>';
+    summary.classList.remove("hidden");
+    return;
+  }
+  const left = state.versionHistory.find((version) => version.id === state.versionCompareLeftId);
+  const right = state.versionHistory.find((version) => version.id === state.versionCompareRightId);
+  if (left && right) {
+    summary.className = "version-compare-summary";
+    summary.innerHTML = `<span class="version-compare-message">已选择 v${left.version_no} → v${right.version_no}，点击“对比差异”查看改动。</span>`;
+    summary.classList.remove("hidden");
+  }
+}
+
+async function swapVersionCompare() {
+  if (state.versionCompareLoading) return;
+  const leftSelect = $("versionCompareLeft");
+  const rightSelect = $("versionCompareRight");
+  if (!leftSelect.value || !rightSelect.value) return;
+  const hadResult = Boolean(state.versionCompareResult);
+  const oldLeft = leftSelect.value;
+  leftSelect.value = rightSelect.value;
+  rightSelect.value = oldLeft;
+  state.versionCompareLeftId = leftSelect.value;
+  state.versionCompareRightId = rightSelect.value;
+  if (hadResult) {
+    await compareChapterVersions();
+  } else {
+    handleVersionCompareSelectionChange();
+  }
+}
+
+async function compareChapterVersions() {
+  const chapter = state.currentChapter;
+  if (!chapter || state.versionCompareLoading) return;
+  const chapterId = chapter.id;
+  const leftId = $("versionCompareLeft").value;
+  const rightId = $("versionCompareRight").value;
+  state.versionCompareLeftId = leftId;
+  state.versionCompareRightId = rightId;
+  if (!leftId || !rightId) return;
+  if (leftId === rightId) {
+    handleVersionCompareSelectionChange();
+    return;
+  }
+
+  const button = $("compareVersionsBtn");
+  const summary = $("versionCompareSummary");
+  const view = $("versionCompareView");
+  state.versionCompareLoading = true;
+  button.disabled = true;
+  button.textContent = "对比中…";
+  clearVersionCompareOutput();
+  try {
+    const params = new URLSearchParams({
+      left_version_id: leftId,
+      right_version_id: rightId,
+    });
+    const result = await request(
+      `/api/chapters/${chapterId}/versions/compare?${params.toString()}`
+    );
+    if (state.currentChapter?.id !== chapterId) return;
+    if ($("versionHistoryPanel").classList.contains("hidden")) return;
+    if ($("versionCompareLeft").value !== leftId || $("versionCompareRight").value !== rightId) {
+      return;
+    }
+    state.versionCompareResult = result;
+    state.versionCompareExpanded = [];
+    renderVersionCompareSummary(result);
+    renderVersionCompareView(result);
+  } catch (error) {
+    if (state.currentChapter?.id !== chapterId) return;
+    if ($("versionHistoryPanel").classList.contains("hidden")) return;
+    if ($("versionCompareLeft").value !== leftId || $("versionCompareRight").value !== rightId) {
+      return;
+    }
+    state.versionCompareResult = null;
+    view.classList.add("hidden");
+    view.innerHTML = "";
+    summary.className = "version-compare-summary is-error";
+    summary.innerHTML = `<span class="version-compare-message">${escapeHtml(error.message || "对比失败，请稍后再试。")}</span>`;
+    summary.classList.remove("hidden");
+  } finally {
+    state.versionCompareLoading = false;
+    button.disabled = false;
+    button.textContent = "对比差异";
+  }
+}
+
+function renderVersionCompareSummary(result) {
+  const summary = $("versionCompareSummary");
+  const stats = result.stats;
+  const leftWords = Number(result.left.word_count || 0).toLocaleString("zh-CN");
+  const rightWords = Number(result.right.word_count || 0).toLocaleString("zh-CN");
+  summary.className = "version-compare-summary";
+  if (!stats.has_changes) {
+    summary.innerHTML = `
+      <div class="version-compare-headline">
+        <span class="version-compare-route">v${result.left.version_no} → v${result.right.version_no}</span>
+        <span class="compare-chip compare-chip-same">两版正文一致</span>
+      </div>
+      <div class="version-compare-meta">字数没有变化：${leftWords} 字；可以继续核对其他版本。</div>
+    `;
+  } else {
+    summary.innerHTML = `
+      <div class="version-compare-headline">
+        <span class="version-compare-route">v${result.left.version_no} → v${result.right.version_no}</span>
+        <span class="compare-chip compare-chip-add">新增 ${Number(stats.added_chars || 0).toLocaleString("zh-CN")} 字</span>
+        <span class="compare-chip compare-chip-del">删除 ${Number(stats.removed_chars || 0).toLocaleString("zh-CN")} 字</span>
+        <span class="compare-chip compare-chip-same">相似度 ${Number(stats.similarity || 0).toFixed(1)}%</span>
+      </div>
+      <div class="version-compare-meta">
+        左侧 v${result.left.version_no}：${escapeHtml(result.left.label || "未命名版本")} · ${leftWords} 字
+        <span class="version-compare-arrow">→</span>
+        右侧 v${result.right.version_no}：${escapeHtml(result.right.label || "未命名版本")} · ${rightWords} 字
+      </div>
+    `;
+  }
+  summary.classList.remove("hidden");
+}
+
+function renderDiffLine(prefix, text, cls) {
+  const isEmpty = text === "";
+  const content = isEmpty ? "&nbsp;" : escapeHtml(text);
+  return `<div class="diff-line ${cls}"><span class="diff-prefix">${isEmpty ? "" : prefix}</span><span class="diff-text">${content}</span></div>`;
+}
+
+function renderEqualDiffLine(line) {
+  const content = line === "" ? "&nbsp;" : escapeHtml(line);
+  return `<div class="diff-line diff-context"><span class="diff-prefix"> </span><span class="diff-text">${content}</span></div>`;
+}
+
+function renderDiffSegmentsLine(prefix, segments, side) {
+  const isOld = side === "old";
+  const lineClass = isOld ? "diff-del" : "diff-add";
+  const markOp = isOld ? "delete" : "insert";
+  const markClass = isOld ? "diff-seg-del" : "diff-seg-add";
+  let rendered = "";
+  for (const segment of segments || []) {
+    const text = segment.text || "";
+    if (!text) continue;
+    if (segment.op === markOp) {
+      rendered += `<span class="${markClass}">${escapeHtml(text)}</span>`;
+    } else {
+      rendered += escapeHtml(text);
+    }
+  }
+  const isEmpty = !rendered;
+  if (isEmpty) rendered = "&nbsp;";
+  return `<div class="diff-line ${lineClass}"><span class="diff-prefix">${isEmpty ? "" : prefix}</span><span class="diff-text">${rendered}</span></div>`;
+}
+
+function renderVersionCompareView(result) {
+  const view = $("versionCompareView");
+  const blocks = result.blocks || [];
+  const hasVisibleChanges =
+    result.stats.has_changes && blocks.some((block) => block.type !== "equal");
+  if (!hasVisibleChanges) {
+    view.innerHTML =
+      '<div class="version-compare-empty">两个版本正文完全一致，没有需要核对的改动。</div>';
+    view.classList.remove("hidden");
+    return;
+  }
+
+  const expanded = new Set(state.versionCompareExpanded || []);
+  const legend =
+    '<div class="version-compare-legend"><span class="legend-del">红底为旧稿删改</span><span class="legend-add">绿底为新稿新增</span><span class="legend-context">灰字为未改动内容</span></div>';
+  const html = blocks
+    .map((block, index) => {
+      if (block.type === "equal") {
+        const lines = block.lines || [];
+        if (!lines.length) return "";
+        if (lines.length > 4) {
+          if (expanded.has(index)) {
+            return `<div class="diff-block diff-equal">${lines.map(renderEqualDiffLine).join("")}<button class="diff-expand-btn" type="button" data-diff-collapse="${index}">收起未修改内容</button></div>`;
+          }
+          const head = lines.slice(0, 2).map(renderEqualDiffLine).join("");
+          const tail = lines.slice(-2).map(renderEqualDiffLine).join("");
+          const hiddenCount = lines.length - 4;
+          return `<div class="diff-block diff-equal">${head}<button class="diff-expand-btn" type="button" data-diff-expand="${index}">展开中间 ${hiddenCount} 行未修改内容</button>${tail}</div>`;
+        }
+        return `<div class="diff-block diff-equal">${lines.map(renderEqualDiffLine).join("")}</div>`;
+      }
+      if (block.type === "delete") {
+        const lines = block.lines || [];
+        if (!lines.length) return "";
+        return `<div class="diff-block diff-delete">${lines.map((line) => renderDiffLine("−", line, "diff-del")).join("")}</div>`;
+      }
+      if (block.type === "insert") {
+        const lines = block.lines || [];
+        if (!lines.length) return "";
+        return `<div class="diff-block diff-insert">${lines.map((line) => renderDiffLine("+", line, "diff-add")).join("")}</div>`;
+      }
+      if (block.type === "replace") {
+        return `<div class="diff-block diff-replace">${renderDiffSegmentsLine("−", block.old_segments, "old")}${renderDiffSegmentsLine("+", block.new_segments, "new")}</div>`;
+      }
+      return "";
+    })
+    .join("");
+  view.innerHTML = `${legend}${html}`;
+  view.classList.remove("hidden");
+}
+
+function handleVersionCompareViewClick(event) {
+  const button = event.target.closest("[data-diff-expand], [data-diff-collapse]");
+  if (!button || !state.versionCompareResult) return;
+  const rawIndex = button.hasAttribute("data-diff-collapse")
+    ? button.dataset.diffCollapse
+    : button.dataset.diffExpand;
+  const index = Number(rawIndex);
+  if (!Number.isInteger(index)) return;
+  const expanded = new Set(state.versionCompareExpanded || []);
+  if (button.hasAttribute("data-diff-collapse")) {
+    expanded.delete(index);
+  } else {
+    expanded.add(index);
+  }
+  state.versionCompareExpanded = Array.from(expanded);
+  const view = $("versionCompareView");
+  const scrollTop = view.scrollTop;
+  renderVersionCompareView(state.versionCompareResult);
+  view.scrollTop = scrollTop;
+}
+
 async function loadVersionHistory() {
   const chapter = state.currentChapter;
   if (!chapter) return;
 
+  const chapterId = chapter.id;
   const list = $("versionHistoryList");
   list.innerHTML = '<p class="hint">加载中…</p>';
+  resetVersionCompareUI();
   try {
-    const versions = await request(`/api/chapters/${chapter.id}/versions`);
+    const versions = await request(`/api/chapters/${chapterId}/versions`);
+    if (!state.currentChapter || state.currentChapter.id !== chapterId) return;
     const restorable = versions.filter(
       (version) =>
         ["manual_save", "ai_generated", "ai_fixed"].includes(version.kind) &&
@@ -2364,7 +2676,9 @@ async function loadVersionHistory() {
         `;
       })
       .join("");
+    setupVersionCompare(restorable, chapter);
   } catch (error) {
+    if (!state.currentChapter || state.currentChapter.id !== chapterId) return;
     list.innerHTML = `<p class="hint">${escapeHtml(error.message)}</p>`;
   }
 }
@@ -2431,6 +2745,7 @@ async function restoreChapterVersion(versionId, versionNo) {
     );
     clearEditorRecovery(chapter.id);
     state.chapterDirty = false;
+    await loadChapters();
     await selectChapter(chapter.id);
     $("versionHistoryPanel").classList.remove("hidden");
     await loadVersionHistory();
@@ -7998,6 +8313,15 @@ $("versionHistoryList").addEventListener("click", (event) => {
     restoreButton.dataset.restoreVersionNo
   );
 });
+$("versionCompareLeft").addEventListener("change", handleVersionCompareSelectionChange);
+$("versionCompareRight").addEventListener("change", handleVersionCompareSelectionChange);
+$("swapVersionCompareBtn").addEventListener("click", () => {
+  void swapVersionCompare();
+});
+$("compareVersionsBtn").addEventListener("click", () => {
+  void compareChapterVersions();
+});
+$("versionCompareView").addEventListener("click", handleVersionCompareViewClick);
 $("chapterEditor").addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();

@@ -44,6 +44,7 @@ from app.schemas import (
     ContentSave,
     JobRead,
     ReviewRead,
+    VersionCompareRead,
 )
 from app.services import (
     auto_fix_service,
@@ -58,6 +59,7 @@ from app.services import (
     recap_service,
     review_config_service,
     review_service,
+    version_diff_service,
 )
 from app.services.generation_hub import (
     TERMINAL_EVENTS,
@@ -1662,6 +1664,53 @@ def list_versions(chapter_id: str, session: Session = Depends(get_session)):
         .order_by(desc(ChapterVersion.version_no))
     )
     return session.exec(statement).all()
+
+
+@router.get(
+    "/{chapter_id}/versions/compare",
+    response_model=VersionCompareRead,
+)
+def compare_chapter_versions(
+    chapter_id: str,
+    left_version_id: str = Query(..., min_length=1),
+    right_version_id: str = Query(..., min_length=1),
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    def load_content_version(version_id: str, role_label: str) -> ChapterVersion:
+        version = session.get(ChapterVersion, version_id)
+        if version is None or version.chapter_id != chapter_id:
+            raise HTTPException(status_code=404, detail=f"{role_label}版本不存在")
+        if version.kind not in review_service.CONTENT_VERSION_KINDS:
+            raise HTTPException(status_code=400, detail=f"{role_label}不是正文版本，无法对比")
+        return version
+
+    left = load_content_version(left_version_id, "左侧")
+    right = load_content_version(right_version_id, "右侧")
+    compared = version_diff_service.compare_texts(left.content_md, right.content_md)
+
+    def version_info(version: ChapterVersion) -> dict:
+        content = version.content_md or ""
+        return {
+            "id": version.id,
+            "version_no": version.version_no,
+            "label": version.label,
+            "kind": version.kind,
+            "created_at": version.created_at,
+            "word_count": count_words(content),
+            "char_count": len(content),
+        }
+
+    return {
+        "chapter_id": chapter_id,
+        "left": version_info(left),
+        "right": version_info(right),
+        "stats": compared["stats"],
+        "blocks": compared["blocks"],
+    }
 
 
 @router.get(

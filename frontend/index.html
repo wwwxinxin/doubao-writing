@@ -485,7 +485,23 @@
               <div id="versionHistoryPanel" class="version-history-panel hidden">
                 <div class="version-history-header">
                   <strong>历史版本</strong>
-                  <span class="hint">恢复旧稿会复制为新的手动保存版本，不会删除或覆盖已有版本。</span>
+                  <span class="hint">预览旧稿、对比任意两个版本，或把旧稿恢复为新版本；已有版本不会被覆盖。</span>
+                </div>
+                <div id="versionComparePanel" class="version-compare-panel hidden">
+                  <div class="version-compare-controls">
+                    <label class="version-compare-field">
+                      <span>旧版本</span>
+                      <select id="versionCompareLeft" aria-label="选择左侧旧版本"></select>
+                    </label>
+                    <button id="swapVersionCompareBtn" class="ghost version-compare-swap" type="button" title="交换左右版本">⇄ 交换</button>
+                    <label class="version-compare-field">
+                      <span>新版本</span>
+                      <select id="versionCompareRight" aria-label="选择右侧新版本"></select>
+                    </label>
+                    <button id="compareVersionsBtn" class="secondary version-compare-run" type="button">对比差异</button>
+                  </div>
+                  <div id="versionCompareSummary" class="version-compare-summary hidden" aria-live="polite"></div>
+                  <div id="versionCompareView" class="version-compare-view hidden"></div>
                 </div>
                 <div id="versionHistoryList" class="version-history-list"></div>
               </div>

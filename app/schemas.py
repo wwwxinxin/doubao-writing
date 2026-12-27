@@ -184,6 +184,47 @@ class ChapterVersionRead(BaseModel):
     created_at: datetime
 
 
+class VersionCompareVersionInfo(BaseModel):
+    id: str
+    version_no: int
+    label: str | None
+    kind: str
+    created_at: datetime
+    word_count: int
+    char_count: int
+
+
+class VersionCompareStats(BaseModel):
+    left_chars: int
+    right_chars: int
+    added_chars: int
+    removed_chars: int
+    unchanged_chars: int
+    similarity: float
+    has_changes: bool
+    changed_blocks: int
+
+
+class VersionCompareSegment(BaseModel):
+    op: str
+    text: str
+
+
+class VersionCompareBlock(BaseModel):
+    type: str
+    lines: list[str] = Field(default_factory=list)
+    old_segments: list[VersionCompareSegment] = Field(default_factory=list)
+    new_segments: list[VersionCompareSegment] = Field(default_factory=list)
+
+
+class VersionCompareRead(BaseModel):
+    chapter_id: str
+    left: VersionCompareVersionInfo
+    right: VersionCompareVersionInfo
+    stats: VersionCompareStats
+    blocks: list[VersionCompareBlock] = Field(default_factory=list)
+
+
 class OutlineGenerateRequest(BaseModel):
     instruction: str | None = Field(default=None, max_length=4000)
 
