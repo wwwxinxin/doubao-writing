@@ -15,6 +15,8 @@ from app.models import (
     Outline,
     Project,
     ReverseAnalysisReport,
+    SettingEntry,
+    SettingRelationship,
     Volume,
     new_id,
 )
@@ -59,6 +61,8 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
         raise BackupImportError("备份缺少 project 信息")
 
     volume_rows = _rows(payload, "volumes")
+    setting_entry_rows = _rows(payload, "setting_entries")
+    setting_relationship_rows = _rows(payload, "setting_relationships")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -74,6 +78,9 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
 
     chapter_map = {str(row["id"]): new_id() for row in chapter_rows if row.get("id")}
     volume_map = {str(row["id"]): new_id() for row in volume_rows if row.get("id")}
+    setting_entry_map = {
+        str(row["id"]): new_id() for row in setting_entry_rows if row.get("id")
+    }
     version_map = {str(row["id"]): new_id() for row in version_rows if row.get("id")}
     job_map = {str(row["id"]): new_id() for row in job_rows if row.get("id")}
 
@@ -98,6 +105,38 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
                 {
                     "id": volume_map.get(str(row.get("id")), new_id()),
                     "project_id": new_project_id,
+                },
+            )
+        )
+
+    for row in setting_entry_rows:
+        objects.append(
+            _instantiate(
+                SettingEntry,
+                row,
+                {
+                    "id": setting_entry_map.get(str(row.get("id")), new_id()),
+                    "project_id": new_project_id,
+                },
+            )
+        )
+
+    for row in setting_relationship_rows:
+        old_source_id = row.get("source_id")
+        old_target_id = row.get("target_id")
+        new_source_id = setting_entry_map.get(str(old_source_id)) if old_source_id else None
+        new_target_id = setting_entry_map.get(str(old_target_id)) if old_target_id else None
+        if not new_source_id or not new_target_id:
+            continue
+        objects.append(
+            _instantiate(
+                SettingRelationship,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "source_id": new_source_id,
+                    "target_id": new_target_id,
                 },
             )
         )

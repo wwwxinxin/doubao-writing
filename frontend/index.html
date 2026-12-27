@@ -79,6 +79,7 @@
               <div class="tabs">
                 <button id="tabOverview" class="tab active" type="button">项目总览</button>
                 <button id="tabStructure" class="tab" type="button">结构管理</button>
+                <button id="tabSettings" class="tab" type="button">设定资料</button>
                 <button id="tabOutline" class="tab" type="button">大纲设定</button>
                 <button id="tabWriting" class="tab" type="button">章节写作</button>
               </div>
@@ -180,6 +181,48 @@
               </div>
             </div>
             <div id="structureTree" class="structure-tree"></div>
+          </section>
+
+          <section id="settingsPanel" class="settings-panel hidden">
+            <div class="settings-toolbar card">
+              <div>
+                <span class="ov-eyebrow">设定资料库</span>
+                <h3>人物 · 势力 · 地点 · 物品 · 世界观</h3>
+                <p id="settingsSummary" class="hint">把人物档案、世界规则和关系网建好；生成蓝图、写正文和审稿时会自动引用这些设定，避免前后矛盾。</p>
+              </div>
+              <div class="settings-toolbar-actions">
+                <button id="previewSettingsContextBtn" class="ghost" type="button">查看 AI 引用</button>
+                <button id="addRelationshipBtn" class="secondary" type="button">新增关系</button>
+                <button id="addSettingBtn" class="primary" type="button">新增设定</button>
+              </div>
+            </div>
+            <div class="settings-controls card">
+              <div class="settings-search-wrap">
+                <input id="settingsSearchInput" type="search" placeholder="搜索名称、身份、标签或设定内容…" autocomplete="off" />
+              </div>
+              <div id="settingsCategoryFilters" class="settings-category-filters">
+                <button class="chip active" data-setting-filter="all" type="button">全部</button>
+                <button class="chip" data-setting-filter="character" type="button">人物</button>
+                <button class="chip" data-setting-filter="faction" type="button">势力</button>
+                <button class="chip" data-setting-filter="location" type="button">地点</button>
+                <button class="chip" data-setting-filter="item" type="button">物品</button>
+                <button class="chip" data-setting-filter="world" type="button">世界观</button>
+                <button class="chip" data-setting-filter="relations" type="button">关系网</button>
+              </div>
+              <div id="settingsStats" class="settings-stats"></div>
+            </div>
+            <div id="settingsEntryList" class="settings-entry-grid"></div>
+            <section id="settingsRelationsSection" class="card settings-relations-card">
+              <div class="settings-section-head">
+                <div>
+                  <h4>人物与势力关系网</h4>
+                  <p class="hint">谁站谁、谁恨谁、谁属于谁，一目了然；关系会和设定一起注入 AI 上下文。</p>
+                </div>
+                <button id="settingsRelationsAddBtn" class="ghost" type="button">新增关系</button>
+              </div>
+              <div id="settingsGraph" class="settings-graph"></div>
+              <div id="settingsRelationList" class="settings-relation-list"></div>
+            </section>
           </section>
 
           <section id="outlinePanel" class="outline-panel hidden">
@@ -526,6 +569,149 @@
         </div>
       </section>
     </main>
+
+    <div id="settingEntryModal" class="modal-overlay hidden">
+      <div class="modal-card setting-entry-card">
+        <div class="modal-head">
+          <h3 id="settingEntryModalTitle">新增设定</h3>
+          <button id="closeSettingEntryBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">人物、势力、地点、物品和世界观规则都保存在本地；同分类不要重名，AI 会按相关度引用。</p>
+        <div class="form-row-2">
+          <label>
+            分类
+            <select id="settingCategorySelect">
+              <option value="character">人物</option>
+              <option value="faction">势力</option>
+              <option value="location">地点</option>
+              <option value="item">物品</option>
+              <option value="world">世界观</option>
+            </select>
+          </label>
+          <label>
+            名称
+            <input id="settingNameInput" maxlength="100" placeholder="例如：周砚 / 灯塔管理局" />
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            定位 / 身份
+            <input id="settingRoleInput" maxlength="100" placeholder="主角 / 官方机构 / 核心地点 / 关键道具" />
+          </label>
+          <label>
+            状态
+            <select id="settingStatusSelect"></select>
+          </label>
+        </div>
+        <label>
+          一句话说明
+          <input id="settingSummaryInput" maxlength="1000" placeholder="一句话说清这个设定最重要的信息" />
+        </label>
+        <label>
+          标签
+          <input id="settingTagsInput" placeholder="用逗号分隔，例如：灯塔, 钟声, 主角" />
+        </label>
+        <div class="form-row-2">
+          <label>
+            首次登场章节（可选）
+            <input id="settingFirstChapterInput" type="number" min="1" max="10000" placeholder="例如：1" />
+          </label>
+          <label>
+            退场 / 失效章节（可选）
+            <input id="settingLastChapterInput" type="number" min="1" max="10000" placeholder="退场后 AI 会保留死亡/退场状态" />
+          </label>
+        </div>
+        <label>
+          详细设定
+          <textarea id="settingDetailsInput" rows="6" maxlength="20000" placeholder="外貌、性格、目标、秘密、规则限制、持有物等"></textarea>
+        </label>
+        <div id="settingEntryHint" class="hint"></div>
+        <div class="modal-actions setting-modal-actions">
+          <div class="setting-modal-danger">
+            <button id="deleteSettingBtn" class="ghost danger" type="button">删除设定</button>
+          </div>
+          <div class="setting-modal-save">
+            <button id="cancelSettingEntryBtn" class="ghost" type="button">取消</button>
+            <button id="saveSettingEntryBtn" class="primary" type="button">保存设定</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="relationshipModal" class="modal-overlay hidden">
+      <div class="modal-card setting-entry-card">
+        <div class="modal-head">
+          <h3 id="relationshipModalTitle">新增关系</h3>
+          <button id="closeRelationshipModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">方向是 A → B，例如“周砚 —[所属]→ 灯塔管理局”“周砚 —[亲属]→ 周宁”。</p>
+        <div class="form-row-2">
+          <label>
+            关系起点 A
+            <select id="relationshipSourceSelect"></select>
+          </label>
+          <label>
+            关系终点 B
+            <select id="relationshipTargetSelect"></select>
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            关系类型
+            <select id="relationshipTypeSelect">
+              <option value="亲属">亲属</option>
+              <option value="朋友">朋友</option>
+              <option value="盟友">盟友</option>
+              <option value="恋人">恋人</option>
+              <option value="师徒">师徒</option>
+              <option value="上下级">上下级</option>
+              <option value="合作">合作</option>
+              <option value="敌对">敌对</option>
+              <option value="仇敌">仇敌</option>
+              <option value="所属">所属</option>
+              <option value="关联">关联</option>
+              <option value="其他">其他</option>
+            </select>
+          </label>
+          <label>
+            关系状态
+            <select id="relationshipStatusSelect">
+              <option value="active">正常</option>
+              <option value="secret">隐藏</option>
+              <option value="broken">已破裂</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          关系说明（可选）
+          <textarea id="relationshipDescriptionInput" rows="3" maxlength="2000" placeholder="这段关系的来历、现状或秘密"></textarea>
+        </label>
+        <div id="relationshipHint" class="hint"></div>
+        <div class="modal-actions setting-modal-actions">
+          <div class="setting-modal-danger">
+            <button id="deleteRelationshipBtn" class="ghost danger" type="button">删除关系</button>
+          </div>
+          <div class="setting-modal-save">
+            <button id="cancelRelationshipBtn" class="ghost" type="button">取消</button>
+            <button id="saveRelationshipBtn" class="primary" type="button">保存关系</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="settingsContextModal" class="modal-overlay hidden">
+      <div class="modal-card setting-context-card">
+        <div class="modal-head">
+          <h3>AI 将如何引用设定</h3>
+          <button id="closeSettingsContextBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p id="settingsContextMeta" class="hint"></p>
+        <pre id="settingsContextPreview" class="settings-context-preview"></pre>
+        <div class="modal-actions">
+          <button id="closeSettingsContextBtnBottom" class="primary" type="button">知道了</button>
+        </div>
+      </div>
+    </div>
 
     <div id="wordSettingsModal" class="modal-overlay hidden">
       <div class="modal-card">

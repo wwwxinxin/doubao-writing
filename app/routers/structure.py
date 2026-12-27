@@ -9,6 +9,7 @@ from app.database import get_session
 from app.models import Chapter, ChapterReview, FactEvent, Job, Project, Volume
 from app.schemas import ProjectRead, VolumeCreate, VolumeRead, VolumeUpdate
 from app.services.fact_service import build_continuity_overview
+from app.services.setting_service import build_settings_stats
 
 router = APIRouter()
 
@@ -143,6 +144,7 @@ def get_project_overview(
         ).all()
     )
     continuity = build_continuity_overview(session, project_id)
+    settings_stats = build_settings_stats(session, project_id)
 
     volume_ids = {volume.id for volume in volumes}
     chapters_by_volume: dict[str | None, list[Chapter]] = {volume.id: [] for volume in volumes}
@@ -320,6 +322,17 @@ def get_project_overview(
                 "items": [],
             }
         )
+    if settings_stats["entry_count"] == 0:
+        todos.insert(
+            0,
+            {
+                "key": "settings",
+                "title": "设定资料库还没建立",
+                "count": 1,
+                "hint": "先录入主角、世界观和关键地点，写正文和审稿会自动引用",
+                "items": [],
+            },
+        )
 
     next_chapter = None
     for item in chapter_items:
@@ -364,6 +377,7 @@ def get_project_overview(
             "open_foreshadow_count": continuity.get("open_foreshadow_count", 0),
             "stale_foreshadow_count": continuity.get("stale_foreshadow_count", 0),
         },
+        "settings": settings_stats,
     }
 
 

@@ -320,3 +320,75 @@ class ContinuityOverviewRead(BaseModel):
     entities: list[dict[str, Any]]
     foreshadows: list[dict[str, Any]]
     timeline: list[dict[str, Any]] = []
+
+
+class SettingEntryCreate(BaseModel):
+    category: str = Field(min_length=1, max_length=30)
+    name: str = Field(min_length=1, max_length=100)
+    role: str | None = Field(default=None, max_length=100)
+    status: str = Field(default="active", max_length=30)
+    summary: str | None = Field(default=None, max_length=1000)
+    details: str | None = Field(default=None, max_length=20000)
+    tags: list[str] = Field(default_factory=list)
+    first_chapter_no: int | None = Field(default=None, ge=1, le=10000)
+    last_chapter_no: int | None = Field(default=None, ge=1, le=10000)
+
+
+class SettingEntryUpdate(BaseModel):
+    category: str | None = Field(default=None, min_length=1, max_length=30)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    role: str | None = Field(default=None, max_length=100)
+    status: str | None = Field(default=None, max_length=30)
+    summary: str | None = Field(default=None, max_length=1000)
+    details: str | None = Field(default=None, max_length=20000)
+    tags: list[str] | None = None
+    first_chapter_no: int | None = Field(default=None, ge=1, le=10000)
+    last_chapter_no: int | None = Field(default=None, ge=1, le=10000)
+
+
+class SettingEntryRead(BaseModel):
+    id: str
+    project_id: str
+    category: str
+    name: str
+    role: str | None = None
+    status: str
+    summary: str | None = None
+    details: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    first_chapter_no: int | None = None
+    last_chapter_no: int | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SettingRelationshipCreate(BaseModel):
+    source_id: str = Field(min_length=1, max_length=64)
+    target_id: str = Field(min_length=1, max_length=64)
+    relation_type: str = Field(min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=2000)
+    status: str = Field(default="active", max_length=30)
+
+
+class SettingRelationshipUpdate(BaseModel):
+    source_id: str | None = Field(default=None, min_length=1, max_length=64)
+    target_id: str | None = Field(default=None, min_length=1, max_length=64)
+    relation_type: str | None = Field(default=None, min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=2000)
+    status: str | None = Field(default=None, max_length=30)
+
+
+class SettingRelationshipRead(BaseModel):
+    id: str
+    project_id: str
+    source_id: str
+    target_id: str
+    source_name: str
+    target_name: str
+    source_category: str | None = None
+    target_category: str | None = None
+    relation_type: str
+    description: str | None = None
+    status: str
+    created_at: datetime
+    updated_at: datetime

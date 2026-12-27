@@ -44,6 +44,11 @@ const state = {
   editingVolumeId: "",
   chapterSettingsMode: "edit",
   chapterSettingsChapterId: "",
+  settingsLibrary: null,
+  settingsFilter: "all",
+  settingsSearch: "",
+  editingSettingId: "",
+  editingRelationshipId: "",
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -97,6 +102,11 @@ async function request(path, options = {}) {
     try {
       const data = await response.json();
       message = data.detail || data.message || message;
+      if (Array.isArray(message)) {
+        message = message.map((item) => item?.msg || item?.detail || JSON.stringify(item)).join("；");
+      } else if (message && typeof message === "object") {
+        message = message.msg || message.detail || message.message || `请求失败（${response.status}）`;
+      }
     } catch (_) {}
     throw new Error(message);
   }
@@ -667,10 +677,12 @@ function switchTab(tab) {
   state.activeTab = tab;
   $("tabOverview").classList.toggle("active", tab === "overview");
   $("tabStructure").classList.toggle("active", tab === "structure");
+  $("tabSettings").classList.toggle("active", tab === "settings");
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
   $("structurePanel").classList.toggle("hidden", tab !== "structure");
+  $("settingsPanel").classList.toggle("hidden", tab !== "settings");
   $("outlinePanel").classList.toggle("hidden", tab !== "outline");
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
 }
@@ -683,6 +695,9 @@ async function switchProjectTab(tab) {
   } else if (tab === "structure") {
     if (!state.projectOverview) await loadProjectOverview();
     else renderStructure();
+  } else if (tab === "settings") {
+    if (!state.settingsLibrary) await loadSettingsLibrary();
+    else renderSettingsLibrary();
   }
 }
 
@@ -1032,6 +1047,16 @@ async function selectProject(projectId) {
   state.editingVolumeId = "";
   state.chapterSettingsMode = "edit";
   state.chapterSettingsChapterId = "";
+  state.settingsLibrary = null;
+  state.settingsFilter = "all";
+  state.settingsSearch = "";
+  state.editingSettingId = "";
+  state.editingRelationshipId = "";
+  closeSettingEntryModal();
+  closeRelationshipModal();
+  closeSettingsContextModal();
+  const settingsSearch = document.getElementById("settingsSearchInput");
+  if (settingsSearch) settingsSearch.value = "";
   state.reverseAnalysisReportId = "";
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisTitle = "";
@@ -5075,6 +5100,12 @@ function renderProjectOverview() {
       hint: `实体 ${continuity.entity_count || 0} 个 · 伏笔共 ${continuity.foreshadow_count || 0} 条`,
       action: "continuity",
     },
+    {
+      label: "设定资料",
+      value: `${data.settings?.entry_count || 0} 条`,
+      hint: `人物 ${data.settings?.by_category?.character || 0} · 关系 ${data.settings?.relationship_count || 0} · 世界观 ${data.settings?.by_category?.world || 0}`,
+      action: "settings",
+    },
   ];
   $("overviewStatsGrid").innerHTML = statCards
     .map(
@@ -5168,7 +5199,9 @@ function renderOverviewTodos(data) {
           ? `<button class="ghost ov-todo-open" type="button" data-overview-open="facts">打开全书事实账本</button>`
           : todo.key === "failed_jobs"
             ? `<button class="ghost ov-todo-open" type="button" data-overview-open="jobs">打开任务记录</button>`
-            : "";
+            : todo.key === "settings"
+              ? `<button class="ghost ov-todo-open" type="button" data-overview-open="settings">去建立设定资料</button>`
+              : "";
       return `
         <section class="ov-todo-group">
           <div class="ov-todo-head">
@@ -5248,6 +5281,8 @@ function handleOverviewClick(event) {
       void openProjectFactsModal();
     } else if (openButton.dataset.overviewOpen === "jobs") {
       void openProjectJobsModal();
+    } else if (openButton.dataset.overviewOpen === "settings") {
+      void switchProjectTab("settings");
     }
     return;
   }
@@ -5257,6 +5292,7 @@ function handleOverviewClick(event) {
     if (action === "wordSettings") openWordSettingsModal();
     else if (action === "structure") void switchProjectTab("structure");
     else if (action === "writing") void switchProjectTab("writing");
+    else if (action === "settings") void switchProjectTab("settings");
     else if (action === "continuity") {
       const firstChapter = state.chapters[0];
       if (firstChapter) {
@@ -5781,6 +5817,585 @@ async function handleStructureClick(event) {
   }
 }
 
+const SETTING_CATEGORY_META = {
+  character: {
+    label: "人物",
+    rolePlaceholder: "主角 / 配角 / 反派 / 关键人物",
+    statuses: { active: "在场", inactive: "退场", dead: "死亡", missing: "失踪", unknown: "未知" },
+  },
+  faction: {
+    label: "势力",
+    rolePlaceholder: "官方机构 / 敌方阵营 / 家族 / 组织",
+    statuses: { active: "活跃", inactive: "蛰伏", destroyed: "覆灭", hidden: "隐秘", unknown: "未知" },
+  },
+  location: {
+    label: "地点",
+    rolePlaceholder: "核心地点 / 城市 / 建筑 / 秘境",
+    statuses: { active: "正常", destroyed: "毁坏", sealed: "封闭", hidden: "隐秘", unknown: "未知" },
+  },
+  item: {
+    label: "物品",
+    rolePlaceholder: "关键道具 / 武器 / 信物 / 线索",
+    statuses: { active: "完好/持有", lost: "遗失", destroyed: "毁坏", sealed: "封印", unknown: "未知" },
+  },
+  world: {
+    label: "世界观",
+    rolePlaceholder: "世界规则 / 力量体系 / 历史 / 地理",
+    statuses: { active: "生效", hidden: "隐秘", broken: "失效", unknown: "未知" },
+  },
+};
+const SETTING_CATEGORY_ORDER = ["character", "faction", "location", "item", "world"];
+const RELATION_STATUS_TEXT = { active: "正常", secret: "隐藏", broken: "已破裂" };
+
+function settingCategoryMeta(category) {
+  return SETTING_CATEGORY_META[category] || { label: category || "设定", rolePlaceholder: "身份 / 定位", statuses: { active: "正常" } };
+}
+
+function settingStatusText(category, status) {
+  const meta = settingCategoryMeta(category);
+  return meta.statuses[status] || status || "未知";
+}
+
+function splitSettingTags(text) {
+  const result = [];
+  const seen = new Set();
+  String(text || "")
+    .split(/[,，、;；\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .forEach((item) => {
+      if (!seen.has(item)) {
+        seen.add(item);
+        result.push(item.slice(0, 40));
+      }
+    });
+  return result.slice(0, 20);
+}
+
+async function loadSettingsLibrary() {
+  if (!state.currentProject) return;
+  if (!state.settingsLibrary) {
+    $("settingsEntryList").innerHTML = '<p class="hint ov-empty-hint">正在加载设定资料…</p>';
+  }
+  try {
+    const data = await request(`/api/projects/${state.currentProject.id}/settings-library`);
+    if (!state.currentProject) return;
+    state.settingsLibrary = data;
+    renderSettingsLibrary();
+  } catch (error) {
+    $("settingsSummary").textContent = `设定资料加载失败：${error.message || "请稍后重试"}`;
+    $("settingsEntryList").innerHTML = `<p class="hint ov-empty-hint">${escapeHtml(error.message || "加载失败")}</p>`;
+  }
+}
+
+function renderSettingsLibrary() {
+  const data = state.settingsLibrary;
+  if (!data) return;
+  const counts = data.counts || {};
+  const entries = data.entries || [];
+  const relationships = data.relationships || [];
+  $("settingsSummary").textContent =
+    `共 ${counts.total || 0} 条设定 · 人物 ${counts.character || 0} · 势力 ${counts.faction || 0} · 地点 ${counts.location || 0} · 物品 ${counts.item || 0} · 世界观 ${counts.world || 0} · 关系 ${counts.relationship || 0} 条。生成蓝图、正文、审稿时自动引用。`;
+  $("settingsStats").innerHTML = `
+    <span class="settings-stat-pill">本地保存</span>
+    <span class="settings-stat-pill">写蓝图/正文/审稿自动引用</span>
+    <span class="settings-stat-pill">当前预览上限 2400 字</span>`;
+
+  const filter = state.settingsFilter || "all";
+  document.querySelectorAll("[data-setting-filter]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.settingFilter === filter);
+  });
+
+  const keyword = (state.settingsSearch || "").trim().toLowerCase();
+  const entryList = $("settingsEntryList");
+  const relationsSection = $("settingsRelationsSection");
+  const showRelationsOnly = filter === "relations";
+  entryList.classList.toggle("hidden", showRelationsOnly);
+  relationsSection.classList.toggle("hidden", filter !== "all" && filter !== "relations");
+
+  if (!showRelationsOnly) {
+    const filtered = entries.filter((entry) => {
+      if (filter !== "all" && entry.category !== filter) return false;
+      if (!keyword) return true;
+      const haystack = [
+        entry.name,
+        entry.role,
+        entry.summary,
+        entry.details,
+        (entry.tags || []).join(" "),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(keyword);
+    });
+    if (!filtered.length) {
+      const label = filter === "all" ? "设定资料" : settingCategoryMeta(filter).label;
+      const emptyText = keyword
+        ? `没有找到包含“${escapeHtml(state.settingsSearch.trim())}”的${escapeHtml(label)}。`
+        : filter === "all"
+          ? "还没有设定资料。先建主角和世界观，写蓝图、正文和审稿时就会自动引用。"
+          : `还没有${escapeHtml(label)}设定，点右上角“新增设定”开始建立。`;
+      entryList.innerHTML = `<div class="settings-empty"><p class="hint">${emptyText}</p><button class="secondary" type="button" data-setting-add-preset="${filter === "all" ? "character" : filter}">新增${filter === "all" ? "第一条设定" : escapeHtml(label)}</button></div>`;
+    } else {
+      entryList.innerHTML = filtered
+        .map((entry) => {
+          const meta = settingCategoryMeta(entry.category);
+          const summary = entry.summary || entry.details || "还没有填写说明";
+          const tagsHtml = (entry.tags || [])
+            .map((tag) => `<span class="setting-tag">${escapeHtml(tag)}</span>`)
+            .join("");
+          let chapterText = "未填登场章节";
+          if (entry.first_chapter_no && entry.last_chapter_no) {
+            chapterText = entry.first_chapter_no === entry.last_chapter_no
+              ? `第 ${entry.first_chapter_no} 章`
+              : `第 ${entry.first_chapter_no}–${entry.last_chapter_no} 章`;
+          } else if (entry.first_chapter_no) {
+            chapterText = `第 ${entry.first_chapter_no} 章起`;
+          }
+          return `
+            <button class="setting-card cat-border-${escapeHtml(entry.category)}" type="button" data-setting-open-id="${entry.id}">
+              <span class="setting-card-top">
+                <span class="setting-cat-badge cat-${escapeHtml(entry.category)}">${escapeHtml(meta.label)}</span>
+                <span class="setting-status">${escapeHtml(settingStatusText(entry.category, entry.status))}</span>
+              </span>
+              <strong class="setting-card-name">${escapeHtml(entry.name)}</strong>
+              ${entry.role ? `<span class="setting-card-role">${escapeHtml(entry.role)}</span>` : ""}
+              <span class="setting-card-summary">${escapeHtml(summary)}</span>
+              ${tagsHtml ? `<span class="setting-card-tags">${tagsHtml}</span>` : ""}
+              <span class="setting-card-foot">
+                <span>${escapeHtml(chapterText)}</span>
+                <span>${entry.relation_count ? `关系 ${entry.relation_count}` : "暂无关系"}</span>
+              </span>
+            </button>`;
+        })
+        .join("");
+    }
+  }
+
+  renderSettingsRelations(entries, relationships, keyword, filter === "relations");
+}
+
+function renderSettingsRelations(entries, relationships, keyword, relationsOnly) {
+  const entryMap = new Map(entries.map((entry) => [entry.id, entry]));
+  const filteredRelations = relationships.filter((rel) => {
+    if (!keyword) return true;
+    const haystack = [
+      rel.source_name,
+      rel.target_name,
+      rel.relation_type,
+      rel.description,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+  if (!relationships.length) {
+    $("settingsGraph").innerHTML =
+      '<div class="settings-graph-empty"><p class="hint">还没有关系。先建至少两个人物/势力，再点“新增关系”把他们连起来。</p></div>';
+    $("settingsRelationList").innerHTML = "";
+    return;
+  }
+
+  // 关系图：选取参与关系的节点，按连接数排序，最多展示 14 个。
+  const degree = new Map();
+  relationships.forEach((rel) => {
+    degree.set(rel.source_id, (degree.get(rel.source_id) || 0) + 1);
+    degree.set(rel.target_id, (degree.get(rel.target_id) || 0) + 1);
+  });
+  const allNodes = [...degree.keys()]
+    .map((id) => entryMap.get(id))
+    .filter(Boolean)
+    .sort((a, b) => (degree.get(b.id) || 0) - (degree.get(a.id) || 0));
+  const nodes = allNodes.slice(0, 14);
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const graphEdges = relationships.filter(
+    (rel) => nodeIds.has(rel.source_id) && nodeIds.has(rel.target_id)
+  );
+  const width = 800;
+  const height = 360;
+  const cx = width / 2;
+  const cy = height / 2;
+  const positions = new Map();
+  if (nodes.length === 1) {
+    positions.set(nodes[0].id, { x: cx, y: cy });
+  } else if (nodes.length === 2) {
+    positions.set(nodes[0].id, { x: cx - 180, y: cy });
+    positions.set(nodes[1].id, { x: cx + 180, y: cy });
+  } else {
+    const rx = Math.min(315, 190 + nodes.length * 8);
+    const ry = 128;
+    nodes.forEach((node, index) => {
+      const angle = -Math.PI / 2 + (index * 2 * Math.PI) / nodes.length;
+      positions.set(node.id, { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) });
+    });
+  }
+  const colorVars = {
+    character: "#9c3d26",
+    faction: "#3c5578",
+    location: "#2e7d52",
+    item: "#92620f",
+    world: "#6c5b9e",
+  };
+  const edgesSvg = graphEdges
+    .map((rel) => {
+      const a = positions.get(rel.source_id);
+      const b = positions.get(rel.target_id);
+      if (!a || !b) return "";
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const broken = rel.status === "broken";
+      return `
+        <line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"
+          class="settings-graph-edge ${broken ? "broken" : ""}" marker-end="url(#relationArrow)" />
+        <text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" class="settings-graph-edge-label">${escapeHtml(rel.relation_type)}</text>`;
+    })
+    .join("");
+  const nodesSvg = nodes
+    .map((node) => {
+      const pos = positions.get(node.id);
+      if (!pos) return "";
+      const shortName = node.name.length > 6 ? `${node.name.slice(0, 6)}…` : node.name;
+      const fill = colorVars[node.category] || "#7d7666";
+      return `
+        <g class="settings-graph-node">
+          <title>${escapeHtml(`[${settingCategoryMeta(node.category).label}] ${node.name} · ${settingStatusText(node.category, node.status)}`)}</title>
+          <circle cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="25" fill="${fill}" />
+          <text x="${pos.x.toFixed(1)}" y="${(pos.y + 42).toFixed(1)}" class="settings-graph-node-label">${escapeHtml(shortName)}</text>
+          <text x="${pos.x.toFixed(1)}" y="${(pos.y + 5).toFixed(1)}" class="settings-graph-node-initial">${escapeHtml(node.name.slice(0, 1))}</text>
+        </g>`;
+    })
+    .join("");
+  const truncatedNote =
+    allNodes.length > nodes.length
+      ? `<p class="hint settings-graph-note">关系图优先展示连接最多的 ${nodes.length} 个节点，共 ${allNodes.length} 个；下方列表包含全部关系。</p>`
+      : "";
+  $("settingsGraph").innerHTML = `
+    <svg class="settings-graph-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="人物与势力关系图">
+      <defs>
+        <marker id="relationArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#b8ae9c"></path>
+        </marker>
+      </defs>
+      ${edgesSvg}
+      ${nodesSvg}
+    </svg>
+    ${truncatedNote}`;
+
+  if (!filteredRelations.length) {
+    $("settingsRelationList").innerHTML = '<p class="hint ov-empty-hint">没有匹配当前搜索词的关系。</p>';
+    return;
+  }
+  $("settingsRelationList").innerHTML = filteredRelations
+    .map((rel) => {
+      const sourceMeta = settingCategoryMeta(rel.source_category);
+      const targetMeta = settingCategoryMeta(rel.target_category);
+      return `
+        <div class="setting-relation-row ${relationsOnly ? "" : ""}" data-relation-open-id="${rel.id}">
+          <div class="setting-relation-main">
+            <span class="setting-cat-badge cat-${escapeHtml(rel.source_category || "")}">${escapeHtml(sourceMeta.label)}</span>
+            <strong>${escapeHtml(rel.source_name)}</strong>
+            <span class="setting-relation-arrow">—[${escapeHtml(rel.relation_type)}]→</span>
+            <span class="setting-cat-badge cat-${escapeHtml(rel.target_category || "")}">${escapeHtml(targetMeta.label)}</span>
+            <strong>${escapeHtml(rel.target_name)}</strong>
+            <span class="relation-status status-${escapeHtml(rel.status)}">${escapeHtml(RELATION_STATUS_TEXT[rel.status] || rel.status)}</span>
+          </div>
+          ${rel.description ? `<p class="hint">${escapeHtml(rel.description)}</p>` : ""}
+          <button class="ghost setting-relation-edit" type="button" data-relation-open-id="${rel.id}">编辑关系</button>
+        </div>`;
+    })
+    .join("");
+}
+
+function updateSettingCategoryUI(preserveStatus = false) {
+  const category = $("settingCategorySelect").value;
+  const meta = settingCategoryMeta(category);
+  $("settingRoleInput").placeholder = meta.rolePlaceholder;
+  const statusSelect = $("settingStatusSelect");
+  const previousStatus = preserveStatus ? statusSelect.value : "active";
+  statusSelect.innerHTML = Object.entries(meta.statuses)
+    .map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`)
+    .join("");
+  statusSelect.value = meta.statuses[previousStatus] ? previousStatus : "active";
+}
+
+function openSettingEntryModal(entryId = "", presetCategory = "character") {
+  if (!state.currentProject) return;
+  const entries = state.settingsLibrary?.entries || [];
+  const entry = entryId ? entries.find((item) => item.id === entryId) : null;
+  state.editingSettingId = entry ? entry.id : "";
+  const category = entry?.category || (SETTING_CATEGORY_META[presetCategory] ? presetCategory : "character");
+  $("settingEntryModalTitle").textContent = entry ? `编辑设定 · ${entry.name}` : "新增设定";
+  $("settingCategorySelect").value = category;
+  updateSettingCategoryUI(true);
+  $("settingStatusSelect").value = entry?.status && settingCategoryMeta(category).statuses[entry.status] ? entry.status : "active";
+  $("settingNameInput").value = entry?.name || "";
+  $("settingRoleInput").value = entry?.role || "";
+  $("settingSummaryInput").value = entry?.summary || "";
+  $("settingTagsInput").value = (entry?.tags || []).join(", ");
+  $("settingFirstChapterInput").value = entry?.first_chapter_no || "";
+  $("settingLastChapterInput").value = entry?.last_chapter_no || "";
+  $("settingDetailsInput").value = entry?.details || "";
+  $("deleteSettingBtn").style.display = entry ? "" : "none";
+  $("saveSettingEntryBtn").textContent = entry ? "保存修改" : "保存设定";
+  $("settingEntryHint").textContent = "";
+  $("settingEntryHint").style.color = "";
+  $("settingEntryModal").classList.remove("hidden");
+  $("settingNameInput").focus();
+}
+
+function closeSettingEntryModal() {
+  $("settingEntryModal").classList.add("hidden");
+  $("settingEntryHint").textContent = "";
+  state.editingSettingId = "";
+}
+
+async function refreshAfterSettingsChange() {
+  const tasks = [loadSettingsLibrary()];
+  if (state.projectOverview) tasks.push(loadProjectOverview({ silent: true }));
+  await Promise.allSettled(tasks);
+}
+
+async function saveSettingEntry() {
+  if (!state.currentProject) return;
+  const category = $("settingCategorySelect").value;
+  const name = $("settingNameInput").value.trim();
+  if (!name) {
+    $("settingEntryHint").textContent = "设定名称不能为空。";
+    $("settingEntryHint").style.color = "#b91c1c";
+    return;
+  }
+  const firstResult = parseOptionalPositiveInt($("settingFirstChapterInput").value, { min: 1, max: 10000, label: "首次登场章节" });
+  if (firstResult.error) {
+    $("settingEntryHint").textContent = firstResult.error;
+    $("settingEntryHint").style.color = "#b91c1c";
+    return;
+  }
+  const lastResult = parseOptionalPositiveInt($("settingLastChapterInput").value, { min: 1, max: 10000, label: "退场章节" });
+  if (lastResult.error) {
+    $("settingEntryHint").textContent = lastResult.error;
+    $("settingEntryHint").style.color = "#b91c1c";
+    return;
+  }
+  if (firstResult.value && lastResult.value && firstResult.value > lastResult.value) {
+    $("settingEntryHint").textContent = "首次登场章节不能晚于退场章节。";
+    $("settingEntryHint").style.color = "#b91c1c";
+    return;
+  }
+  const body = {
+    category,
+    name,
+    role: $("settingRoleInput").value.trim() || null,
+    status: $("settingStatusSelect").value || "active",
+    summary: $("settingSummaryInput").value.trim() || null,
+    details: $("settingDetailsInput").value.trim() || null,
+    tags: splitSettingTags($("settingTagsInput").value),
+    first_chapter_no: firstResult.value,
+    last_chapter_no: lastResult.value,
+  };
+  const button = $("saveSettingEntryBtn");
+  button.disabled = true;
+  $("settingEntryHint").textContent = "正在保存…";
+  $("settingEntryHint").style.color = "";
+  try {
+    if (state.editingSettingId) {
+      await request(`/api/settings-library/entries/${state.editingSettingId}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    } else {
+      await request(`/api/projects/${state.currentProject.id}/settings-library/entries`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    }
+    closeSettingEntryModal();
+    await refreshAfterSettingsChange();
+  } catch (error) {
+    $("settingEntryHint").textContent = error.message || "保存失败。";
+    $("settingEntryHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteSettingEntry() {
+  if (!state.currentProject || !state.editingSettingId) return;
+  const entry = (state.settingsLibrary?.entries || []).find((item) => item.id === state.editingSettingId);
+  if (!entry) return;
+  if (!window.confirm(`确定删除设定「${entry.name}」吗？和它相关的人物关系也会一起删除，不可恢复。`)) return;
+  const button = $("deleteSettingBtn");
+  button.disabled = true;
+  try {
+    await request(`/api/settings-library/entries/${entry.id}`, { method: "DELETE" });
+    closeSettingEntryModal();
+    await refreshAfterSettingsChange();
+  } catch (error) {
+    $("settingEntryHint").textContent = error.message || "删除失败。";
+    $("settingEntryHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openRelationshipModal(relationshipId = "") {
+  if (!state.currentProject) return;
+  const entries = state.settingsLibrary?.entries || [];
+  if (entries.length < 2) {
+    window.alert("至少需要建立两个设定条目（例如两个人物），才能建立关系。");
+    return;
+  }
+  state.editingRelationshipId = relationshipId || "";
+  const relationship = relationshipId
+    ? (state.settingsLibrary?.relationships || []).find((item) => item.id === relationshipId)
+    : null;
+  const ordered = [...entries].sort((a, b) => {
+    const rank = { character: 0, faction: 1, location: 2, item: 3, world: 4 };
+    return (rank[a.category] ?? 9) - (rank[b.category] ?? 9) || a.name.localeCompare(b.name, "zh");
+  });
+  const options = ordered
+    .map((entry) => `<option value="${entry.id}">${escapeHtml(entry.name)}（${escapeHtml(settingCategoryMeta(entry.category).label)}）</option>`)
+    .join("");
+  $("relationshipSourceSelect").innerHTML = options;
+  $("relationshipTargetSelect").innerHTML = options;
+  if (relationship) {
+    $("relationshipModalTitle").textContent = "编辑关系";
+    $("relationshipSourceSelect").value = relationship.source_id;
+    $("relationshipTargetSelect").value = relationship.target_id;
+    const typeSelect = $("relationshipTypeSelect");
+    if (![...typeSelect.options].some((option) => option.value === relationship.relation_type)) {
+      const option = document.createElement("option");
+      option.value = relationship.relation_type;
+      option.textContent = relationship.relation_type;
+      typeSelect.appendChild(option);
+    }
+    typeSelect.value = relationship.relation_type;
+    $("relationshipStatusSelect").value = relationship.status || "active";
+    $("relationshipDescriptionInput").value = relationship.description || "";
+    $("deleteRelationshipBtn").style.display = "";
+    $("saveRelationshipBtn").textContent = "保存修改";
+  } else {
+    $("relationshipModalTitle").textContent = "新增关系";
+    $("relationshipSourceSelect").value = ordered[0]?.id || "";
+    $("relationshipTargetSelect").value = ordered[1]?.id || "";
+    $("relationshipTypeSelect").value = "亲属";
+    $("relationshipStatusSelect").value = "active";
+    $("relationshipDescriptionInput").value = "";
+    $("deleteRelationshipBtn").style.display = "none";
+    $("saveRelationshipBtn").textContent = "保存关系";
+  }
+  $("relationshipHint").textContent = "";
+  $("relationshipHint").style.color = "";
+  $("relationshipModal").classList.remove("hidden");
+}
+
+function closeRelationshipModal() {
+  $("relationshipModal").classList.add("hidden");
+  $("relationshipHint").textContent = "";
+  state.editingRelationshipId = "";
+}
+
+async function saveRelationship() {
+  if (!state.currentProject) return;
+  const sourceId = $("relationshipSourceSelect").value;
+  const targetId = $("relationshipTargetSelect").value;
+  const relationType = $("relationshipTypeSelect").value;
+  if (!relationType) {
+    $("relationshipHint").textContent = "请选择关系类型（例如亲属、盟友、敌对、所属、关联）。";
+    $("relationshipHint").style.color = "#b91c1c";
+    return;
+  }
+  if (!sourceId || !targetId) {
+    $("relationshipHint").textContent = "请选择关系两端的设定。";
+    $("relationshipHint").style.color = "#b91c1c";
+    return;
+  }
+  if (sourceId === targetId) {
+    $("relationshipHint").textContent = "关系的两端不能是同一个设定。";
+    $("relationshipHint").style.color = "#b91c1c";
+    return;
+  }
+  const body = {
+    source_id: sourceId,
+    target_id: targetId,
+    relation_type: relationType,
+    status: $("relationshipStatusSelect").value || "active",
+    description: $("relationshipDescriptionInput").value.trim() || null,
+  };
+  const button = $("saveRelationshipBtn");
+  button.disabled = true;
+  $("relationshipHint").textContent = "正在保存…";
+  $("relationshipHint").style.color = "";
+  try {
+    if (state.editingRelationshipId) {
+      await request(`/api/settings-library/relationships/${state.editingRelationshipId}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    } else {
+      await request(`/api/projects/${state.currentProject.id}/settings-library/relationships`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    }
+    closeRelationshipModal();
+    await refreshAfterSettingsChange();
+  } catch (error) {
+    $("relationshipHint").textContent = error.message || "保存失败。";
+    $("relationshipHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteRelationship() {
+  if (!state.currentProject || !state.editingRelationshipId) return;
+  if (!window.confirm("确定删除这条关系吗？删除后不可恢复。")) return;
+  const button = $("deleteRelationshipBtn");
+  button.disabled = true;
+  try {
+    await request(`/api/settings-library/relationships/${state.editingRelationshipId}`, { method: "DELETE" });
+    closeRelationshipModal();
+    await refreshAfterSettingsChange();
+  } catch (error) {
+    $("relationshipHint").textContent = error.message || "删除失败。";
+    $("relationshipHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openSettingsContextPreview() {
+  if (!state.currentProject) return;
+  $("settingsContextModal").classList.remove("hidden");
+  $("settingsContextMeta").textContent = "正在生成预览…";
+  $("settingsContextPreview").textContent = "";
+  const chapter = state.currentChapter || state.projectOverview?.next_chapter || state.chapters?.[0] || null;
+  const params = new URLSearchParams({ max_chars: "2400" });
+  if (chapter?.id) params.set("chapter_id", chapter.id);
+  try {
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/settings-library/context-preview?${params.toString()}`
+    );
+    const chapterLabel = chapter
+      ? `按「${chapter.chapter_no ? `第 ${chapter.chapter_no} 章 · ` : ""}${chapter.title || "当前章节"}」估算`
+      : "未绑定章节，按全部设定估算";
+    $("settingsContextMeta").textContent =
+      `${chapterLabel} · 约 ${data.char_count} 字 · 命中 ${data.entry_count}/${data.library_entry_count} 条设定 · ${data.relationship_count} 条关系` +
+      `${data.truncated ? " · 已达上限截断" : ""}`;
+    $("settingsContextPreview").textContent =
+      data.text || "还没有可注入的设定资料。先在“设定资料”里建立人物、世界观或关键地点。";
+  } catch (error) {
+    $("settingsContextMeta").textContent = `预览失败：${error.message || "请稍后重试"}`;
+    $("settingsContextPreview").textContent = "";
+  }
+}
+
+function closeSettingsContextModal() {
+  $("settingsContextModal").classList.add("hidden");
+}
+
 $("projectForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -5949,8 +6564,60 @@ window.addEventListener("beforeunload", () => {
 
 $("tabOverview").addEventListener("click", () => switchProjectTab("overview"));
 $("tabStructure").addEventListener("click", () => switchProjectTab("structure"));
+$("tabSettings").addEventListener("click", () => switchProjectTab("settings"));
 $("tabOutline").addEventListener("click", () => switchProjectTab("outline"));
 $("tabWriting").addEventListener("click", () => switchProjectTab("writing"));
+$("addSettingBtn").addEventListener("click", () => {
+  const preset = SETTING_CATEGORY_ORDER.includes(state.settingsFilter) ? state.settingsFilter : "character";
+  openSettingEntryModal("", preset);
+});
+$("addRelationshipBtn").addEventListener("click", () => openRelationshipModal(""));
+$("settingsRelationsAddBtn").addEventListener("click", () => openRelationshipModal(""));
+$("previewSettingsContextBtn").addEventListener("click", openSettingsContextPreview);
+$("settingsSearchInput").addEventListener("input", (event) => {
+  state.settingsSearch = event.target.value;
+  renderSettingsLibrary();
+});
+$("settingsCategoryFilters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-setting-filter]");
+  if (!button) return;
+  state.settingsFilter = button.dataset.settingFilter;
+  renderSettingsLibrary();
+});
+$("settingsEntryList").addEventListener("click", (event) => {
+  const presetButton = event.target.closest("[data-setting-add-preset]");
+  if (presetButton) {
+    const preset = presetButton.dataset.settingAddPreset;
+    openSettingEntryModal("", preset === "all" ? "character" : preset);
+    return;
+  }
+  const card = event.target.closest("[data-setting-open-id]");
+  if (card) openSettingEntryModal(card.dataset.settingOpenId);
+});
+$("settingsRelationList").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-relation-open-id]");
+  if (row) openRelationshipModal(row.dataset.relationOpenId);
+});
+$("closeSettingEntryBtn").addEventListener("click", closeSettingEntryModal);
+$("cancelSettingEntryBtn").addEventListener("click", closeSettingEntryModal);
+$("saveSettingEntryBtn").addEventListener("click", saveSettingEntry);
+$("deleteSettingBtn").addEventListener("click", deleteSettingEntry);
+$("settingCategorySelect").addEventListener("change", () => updateSettingCategoryUI(false));
+$("settingEntryModal").addEventListener("click", (event) => {
+  if (event.target === $("settingEntryModal")) closeSettingEntryModal();
+});
+$("closeRelationshipModalBtn").addEventListener("click", closeRelationshipModal);
+$("cancelRelationshipBtn").addEventListener("click", closeRelationshipModal);
+$("saveRelationshipBtn").addEventListener("click", saveRelationship);
+$("deleteRelationshipBtn").addEventListener("click", deleteRelationship);
+$("relationshipModal").addEventListener("click", (event) => {
+  if (event.target === $("relationshipModal")) closeRelationshipModal();
+});
+$("closeSettingsContextBtn").addEventListener("click", closeSettingsContextModal);
+$("closeSettingsContextBtnBottom").addEventListener("click", closeSettingsContextModal);
+$("settingsContextModal").addEventListener("click", (event) => {
+  if (event.target === $("settingsContextModal")) closeSettingsContextModal();
+});
 $("overviewContinueBtn").addEventListener("click", () => {
   const next = state.projectOverview?.next_chapter;
   if (next?.id) void openChapterFromOverview(next.id);

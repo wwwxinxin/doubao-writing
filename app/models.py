@@ -155,6 +155,38 @@ class FactEvent(SQLModel, table=True):
     confirmed_at: datetime | None = None
 
 
+class SettingEntry(SQLModel, table=True):
+    __tablename__ = "setting_entries"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    category: str = Field(index=True)  # character / faction / location / item / world
+    name: str
+    role: str | None = None
+    status: str = Field(default="active", index=True)
+    summary: str | None = None
+    details: str | None = None
+    tags_json: str = Field(default="[]")
+    first_chapter_no: int | None = None
+    last_chapter_no: int | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SettingRelationship(SQLModel, table=True):
+    __tablename__ = "setting_relationships"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    source_id: str = Field(index=True)
+    target_id: str = Field(index=True)
+    relation_type: str
+    description: str | None = None
+    status: str = Field(default="active")
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ReverseAnalysisReport(SQLModel, table=True):
     __tablename__ = "reverse_analysis_reports"
 

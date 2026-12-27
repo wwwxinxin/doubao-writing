@@ -8,6 +8,7 @@ from typing import Any
 from sqlmodel import Session, desc, select
 
 from app.models import Chapter, ChapterVersion, FactEvent
+from app.services import setting_service
 from app.services.review_service import get_latest_content_version
 
 FACT_TYPES = {"fact", "state_change"}
@@ -913,6 +914,12 @@ def build_continuity_bundle(
         ]
     )
     query_terms = _query_terms(query_text)
+    settings_section = setting_service.build_settings_context(
+        session,
+        project_id,
+        chapter,
+        max_chars=min(2400, max(700, max_chars // 3)),
+    )
 
     overview = build_continuity_overview(
         session,
@@ -983,7 +990,10 @@ def build_continuity_bundle(
     )
     history_lines = history["lines"]
 
-    content_budget = max(500, max_chars - len(previous_context or "") - 260)
+    content_budget = max(
+        400,
+        max_chars - len(previous_context or "") - len(settings_section or "") - 260,
+    )
     weighted_sections = [
         ("history", history_lines, 0.28, 380),
         ("entity", entity_lines, 0.42, 520),
@@ -1003,6 +1013,8 @@ def build_continuity_bundle(
     sections: list[str] = []
     if previous_context:
         sections.append(previous_context)
+    if settings_section:
+        sections.append(settings_section)
     if history_text:
         sections.append("相关历史正文片段：\n" + history_text)
     if entity_text:
@@ -1023,6 +1035,8 @@ def build_continuity_bundle(
         ),
         "recent_recap_included": recent_recap_count,
         "recent_recap_chars": len(recent_recaps or ""),
+        "settings_included": bool(settings_section),
+        "settings_chars": len(settings_section),
         "history_scanned_chapters": history["scanned_chapters"],
         "history_candidates": history["candidates"],
         "history_included": history_included,

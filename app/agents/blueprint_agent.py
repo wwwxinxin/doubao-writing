@@ -4,7 +4,7 @@ from typing import Any
 
 from app.models import Chapter, Project
 
-BLUEPRINT_PROMPT_VERSION = "blueprint_v1"
+BLUEPRINT_PROMPT_VERSION = "blueprint_v2"
 
 
 def _value(value: Any, default: str = "待补充") -> str:
@@ -29,17 +29,23 @@ class BlueprintAgent:
         chapter: Chapter,
         l1_markdown: str,
         l2_markdown: str,
+        setting_context: str = "",
     ) -> list[dict[str, str]]:
         system = """你是长篇小说单章施工蓝图架构师。
 请根据已批准的 L1、L2、章节规划和当前章节信息，生成可直接交给正文模型执行的章节蓝图。
 只输出 JSON，不要输出 Markdown 代码块或解释。
 蓝图必须约束本章目标、场景、冲突、人物变化、伏笔操作、章末钩子和禁止偏离项；不要直接写完整正文。"""
 
+        setting_block = (
+            f"设定资料库（必须遵守，不得改写人物状态、关系与世界观规则）：\n{setting_context}\n\n"
+            if setting_context.strip()
+            else ""
+        )
         user = f"""项目：{project.title}
 题材：{project.genre or '未指定'}
 风格：{project.style_guide or '未指定'}
 
-L1 总纲：
+{setting_block}L1 总纲：
 {l1_markdown}
 
 L2 卷纲：

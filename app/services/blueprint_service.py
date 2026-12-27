@@ -13,7 +13,7 @@ from app.agents.outline_agent import OutlineAgent, OutlineParseError
 from app.database import engine
 from app.llm.gateway import llm_gateway
 from app.models import Chapter, ChapterVersion, Job, Outline, Project
-from app.services import job_service
+from app.services import job_service, setting_service
 from app.services.trace_service import record_model_trace
 
 
@@ -135,11 +135,15 @@ def run_blueprint_job(job_id: str) -> None:
             job_service.mark_failed(session, job, error, "OUTLINE_NOT_APPROVED")
             return
 
+        setting_context = setting_service.build_settings_context(
+            session, project.id, chapter, max_chars=2200
+        )
         messages = BlueprintAgent.build_messages(
             project=project,
             chapter=chapter,
             l1_markdown=l1.content_md or "",
             l2_markdown=l2.content_md or "",
+            setting_context=setting_context,
         )
 
         job_service.mark_progress(session, job, 35, "模型正在生成施工蓝图")

@@ -9,7 +9,17 @@ from sqlmodel import Session
 
 from app.config import RESOURCE_DIR, settings
 from app.database import engine, init_db
-from app.routers import chapters, facts, jobs, model, outlines, projects, structure, traces
+from app.routers import (
+    chapters,
+    facts,
+    jobs,
+    model,
+    outlines,
+    projects,
+    settings_library,
+    structure,
+    traces,
+)
 from app.services import job_service
 
 FRONTEND_DIR = RESOURCE_DIR / "frontend"
@@ -41,6 +51,7 @@ app.add_middleware(
 
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(structure.router, prefix="/api", tags=["structure"])
+app.include_router(settings_library.router, prefix="/api", tags=["settings-library"])
 app.include_router(chapters.router, prefix="/api/chapters", tags=["chapters"])
 app.include_router(facts.router, prefix="/api", tags=["facts"])
 app.include_router(outlines.router, prefix="/api/outlines", tags=["outlines"])

@@ -18,6 +18,8 @@ from app.models import (
     Outline,
     Project,
     ReverseAnalysisReport,
+    SettingEntry,
+    SettingRelationship,
     Volume,
 )
 from app.services.fact_service import build_continuity_overview
@@ -118,6 +120,16 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(ReverseAnalysisReport.project_id == project.id)
         .order_by(ReverseAnalysisReport.created_at.asc())
     ).all()
+    setting_entries = session.exec(
+        select(SettingEntry)
+        .where(SettingEntry.project_id == project.id)
+        .order_by(SettingEntry.created_at.asc())
+    ).all()
+    setting_relationships = session.exec(
+        select(SettingRelationship)
+        .where(SettingRelationship.project_id == project.id)
+        .order_by(SettingRelationship.created_at.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -125,6 +137,8 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "project": project.model_dump(mode="json"),
         "volumes": _jsonable_rows(volumes),
+        "setting_entries": _jsonable_rows(setting_entries),
+        "setting_relationships": _jsonable_rows(setting_relationships),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),
