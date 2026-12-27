@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import httpx
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
@@ -21,6 +23,7 @@ class ModelConfigUpdate(BaseModel):
     base_url: str = Field(min_length=8, max_length=500)
     model: str = Field(min_length=1, max_length=200)
     timeout: int = Field(default=120, ge=5, le=600)
+    reasoning_effort: Literal["", "minimal", "low", "medium", "high"] | None = None
 
     @field_validator("api_key", "base_url", "model")
     @classmethod
@@ -58,6 +61,7 @@ def update_model_config(payload: ModelConfigUpdate):
             base_url=payload.base_url,
             model=payload.model,
             timeout=payload.timeout,
+            reasoning_effort=payload.reasoning_effort,
         )
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"写入 .env 失败：{exc}") from exc

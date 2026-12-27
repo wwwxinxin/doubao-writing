@@ -9,7 +9,7 @@ from sqlmodel import Session
 
 from app.config import RESOURCE_DIR, settings
 from app.database import engine, init_db
-from app.routers import chapters, facts, jobs, model, outlines, projects
+from app.routers import chapters, facts, jobs, model, outlines, projects, traces
 from app.services import job_service
 
 FRONTEND_DIR = RESOURCE_DIR / "frontend"
@@ -45,6 +45,7 @@ app.include_router(facts.router, prefix="/api", tags=["facts"])
 app.include_router(outlines.router, prefix="/api/outlines", tags=["outlines"])
 app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
 app.include_router(model.router, prefix="/api/model", tags=["model"])
+app.include_router(traces.router, prefix="/api", tags=["traces"])
 
 
 @app.get("/api/health")

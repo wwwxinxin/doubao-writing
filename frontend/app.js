@@ -66,6 +66,13 @@ const state = {
   reverseAnalysisReportId: "",
   reverseAnalysisTitle: "",
   reverseAnalysisReports: [],
+  reviews: [],
+  selectedReviewId: "",
+  projectFacts: [],
+  projectJobs: [],
+  expandedProjectJobIds: [],
+  modelTraces: [],
+  modelTracesSummary: null,
 };
 
 let blueprintPollTimer = null;
@@ -340,6 +347,7 @@ async function openModelSettings() {
     $("modelBaseUrlInput").value = config.base_url || "";
     $("modelNameInput").value = config.model || "";
     $("modelTimeoutInput").value = config.timeout || 120;
+    $("modelReasoningEffortInput").value = config.reasoning_effort || "";
     $("modelApiKeyInput").placeholder = config.has_api_key
       ? `已保存 ${config.api_key_masked || ""}；留空表示不修改`
       : "请输入 API Key";
@@ -349,6 +357,7 @@ async function openModelSettings() {
       base_url: "Base URL",
       model: "模型名",
       timeout: "超时时间",
+      reasoning_effort: "推理力度",
     };
     const overridden = Object.entries(config.env_overrides || {})
       .filter(([, active]) => active)
@@ -373,6 +382,7 @@ async function saveModelConfig({ andTest = false } = {}) {
   const model = $("modelNameInput").value.trim();
   const apiKey = $("modelApiKeyInput").value.trim();
   const timeout = Number($("modelTimeoutInput").value);
+  const reasoningEffort = $("modelReasoningEffortInput").value || "";
 
   if (!baseUrl || !/^https?:\/\//.test(baseUrl)) {
     setModelConfigHint("Base URL 必须以 http:// 或 https:// 开头。", "error");
@@ -387,7 +397,7 @@ async function saveModelConfig({ andTest = false } = {}) {
     return;
   }
 
-  const payload = { base_url: baseUrl, model, timeout };
+  const payload = { base_url: baseUrl, model, timeout, reasoning_effort: reasoningEffort };
   if (apiKey) payload.api_key = apiKey;
 
   const saveButton = $("saveModelConfigBtn");
@@ -998,6 +1008,8 @@ async function selectProject(projectId) {
   state.blueprintNotice = "";
   state.draftStreaming = false;
   state.review = null;
+  state.reviews = [];
+  state.selectedReviewId = "";
   state.reviewLoading = false;
   state.fixStreaming = false;
   state.generationStopping = false;
@@ -1016,10 +1028,7 @@ async function selectProject(projectId) {
 
   $("emptyState").classList.add("hidden");
   $("chapterWorkspace").classList.remove("hidden");
-  $("currentProjectName").textContent = state.currentProject.title;
-  $("currentProjectMeta").textContent =
-    [state.currentProject.genre, state.currentProject.logline].filter(Boolean).join(" · ") ||
-    "暂无题材和简介";
+  updateProjectHeader();
 
   switchTab("outline");
   updateOutlineLevelUI();
@@ -2060,6 +2069,8 @@ async function selectChapter(chapterId) {
   state.blueprintNotice = "";
   state.draftStreaming = false;
   state.review = null;
+  state.reviews = [];
+  state.selectedReviewId = "";
   state.reviewLoading = false;
   state.fixStreaming = false;
   state.generationStopping = false;
@@ -2406,6 +2417,8 @@ function resetBlueprintUI() {
   state.blueprintNotice = "";
   state.draftStreaming = false;
   state.review = null;
+  state.reviews = [];
+  state.selectedReviewId = "";
   state.reviewLoading = false;
   state.fixStreaming = false;
   state.generationStopping = false;
@@ -3255,8 +3268,7 @@ function handleAutoFixStreamEvent(chapterId, editor) {
           : "正在进行第 1 轮审稿…"
       );
     } else if (event === "review") {
-      state.review = data;
-      renderReview();
+      syncReviewHistory(data);
     } else if (event === "fix_start") {
       clearEditorRecovery(chapterId);
       editor.value = "";
@@ -3314,8 +3326,7 @@ async function finalizeAutoFixStream(finalData, chapterId) {
         : "success"
   );
   if (finalData.review) {
-    state.review = finalData.review;
-    renderReview();
+    syncReviewHistory(finalData.review);
   }
   if (finalData.version_no) {
     clearEditorRecovery(chapterId);
@@ -3437,10 +3448,14 @@ const REVIEW_SEVERITY_TEXT = {
 
 function resetReviewUI() {
   state.review = null;
+  state.reviews = [];
+  state.selectedReviewId = "";
   state.reviewLoading = false;
   state.fixStreaming = false;
   state.generationStopping = false;
   $("reviewSummary").textContent = "尚未审稿";
+  $("reviewHistoryWrap").classList.add("hidden");
+  $("reviewHistorySelect").innerHTML = "";
   $("reviewPanel").classList.add("hidden");
   $("reviewIssues").innerHTML = "";
   $("reviewConfigPanel").classList.add("hidden");
@@ -3470,10 +3485,12 @@ function updateReviewButtons() {
   $("fixDraftBtn").textContent = state.fixStreaming ? "修复生成中…" : "按意见修复";
   $("autoFixDraftBtn").disabled =
     !hasDraft || !blueprintApproved || busy || chapterLocked;
+  const fixRounds = $("autoFixRounds")?.value || "2";
   $("autoFixScope").disabled = busy;
+  if ($("autoFixRounds")) $("autoFixRounds").disabled = busy;
   $("autoFixDraftBtn").textContent = state.fixStreaming
     ? "自动审稿修复中…"
-    : "自动审稿修复（最多2轮）";
+    : `自动审稿修复（最多${fixRounds}轮）`;
 
   const generationActive = state.draftStreaming || state.fixStreaming;
   document.querySelectorAll(".stop-generation-btn").forEach((button) => {
@@ -3485,6 +3502,35 @@ function updateReviewButtons() {
   updateFactButton();
 }
 
+function renderReviewHistoryOptions() {
+  const wrap = $("reviewHistoryWrap");
+  const select = $("reviewHistorySelect");
+  if (!wrap || !select) return;
+  if (!state.reviews.length) {
+    wrap.classList.add("hidden");
+    select.innerHTML = "";
+    return;
+  }
+  wrap.classList.remove("hidden");
+  select.innerHTML = state.reviews
+    .map((review, index) => {
+      const passedText = review.passed ? "通过" : "建议修复";
+      const score = review.score ?? "-";
+      const timeText = formatDateTime(review.created_at);
+      return `<option value="${review.id}">${index === 0 ? "最新 · " : ""}第 ${review.round_no} 轮 · ${score} 分 · ${passedText}${timeText ? ` · ${escapeHtml(timeText)}` : ""}</option>`;
+    })
+    .join("");
+  if (state.review?.id) select.value = state.review.id;
+}
+
+function syncReviewHistory(review) {
+  if (!review || !review.id) return;
+  state.reviews = [review, ...state.reviews.filter((item) => item.id !== review.id)];
+  state.selectedReviewId = review.id;
+  state.review = review;
+  renderReview();
+}
+
 function renderReview() {
   if (!state.currentChapter) {
     resetReviewUI();
@@ -3492,6 +3538,7 @@ function renderReview() {
   }
 
   updateReviewButtons();
+  renderReviewHistoryOptions();
 
   if (state.reviewLoading) {
     $("reviewSummary").textContent = "正在检查蓝图符合度、连续性和文风…";
@@ -3542,9 +3589,16 @@ function renderReview() {
 async function loadReviews(chapterId) {
   try {
     const reviews = await request(`/api/chapters/${chapterId}/reviews`);
-    state.review = reviews[0] || null;
+    state.reviews = Array.isArray(reviews) ? reviews : [];
+    state.review =
+      state.reviews.find((item) => item.id === state.selectedReviewId) ||
+      state.reviews[0] ||
+      null;
+    if (state.review) state.selectedReviewId = state.review.id;
   } catch (error) {
+    state.reviews = [];
     state.review = null;
+    state.selectedReviewId = "";
   }
   renderReview();
 }
@@ -3721,20 +3775,17 @@ async function runReview() {
   renderReview();
 
   try {
-    state.review = await request(
+    const review = await request(
       `/api/chapters/${state.currentChapter.id}/review`,
       { method: "POST" }
     );
-    renderReview();
+    state.reviewLoading = false;
+    syncReviewHistory(review);
   } catch (error) {
     state.reviewLoading = false;
     renderReview();
     window.alert(error.message);
-    return;
   }
-
-  state.reviewLoading = false;
-  renderReview();
 }
 
 async function fixDraft(options = {}) {
@@ -3824,7 +3875,8 @@ async function runAutoFixLoop() {
   if (!state.currentChapter || state.fixStreaming) return;
   if (!ensureChapterWritable()) return;
   const fixScope = $("autoFixScope").value || "blocker_major";
-  if (!window.confirm("将自动执行“审稿 → 修复 → 复审”，最多修复 2 轮；每轮都会保存独立版本。确定继续吗？")) {
+  const maxFixRounds = Math.max(1, Math.min(5, Number($("autoFixRounds").value || 2)));
+  if (!window.confirm(`将自动执行“审稿 → 修复 → 复审”，最多修复 ${maxFixRounds} 轮；每轮都会保存独立版本。确定继续吗？`)) {
     return;
   }
 
@@ -3839,7 +3891,7 @@ async function runAutoFixLoop() {
 
   try {
     const response = await fetch(
-      `/api/chapters/${state.currentChapter.id}/auto-fix/stream?max_fix_rounds=2&fix_scope=${encodeURIComponent(fixScope)}`,
+      `/api/chapters/${state.currentChapter.id}/auto-fix/stream?max_fix_rounds=${maxFixRounds}&fix_scope=${encodeURIComponent(fixScope)}`,
       { method: "POST" }
     );
 
@@ -4405,6 +4457,424 @@ async function approveOutline() {
   }
 }
 
+
+/* ---------- 项目信息、全书事实、任务记录、模型调用记录 ---------- */
+
+function updateProjectHeader() {
+  if (!state.currentProject) return;
+  $("currentProjectName").textContent = state.currentProject.title;
+  $("currentProjectMeta").textContent =
+    [
+      state.currentProject.genre,
+      state.currentProject.sub_genre,
+      state.currentProject.logline,
+      state.currentProject.target_words
+        ? `目标 ${state.currentProject.target_words} 字`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "暂无题材和简介";
+}
+
+function openProjectEditModal() {
+  if (!state.currentProject) return;
+  const project = state.currentProject;
+  $("editProjectTitle").value = project.title || "";
+  $("editProjectGenre").value = project.genre || "";
+  $("editProjectSubGenre").value = project.sub_genre || "";
+  $("editProjectLogline").value = project.logline || "";
+  $("editProjectStyleGuide").value = project.style_guide || "";
+  $("editProjectTargetWords").value = project.target_words || "";
+  $("projectEditHint").textContent = "修改后会立即用于后续大纲、蓝图、正文和审稿。";
+  $("projectEditHint").style.color = "";
+  $("projectEditModal").classList.remove("hidden");
+  $("editProjectTitle").focus();
+}
+
+function closeProjectEditModal() {
+  $("projectEditModal").classList.add("hidden");
+}
+
+async function saveProjectEdit() {
+  if (!state.currentProject) return;
+  const title = $("editProjectTitle").value.trim();
+  if (!title) {
+    $("projectEditHint").textContent = "书名不能为空。";
+    $("projectEditHint").style.color = "#b91c1c";
+    return;
+  }
+  const rawTargetWords = $("editProjectTargetWords").value.trim();
+  let targetWords = null;
+  if (rawTargetWords) {
+    targetWords = Number(rawTargetWords);
+    if (!Number.isInteger(targetWords) || targetWords < 1) {
+      $("projectEditHint").textContent = "目标字数需为正整数，留空表示不设置。";
+      $("projectEditHint").style.color = "#b91c1c";
+      return;
+    }
+  }
+
+  const button = $("saveProjectEditBtn");
+  button.disabled = true;
+  $("projectEditHint").textContent = "正在保存…";
+  $("projectEditHint").style.color = "";
+  try {
+    const updated = await request(`/api/projects/${state.currentProject.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        title,
+        genre: $("editProjectGenre").value.trim() || null,
+        sub_genre: $("editProjectSubGenre").value.trim() || null,
+        logline: $("editProjectLogline").value.trim() || null,
+        style_guide: $("editProjectStyleGuide").value.trim() || null,
+        target_words: targetWords,
+      }),
+    });
+    state.currentProject = updated;
+    state.projects = state.projects.map((item) =>
+      item.id === updated.id ? updated : item
+    );
+    renderProjects();
+    updateProjectHeader();
+    closeProjectEditModal();
+  } catch (error) {
+    $("projectEditHint").textContent = error.message || "保存失败。";
+    $("projectEditHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function projectChapterText(chapterId) {
+  if (!chapterId) return "未绑定章节";
+  const chapter = (state.chapters || []).find((item) => item.id === chapterId);
+  return chapter
+    ? `第 ${chapter.chapter_no} 章 · ${chapter.title || "未命名"}`
+    : "未知章节";
+}
+
+const FACT_STATUS_TEXT = {
+  proposed: "待确认",
+  confirmed: "已确认",
+  rejected: "已忽略",
+};
+
+async function openProjectFactsModal() {
+  if (!state.currentProject) return;
+  $("projectFactsModal").classList.remove("hidden");
+  await loadProjectFacts();
+}
+
+function closeProjectFactsModal() {
+  $("projectFactsModal").classList.add("hidden");
+}
+
+async function loadProjectFacts() {
+  if (!state.currentProject) return;
+  const status = $("projectFactsStatusFilter").value;
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  $("projectFactsList").innerHTML = '<p class="hint">正在加载全书事实…</p>';
+  try {
+    state.projectFacts = await request(
+      `/api/projects/${state.currentProject.id}/facts${query}`
+    );
+    renderProjectFacts();
+  } catch (error) {
+    $("projectFactsList").innerHTML =
+      `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function renderProjectFacts() {
+  const facts = state.projectFacts || [];
+  const typeFilter = $("projectFactsTypeFilter").value;
+  const keyword = $("projectFactsSearchInput").value.trim().toLowerCase();
+  const shown = facts.filter((fact) => {
+    if (typeFilter && fact.event_type !== typeFilter) return false;
+    if (keyword) {
+      const haystack = `${fact.entity_name || ""} ${fact.content || ""}`.toLowerCase();
+      if (!haystack.includes(keyword)) return false;
+    }
+    return true;
+  });
+
+  const proposed = facts.filter((fact) => fact.status === "proposed").length;
+  const confirmed = facts.filter((fact) => fact.status === "confirmed").length;
+  const rejected = facts.filter((fact) => fact.status === "rejected").length;
+  $("projectFactsSummary").textContent =
+    `当前读取 ${facts.length} 条（待确认 ${proposed} · 已确认 ${confirmed} · 已忽略 ${rejected}），筛选后显示 ${shown.length} 条。` +
+    (facts.length >= 300 ? " 单次最多显示最近 300 条。" : "");
+
+  if (!shown.length) {
+    $("projectFactsList").innerHTML =
+      '<p class="hint">没有符合条件的事实。可以调整筛选条件，或在章节写作中点击“提取本章事实”“新增事实”。</p>';
+    return;
+  }
+
+  $("projectFactsList").innerHTML = shown
+    .map((fact) => {
+      const meta = [
+        projectChapterText(fact.chapter_id),
+        FACT_TYPE_TEXT[fact.event_type] || fact.event_type,
+        FACT_STATUS_TEXT[fact.status] || fact.status,
+        fact.entity_name,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const reviewActions =
+        fact.status === "proposed"
+          ? `
+            <button class="secondary" data-project-fact-action="confirm" data-fact-id="${fact.id}" type="button">确认</button>
+            <button class="ghost" data-project-fact-action="reject" data-fact-id="${fact.id}" type="button">忽略</button>`
+          : "";
+      return `
+        <div class="fact-item ${escapeHtml(fact.status)}">
+          <div class="fact-content">
+            <span class="fact-meta">${escapeHtml(meta)}</span>
+            ${escapeHtml(fact.content || "")}
+          </div>
+          <div class="fact-edit-actions">
+            ${reviewActions}
+            <button class="ghost" data-project-fact-action="delete" data-fact-id="${fact.id}" type="button">删除</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function handleProjectFactsClick(event) {
+  const button = event.target.closest("button[data-project-fact-action]");
+  if (!button) return;
+  const action = button.dataset.projectFactAction;
+  const factId = button.dataset.factId;
+  if (!factId) return;
+  if (action === "delete" && !window.confirm("确定删除这条事实吗？删除后不会再注入后续上下文。")) {
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    if (action === "delete") {
+      await request(`/api/facts/${factId}`, { method: "DELETE" });
+    } else {
+      await request(`/api/facts/${factId}/${action}`, { method: "POST" });
+    }
+    await loadProjectFacts();
+    if (state.currentChapter) await loadFacts(state.currentChapter.id);
+    refreshOverviewIfOpen();
+  } catch (error) {
+    window.alert(error.message);
+    button.disabled = false;
+  }
+}
+
+async function openProjectJobsModal() {
+  if (!state.currentProject) return;
+  $("projectJobsModal").classList.remove("hidden");
+  await loadProjectJobs();
+}
+
+function closeProjectJobsModal() {
+  $("projectJobsModal").classList.add("hidden");
+}
+
+async function loadProjectJobs() {
+  if (!state.currentProject) return;
+  $("projectJobsList").innerHTML = '<p class="hint">正在加载任务记录…</p>';
+  try {
+    state.projectJobs = await request(
+      `/api/jobs?project_id=${encodeURIComponent(state.currentProject.id)}&limit=100`
+    );
+    renderProjectJobs();
+  } catch (error) {
+    $("projectJobsList").innerHTML =
+      `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function renderProjectJobs() {
+  const statusFilter = $("projectJobsStatusFilter").value;
+  const typeFilter = $("projectJobsTypeFilter").value;
+  const jobs = (state.projectJobs || []).filter((job) => {
+    if (statusFilter && job.status !== statusFilter) return false;
+    if (typeFilter && job.job_type !== typeFilter) return false;
+    return true;
+  });
+
+  const failedCount = jobs.filter((job) => job.status === "failed").length;
+  const activeCount = jobs.filter((job) => ["queued", "running"].includes(job.status)).length;
+  $("projectJobsSummary").textContent =
+    `共 ${jobs.length} 个任务 · 失败 ${failedCount} · 排队/执行中 ${activeCount}`;
+
+  if (!jobs.length) {
+    $("projectJobsList").innerHTML = '<p class="hint">没有符合条件的任务记录。</p>';
+    return;
+  }
+
+  $("projectJobsList").innerHTML = jobs
+    .map((job) => {
+      const message = job.error_message || job.stage_message || "";
+      const timeText = job.finished_at
+        ? `完成于 ${formatDateTime(job.finished_at)}`
+        : `创建于 ${formatDateTime(job.created_at)}`;
+      const actions = [];
+      if (job.status === "failed") {
+        actions.push(
+          `<button class="secondary" data-project-job-action="retry" data-project-job-id="${job.id}" type="button">重试</button>`
+        );
+      }
+      if (["queued", "running"].includes(job.status)) {
+        actions.push(
+          `<button class="ghost" data-project-job-action="cancel" data-project-job-id="${job.id}" type="button">取消</button>`
+        );
+      }
+      actions.push(
+        `<button class="ghost" data-project-job-action="events" data-project-job-id="${job.id}" type="button">事件记录</button>`
+      );
+      return `
+        <div class="job-history-item" data-project-job-item="${job.id}">
+          <div class="job-history-head">
+            <strong>${escapeHtml(JOB_TYPE_TEXT[job.job_type] || job.job_type)} · ${escapeHtml(projectChapterText(job.chapter_id))}</strong>
+            <span class="job-history-meta">${escapeHtml(JOB_STATUS_TEXT[job.status] || job.status)} · ${job.progress || 0}%</span>
+          </div>
+          ${message ? `<p class="job-history-message ${job.error_message ? "error" : ""}">${escapeHtml(message)}</p>` : ""}
+          <div class="job-history-meta">
+            ${escapeHtml(timeText)} · 尝试 ${job.attempts || 0}/${job.max_attempts || 3}
+            ${job.error_code ? ` · <code class="job-error-code">${escapeHtml(job.error_code)}</code>` : ""}
+          </div>
+          <div class="job-history-actions">${actions.join("")}</div>
+          <div class="job-event-list hidden"></div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function handleProjectJobsClick(event) {
+  const button = event.target.closest("button[data-project-job-action]");
+  if (!button) return;
+  const action = button.dataset.projectJobAction;
+  const jobId = button.dataset.projectJobId;
+  if (!jobId) return;
+  const item = button.closest('[data-project-job-item]');
+  const box = item?.querySelector(".job-event-list");
+
+  if (action === "events") {
+    if (!box) return;
+    if (!box.classList.contains("hidden")) {
+      box.classList.add("hidden");
+      button.textContent = "事件记录";
+      return;
+    }
+    box.classList.remove("hidden");
+    button.textContent = "收起事件";
+    if (box.dataset.loaded) return;
+    box.innerHTML = '<p class="hint">事件记录加载中…</p>';
+    try {
+      const events = await request(`/api/jobs/${jobId}/event-records`);
+      box.dataset.loaded = "1";
+      box.innerHTML = renderJobEventRecords(events);
+    } catch (error) {
+      box.innerHTML = `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+    }
+    return;
+  }
+
+  if (action === "retry" && !window.confirm("确定重试这个失败任务吗？")) return;
+  if (action === "cancel" && !window.confirm("确定取消这个任务吗？")) return;
+
+  button.disabled = true;
+  try {
+    await request(
+      `/api/jobs/${jobId}/${action === "retry" ? "retry" : "cancel"}`,
+      { method: "POST" }
+    );
+    await loadProjectJobs();
+    void refreshOpenJobHistory();
+  } catch (error) {
+    window.alert(error.message);
+    button.disabled = false;
+  }
+}
+
+const TRACE_STATUS_TEXT = {
+  success: "成功",
+  failed: "失败",
+  parse_error: "解析失败",
+};
+
+async function openModelTracesModal() {
+  if (!state.currentProject) return;
+  $("modelTracesModal").classList.remove("hidden");
+  await loadModelTraces();
+}
+
+function closeModelTracesModal() {
+  $("modelTracesModal").classList.add("hidden");
+}
+
+async function loadModelTraces() {
+  if (!state.currentProject) return;
+  const status = $("modelTracesStatusFilter").value;
+  const query = status ? `&status=${encodeURIComponent(status)}` : "";
+  $("modelTracesList").innerHTML = '<p class="hint">正在加载模型调用记录…</p>';
+  try {
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/model-traces?limit=100${query}`
+    );
+    state.modelTraces = data.items || [];
+    state.modelTracesSummary = data.summary || {};
+    renderModelTraces();
+  } catch (error) {
+    $("modelTracesList").innerHTML =
+      `<p class="job-history-message error">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function renderModelTraces() {
+  const summary = state.modelTracesSummary || {};
+  const avg = summary.avg_latency_ms != null
+    ? `${(summary.avg_latency_ms / 1000).toFixed(1)} 秒`
+    : "—";
+  $("modelTracesSummary").textContent =
+    `最近 ${summary.total || 0} 次调用 · 成功 ${summary.success || 0} · 失败 ${summary.failed || 0}` +
+    `${summary.other ? ` · 解析/其他异常 ${summary.other}` : ""}` +
+    ` · 输入 ${summary.total_input_tokens || 0} token · 输出 ${summary.total_output_tokens || 0} token · 平均耗时 ${avg}`;
+
+  const traces = state.modelTraces || [];
+  if (!traces.length) {
+    $("modelTracesList").innerHTML = '<p class="hint">暂无可显示的调用记录。</p>';
+    return;
+  }
+
+  $("modelTracesList").innerHTML = traces
+    .map((trace) => {
+      const statusText = TRACE_STATUS_TEXT[trace.status] || trace.status;
+      const latency = trace.latency_ms != null
+        ? `${(trace.latency_ms / 1000).toFixed(2)} 秒`
+        : "—";
+      const tokens =
+        trace.input_tokens != null || trace.output_tokens != null
+          ? `输入 ${trace.input_tokens ?? "—"} / 输出 ${trace.output_tokens ?? "—"} token`
+          : "token 未记录（流式调用）";
+      const chapterText = trace.chapter_id ? projectChapterText(trace.chapter_id) : "";
+      return `
+        <div class="trace-item ${escapeHtml(trace.status)}">
+          <div class="trace-head">
+            <strong>${escapeHtml(trace.agent_label || trace.agent_name)}${chapterText ? ` · ${escapeHtml(chapterText)}` : ""}</strong>
+            <span class="trace-status ${escapeHtml(trace.status)}">${escapeHtml(statusText)}</span>
+          </div>
+          <div class="trace-meta">
+            ${escapeHtml(formatDateTime(trace.created_at))} · 耗时 ${latency} · ${tokens} · 输出约 ${trace.response_chars || 0} 字 · ${escapeHtml(trace.prompt_version || "")}
+          </div>
+          ${trace.error_message ? `<div class="job-history-message error">${escapeHtml(trace.error_message)}</div>` : ""}
+        </div>
+      `;
+    })
+    .join("");
+}
+
 $("projectForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -4425,6 +4895,40 @@ $("projectForm").addEventListener("submit", async (event) => {
 });
 
 $("refreshProjects").addEventListener("click", loadProjects);
+$("editProjectBtn").addEventListener("click", openProjectEditModal);
+$("closeProjectEditBtn").addEventListener("click", closeProjectEditModal);
+$("cancelProjectEditBtn").addEventListener("click", closeProjectEditModal);
+$("saveProjectEditBtn").addEventListener("click", saveProjectEdit);
+$("projectEditModal").addEventListener("click", (event) => {
+  if (event.target === $("projectEditModal")) closeProjectEditModal();
+});
+$("projectFactsBtn").addEventListener("click", openProjectFactsModal);
+$("closeProjectFactsBtn").addEventListener("click", closeProjectFactsModal);
+$("refreshProjectFactsBtn").addEventListener("click", loadProjectFacts);
+$("exportProjectFactsBtn").addEventListener("click", downloadFactLedger);
+$("projectFactsStatusFilter").addEventListener("change", loadProjectFacts);
+$("projectFactsTypeFilter").addEventListener("change", renderProjectFacts);
+$("projectFactsSearchInput").addEventListener("input", renderProjectFacts);
+$("projectFactsList").addEventListener("click", handleProjectFactsClick);
+$("projectFactsModal").addEventListener("click", (event) => {
+  if (event.target === $("projectFactsModal")) closeProjectFactsModal();
+});
+$("projectJobsBtn").addEventListener("click", openProjectJobsModal);
+$("closeProjectJobsBtn").addEventListener("click", closeProjectJobsModal);
+$("refreshProjectJobsBtn").addEventListener("click", loadProjectJobs);
+$("projectJobsStatusFilter").addEventListener("change", renderProjectJobs);
+$("projectJobsTypeFilter").addEventListener("change", renderProjectJobs);
+$("projectJobsList").addEventListener("click", handleProjectJobsClick);
+$("projectJobsModal").addEventListener("click", (event) => {
+  if (event.target === $("projectJobsModal")) closeProjectJobsModal();
+});
+$("modelTracesBtn").addEventListener("click", openModelTracesModal);
+$("closeModelTracesBtn").addEventListener("click", closeModelTracesModal);
+$("refreshModelTracesBtn").addEventListener("click", loadModelTraces);
+$("modelTracesStatusFilter").addEventListener("change", loadModelTraces);
+$("modelTracesModal").addEventListener("click", (event) => {
+  if (event.target === $("modelTracesModal")) closeModelTracesModal();
+});
 $("importBackupBtn").addEventListener("click", triggerBackupImport);
 $("importBackupInput").addEventListener("change", handleBackupImport);
 $("exportJsonBtn").addEventListener("click", () => downloadProjectExport("json"));
@@ -4490,6 +4994,14 @@ document.querySelectorAll(".stop-generation-btn").forEach((button) => {
   button.addEventListener("click", stopActiveGeneration);
 });
 $("reviewDraftBtn").addEventListener("click", runReview);
+$("reviewHistorySelect").addEventListener("change", (event) => {
+  const review = state.reviews.find((item) => item.id === event.target.value);
+  if (!review) return;
+  state.selectedReviewId = review.id;
+  state.review = review;
+  renderReview();
+});
+$("autoFixRounds").addEventListener("change", updateReviewButtons);
 $("reviewConfigBtn").addEventListener("click", toggleReviewConfig);
 $("saveReviewConfigBtn").addEventListener("click", saveReviewConfig);
 $("applyReviewTemplateBtn").addEventListener("click", applyReviewTemplate);

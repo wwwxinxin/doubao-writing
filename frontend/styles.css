@@ -1858,3 +1858,191 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- 项目工具条与新增弹窗 ---------- */
+
+.project-feature-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  flex: none;
+}
+
+.feature-bar-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+  margin-right: 2px;
+}
+
+.project-feature-bar button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.feature-bar-hint {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.model-settings-card select {
+  width: 100%;
+  margin-top: 5px;
+}
+
+#projectEditModal .modal-card > label,
+#projectEditModal .form-row-2 label {
+  display: block;
+  margin-top: 12px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+#projectEditModal input,
+#projectEditModal textarea,
+#projectEditModal select {
+  width: 100%;
+  margin-top: 5px;
+}
+
+.form-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.wide-modal-card {
+  width: min(920px, 100%);
+}
+
+.data-toolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.data-toolbar label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  min-width: 110px;
+}
+
+.data-toolbar select,
+.data-toolbar input {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.data-toolbar input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.data-toolbar button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.project-facts-list,
+.project-jobs-list,
+.model-traces-list {
+  margin-top: 8px;
+  max-height: 58vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.trace-item {
+  padding: 9px 11px;
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.trace-item.failed,
+.trace-item.parse_error {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trace-meta {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.trace-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.trace-status.failed,
+.trace-status.parse_error {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+
+.review-history-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.review-history-wrap select {
+  max-width: 300px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+@media (max-width: 900px) {
+  .form-row-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .feature-bar-hint {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+.project-facts-list .fact-edit-actions {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  align-self: flex-start;
+}

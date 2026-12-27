@@ -84,9 +84,18 @@
                 <button id="exportJsonBtn" class="ghost" type="button">JSON 备份</button>
                 <button id="exportMarkdownBtn" class="ghost" type="button">导出 Markdown</button>
                 <button id="exportReverseAnalysisBtn" class="ghost" type="button">拆书资料包</button>
-                <button id="generateReverseAnalysisBtn" class="secondary" type="button">AI 拆书分析</button>
+                <button id="generateReverseAnalysisBtn" class="secondary" type="button">AI 拆书报告</button>
               </div>
             </div>
+          </div>
+
+          <div class="project-feature-bar">
+            <span class="feature-bar-label">项目工具</span>
+            <button id="editProjectBtn" class="ghost" type="button">项目信息</button>
+            <button id="projectFactsBtn" class="ghost" type="button">全书事实账本</button>
+            <button id="projectJobsBtn" class="ghost" type="button">任务记录</button>
+            <button id="modelTracesBtn" class="ghost" type="button">模型调用记录</button>
+            <span class="feature-bar-hint">改书名简介 · 跨章查事实 · 看任务与模型用量</span>
           </div>
 
           <section id="outlinePanel" class="outline-panel">
@@ -281,17 +290,31 @@
                 <div class="blueprint-summary">
                   <strong>AI 审稿</strong>
                   <span id="reviewSummary" class="hint">尚未审稿</span>
+                  <label id="reviewHistoryWrap" class="review-history-wrap hidden">
+                    历史审稿
+                    <select id="reviewHistorySelect"></select>
+                  </label>
                 </div>
                 <div class="blueprint-actions">
                   <button id="reviewDraftBtn" class="secondary" type="button" disabled>审稿当前正文</button>
                   <button id="reviewConfigBtn" class="ghost" type="button">审稿规则</button>
                   <button id="fixDraftBtn" class="secondary" type="button" disabled>按意见修复</button>
                   <label class="auto-fix-scope">
-                    自动修复范围
+                    修复范围
                     <select id="autoFixScope">
                       <option value="blocker_only">仅阻断问题</option>
                       <option value="blocker_major" selected>阻断 + 重要</option>
                       <option value="all">全部问题（含轻微）</option>
+                    </select>
+                  </label>
+                  <label class="auto-fix-scope">
+                    最多轮数
+                    <select id="autoFixRounds">
+                      <option value="1">1 轮</option>
+                      <option value="2" selected>2 轮</option>
+                      <option value="3">3 轮</option>
+                      <option value="4">4 轮</option>
+                      <option value="5">5 轮</option>
                     </select>
                   </label>
                   <button id="autoFixDraftBtn" class="primary" type="button" disabled>自动审稿修复（最多2轮）</button>
@@ -445,6 +468,17 @@
           超时时间（秒）
           <input id="modelTimeoutInput" type="number" min="5" max="600" step="5" />
         </label>
+        <label>
+          推理力度（reasoning_effort）
+          <select id="modelReasoningEffortInput">
+            <option value="">自动（MiniMax M3 默认 minimal）</option>
+            <option value="minimal">minimal · 最少思考，速度最快</option>
+            <option value="low">low · 轻度思考</option>
+            <option value="medium">medium · 中等思考</option>
+            <option value="high">high · 深度思考（更慢、更耗 token）</option>
+          </select>
+        </label>
+        <p class="hint">推理型模型若只思考不写正文或频繁超时，选“自动”或 minimal；普通聊天模型可保持自动。</p>
         <div id="modelConfigHint" class="hint"></div>
         <div class="modal-actions">
           <button id="saveModelConfigBtn" class="secondary" type="button">保存配置</button>
@@ -477,6 +511,145 @@
           <button id="downloadReverseAnalysisReportBtn" class="secondary" type="button" disabled>下载 Markdown</button>
           <button id="regenerateReverseAnalysisBtn" class="primary" type="button">生成新报告</button>
         </div>
+      </div>
+    </div>
+
+    <div id="projectEditModal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>编辑项目信息</h3>
+          <button id="closeProjectEditBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <label>
+          书名
+          <input id="editProjectTitle" maxlength="200" />
+        </label>
+        <div class="form-row-2">
+          <label>
+            题材
+            <input id="editProjectGenre" placeholder="玄幻 / 都市 / 悬疑" />
+          </label>
+          <label>
+            子类型
+            <input id="editProjectSubGenre" placeholder="例如：本格推理 / 克苏鲁悬疑" />
+          </label>
+        </div>
+        <label>
+          一句话故事
+          <textarea id="editProjectLogline" rows="3" placeholder="主角、目标、核心冲突"></textarea>
+        </label>
+        <label>
+          文风指南
+          <textarea id="editProjectStyleGuide" rows="3" placeholder="例如：冷峻克制的悬疑笔调，短句为主，少用心理独白"></textarea>
+        </label>
+        <label>
+          目标字数
+          <input id="editProjectTargetWords" type="number" min="1" placeholder="例如：300000" />
+        </label>
+        <div id="projectEditHint" class="hint"></div>
+        <div class="modal-actions">
+          <button id="cancelProjectEditBtn" class="ghost" type="button">取消</button>
+          <button id="saveProjectEditBtn" class="primary" type="button">保存项目信息</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="projectFactsModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card">
+        <div class="modal-head">
+          <h3>全书事实账本</h3>
+          <button id="closeProjectFactsBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">汇总全书所有章节的事实、状态变化和伏笔记录；确认后的事实会注入后续章节上下文。</p>
+        <div class="data-toolbar">
+          <label>
+            状态
+            <select id="projectFactsStatusFilter">
+              <option value="">全部</option>
+              <option value="proposed">待确认</option>
+              <option value="confirmed">已确认</option>
+              <option value="rejected">已忽略</option>
+            </select>
+          </label>
+          <label>
+            类型
+            <select id="projectFactsTypeFilter">
+              <option value="">全部类型</option>
+              <option value="fact">事实</option>
+              <option value="state_change">状态变化</option>
+              <option value="foreshadow_plant">伏笔·埋</option>
+              <option value="foreshadow_advance">伏笔·推进</option>
+              <option value="foreshadow_recover">伏笔·回收</option>
+            </select>
+          </label>
+          <input id="projectFactsSearchInput" placeholder="搜索实体或内容关键词" />
+          <button id="refreshProjectFactsBtn" class="ghost" type="button">刷新</button>
+          <button id="exportProjectFactsBtn" class="secondary" type="button">导出账本 MD</button>
+        </div>
+        <div id="projectFactsSummary" class="hint"></div>
+        <div id="projectFactsList" class="project-facts-list"></div>
+      </div>
+    </div>
+
+    <div id="projectJobsModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card">
+        <div class="modal-head">
+          <h3>任务记录</h3>
+          <button id="closeProjectJobsBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">查看本项目全部后台任务（蓝图、正文、修复、批量回顾、批量事实），可展开事件记录、重试失败任务或取消排队任务。</p>
+        <div class="data-toolbar">
+          <label>
+            状态
+            <select id="projectJobsStatusFilter">
+              <option value="">全部</option>
+              <option value="failed">失败</option>
+              <option value="running">执行中</option>
+              <option value="queued">排队中</option>
+              <option value="succeeded">已成功</option>
+              <option value="cancelled">已取消</option>
+            </select>
+          </label>
+          <label>
+            类型
+            <select id="projectJobsTypeFilter">
+              <option value="">全部类型</option>
+              <option value="blueprint_generate">蓝图生成</option>
+              <option value="draft_generate">正文生成</option>
+              <option value="fix_generate">审稿修复</option>
+              <option value="auto_fix_generate">自动审稿修复</option>
+              <option value="chapter_recap_batch">批量章节回顾</option>
+              <option value="chapter_fact_batch">批量事实提取</option>
+            </select>
+          </label>
+          <button id="refreshProjectJobsBtn" class="ghost" type="button">刷新</button>
+        </div>
+        <div id="projectJobsSummary" class="hint"></div>
+        <div id="projectJobsList" class="project-jobs-list"></div>
+      </div>
+    </div>
+
+    <div id="modelTracesModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card">
+        <div class="modal-head">
+          <h3>模型调用记录</h3>
+          <button id="closeModelTracesBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">记录每次模型调用的耗时、输入/输出 token 和失败原因，方便排查慢在哪一步、额度花在哪。</p>
+        <div class="data-toolbar">
+          <label>
+            状态
+            <select id="modelTracesStatusFilter">
+              <option value="">全部</option>
+              <option value="success">成功</option>
+              <option value="failed">失败</option>
+              <option value="parse_error">解析失败</option>
+            </select>
+          </label>
+          <button id="refreshModelTracesBtn" class="ghost" type="button">刷新</button>
+        </div>
+        <div id="modelTracesSummary" class="hint"></div>
+        <div id="modelTracesList" class="model-traces-list"></div>
       </div>
     </div>
 

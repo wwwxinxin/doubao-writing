@@ -15,6 +15,7 @@ MODEL_ENV_KEYS = {
     "base_url": "OPENAI_BASE_URL",
     "model": "DEFAULT_MODEL",
     "timeout": "MODEL_TIMEOUT",
+    "reasoning_effort": "MODEL_REASONING_EFFORT",
 }
 
 
@@ -97,6 +98,7 @@ def apply_runtime_config(
     base_url: str | None = None,
     model: str | None = None,
     timeout: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> None:
     if api_key is not None:
         settings.openai_api_key = api_key
@@ -110,6 +112,8 @@ def apply_runtime_config(
     if timeout is not None:
         settings.model_timeout = timeout
         llm_gateway.timeout = timeout
+    if reasoning_effort is not None:
+        settings.model_reasoning_effort = reasoning_effort.strip()
 
 
 def get_config_status() -> dict[str, Any]:
@@ -120,6 +124,7 @@ def get_config_status() -> dict[str, Any]:
         "base_url": settings.openai_base_url,
         "model": settings.default_model or "",
         "timeout": settings.model_timeout,
+        "reasoning_effort": settings.model_reasoning_effort or "",
         "env_overrides": environment_overrides(),
         "env_path": str(ENV_PATH),
     }
@@ -131,6 +136,7 @@ def save_config(
     model: str,
     timeout: int,
     api_key: str | None = None,
+    reasoning_effort: str | None = None,
     path: Path | None = None,
 ) -> dict[str, Any]:
     target_path = path or ENV_PATH
@@ -141,6 +147,8 @@ def save_config(
     }
     if api_key:
         updates[MODEL_ENV_KEYS["api_key"]] = api_key.strip()
+    if reasoning_effort is not None:
+        updates[MODEL_ENV_KEYS["reasoning_effort"]] = reasoning_effort.strip()
 
     update_env_file(updates, target_path)
     apply_runtime_config(
@@ -148,5 +156,6 @@ def save_config(
         base_url=base_url,
         model=model,
         timeout=timeout,
+        reasoning_effort=reasoning_effort,
     )
     return get_config_status()
