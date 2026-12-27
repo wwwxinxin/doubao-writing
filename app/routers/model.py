@@ -83,7 +83,8 @@ async def test_model():
                 {"role": "user", "content": "ping"},
             ],
             temperature=0,
-            max_tokens=8,
+            # 推理型模型会先消耗思考 token，额度太小会出现“只思考、不输出正文”。
+            max_tokens=512,
         )
         return {
             "ok": True,

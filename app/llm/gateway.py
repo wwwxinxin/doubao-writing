@@ -273,13 +273,25 @@ class LLMGateway:
 
                     if content is None or not str(content).strip():
                         finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+                        reasoning = message.get("reasoning_content") or message.get("reasoning")
+                        has_reasoning = isinstance(reasoning, str) and bool(reasoning.strip())
                         if finish_reason == "content_filter":
                             raise ModelResponseError(
                                 "模型未返回正文，内容可能被供应商安全策略拦截（content_filter）。"
                             )
                         if finish_reason == "length":
+                            if has_reasoning:
+                                raise ModelResponseError(
+                                    "模型把输出额度用在了推理内容上，没有产出正文（finish_reason=length）。"
+                                    "该模型属于推理型模型，请增大 max_tokens（例如 4000 以上）或缩短输入。"
+                                )
                             raise ModelResponseError(
                                 "模型输出在产生正文前达到长度上限（finish_reason=length），请增大 max_tokens 或缩短输入。"
+                            )
+                        if has_reasoning:
+                            raise ModelResponseError(
+                                "模型只返回了推理内容（reasoning_content），没有返回正文。"
+                                "请确认模型支持普通聊天输出，或关闭思考模式后重试。"
                             )
                         raise ModelResponseError("模型返回了空正文，请更换模型、调整提示词或稍后重试。")
 
