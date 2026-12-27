@@ -12,6 +12,7 @@ from app.models import (
     ChapterReview,
     ChapterVersion,
     CharacterStateEvent,
+    ConsistencyDismissal,
     FactEvent,
     Job,
     JobEvent,
@@ -136,6 +137,11 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(CharacterStateEvent.project_id == project.id)
         .order_by(CharacterStateEvent.entry_id.asc(), CharacterStateEvent.chapter_no.asc())
     ).all()
+    consistency_dismissals = session.exec(
+        select(ConsistencyDismissal)
+        .where(ConsistencyDismissal.project_id == project.id)
+        .order_by(ConsistencyDismissal.created_at.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -146,6 +152,7 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "setting_entries": _jsonable_rows(setting_entries),
         "setting_relationships": _jsonable_rows(setting_relationships),
         "character_states": _jsonable_rows(character_states),
+        "consistency_dismissals": _jsonable_rows(consistency_dismissals),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),

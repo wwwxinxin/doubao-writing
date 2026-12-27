@@ -206,6 +206,19 @@ class CharacterStateEvent(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class ConsistencyDismissal(SQLModel, table=True):
+    __tablename__ = "consistency_dismissals"
+    __table_args__ = (
+        UniqueConstraint("project_id", "issue_key", name="uq_consistency_dismissal_key"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    issue_key: str = Field(index=True)
+    note: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ReverseAnalysisReport(SQLModel, table=True):
     __tablename__ = "reverse_analysis_reports"
 

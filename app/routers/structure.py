@@ -9,6 +9,7 @@ from app.database import get_session
 from app.models import Chapter, ChapterReview, FactEvent, Job, Project, Volume
 from app.schemas import ProjectRead, VolumeCreate, VolumeRead, VolumeUpdate
 from app.services.character_state_service import build_character_state_tracker
+from app.services.consistency_service import build_consistency_tracker
 from app.services.fact_service import build_continuity_overview
 from app.services.setting_service import build_settings_stats
 
@@ -149,6 +150,21 @@ def get_project_overview(
     char_tracker = build_character_state_tracker(session, project_id)
     char_stats = char_tracker["stats"]
     settings_stats["character_states"] = char_stats
+    consistency_tracker = build_consistency_tracker(session, project_id)
+    consistency_stats = consistency_tracker["stats"]
+    covered_consistency_types = {
+        ("character", "after_death"),
+        ("character", "post_death_mention"),
+        ("character", "after_exit"),
+        ("foreshadow", "foreshadow_stale"),
+    }
+    extra_consistency_warnings = [
+        issue
+        for issue in consistency_tracker["issues"]
+        if not issue["dismissed"]
+        and issue["severity"] == "warning"
+        and (issue["category"], issue["type"]) not in covered_consistency_types
+    ]
 
     volume_ids = {volume.id for volume in volumes}
     chapters_by_volume: dict[str | None, list[Chapter]] = {volume.id: [] for volume in volumes}
@@ -293,6 +309,15 @@ def get_project_overview(
         for warning in char_tracker["warnings"]
         if warning.get("severity") == "warning"
     ][:6]
+    consistency_warning_items = [
+        {
+            "chapter_id": issue.get("chapter_id"),
+            "chapter_no": issue.get("chapter_no"),
+            "title": issue.get("title") or "一致性提醒",
+            "detail": (issue.get("message") or "")[:140],
+        }
+        for issue in extra_consistency_warnings[:6]
+    ]
 
     todos = [
         {
@@ -316,6 +341,19 @@ def get_project_overview(
                 }
             ]
             if char_stats["warning_count"] > 0
+            else []
+        ),
+        *(
+            [
+                {
+                    "key": "consistency",
+                    "title": "一致性问题待核对",
+                    "count": len(extra_consistency_warnings),
+                    "hint": f"角色设定、章节结构或事实账本有 {len(extra_consistency_warnings)} 条冲突/疑点，点开一致性检查逐条核对",
+                    "items": consistency_warning_items,
+                }
+            ]
+            if extra_consistency_warnings
             else []
         ),
         {
@@ -424,6 +462,10 @@ def get_project_overview(
         },
         "settings": settings_stats,
         "character_states": char_stats,
+        "consistency": {
+            **consistency_stats,
+            "extra_warning_count": len(extra_consistency_warnings),
+        },
     }
 
 

@@ -9,6 +9,7 @@ from app.models import (
     ChapterReview,
     ChapterVersion,
     CharacterStateEvent,
+    ConsistencyDismissal,
     FactEvent,
     Job,
     JobEvent,
@@ -65,6 +66,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     setting_entry_rows = _rows(payload, "setting_entries")
     setting_relationship_rows = _rows(payload, "setting_relationships")
     character_state_rows = _rows(payload, "character_states")
+    consistency_dismissal_rows = _rows(payload, "consistency_dismissals")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -163,6 +165,17 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
                         else None
                     ),
                 },
+            )
+        )
+
+    for row in consistency_dismissal_rows:
+        if not str(row.get("issue_key") or "").strip():
+            continue
+        objects.append(
+            _instantiate(
+                ConsistencyDismissal,
+                row,
+                {"id": new_id(), "project_id": new_project_id},
             )
         )
 
@@ -342,6 +355,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "chapter_reviews": len(review_rows),
             "fact_events": len(fact_rows),
             "character_states": len(character_state_rows),
+            "consistency_dismissals": len(consistency_dismissal_rows),
             "jobs": len(job_rows),
             "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),

@@ -403,6 +403,11 @@ class CharacterStateUpdateRequest(BaseModel):
     summary: str | None = Field(default=None, max_length=4000)
 
 
+class ConsistencyIssueRequest(BaseModel):
+    issue_key: str = Field(min_length=1, max_length=300)
+    note: str | None = Field(default=None, max_length=500)
+
+
 class SettingRelationshipRead(BaseModel):
     id: str
     project_id: str

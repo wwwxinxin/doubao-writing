@@ -64,6 +64,12 @@ const state = {
   foreshadowTargetTitle: "",
   foreshadowDefaultChapterId: "",
   foreshadowNotice: "",
+  consistency: null,
+  consistencyCategory: "all",
+  consistencyFilter: "all",
+  consistencySearch: "",
+  consistencyNotice: "",
+  consistencyDismissKey: "",
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -695,6 +701,7 @@ function switchTab(tab) {
   $("tabSettings").classList.toggle("active", tab === "settings");
   $("tabCharacters").classList.toggle("active", tab === "characters");
   $("tabForeshadows").classList.toggle("active", tab === "foreshadows");
+  $("tabConsistency").classList.toggle("active", tab === "consistency");
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
@@ -702,6 +709,7 @@ function switchTab(tab) {
   $("settingsPanel").classList.toggle("hidden", tab !== "settings");
   $("charactersPanel").classList.toggle("hidden", tab !== "characters");
   $("foreshadowsPanel").classList.toggle("hidden", tab !== "foreshadows");
+  $("consistencyPanel").classList.toggle("hidden", tab !== "consistency");
   $("outlinePanel").classList.toggle("hidden", tab !== "outline");
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
 }
@@ -721,6 +729,8 @@ async function switchProjectTab(tab) {
     await loadCharacterStates();
   } else if (tab === "foreshadows") {
     await loadForeshadowTracker();
+  } else if (tab === "consistency") {
+    await loadConsistency();
   }
 }
 
@@ -1089,17 +1099,26 @@ async function selectProject(projectId) {
   state.foreshadowTargetTitle = "";
   state.foreshadowDefaultChapterId = "";
   state.foreshadowNotice = "";
+  state.consistency = null;
+  state.consistencyCategory = "all";
+  state.consistencyFilter = "all";
+  state.consistencySearch = "";
+  state.consistencyNotice = "";
+  state.consistencyDismissKey = "";
   closeSettingEntryModal();
   closeRelationshipModal();
   closeSettingsContextModal();
   closeCharacterStateModal();
   closeForeshadowModal();
+  closeConsistencyDismissModal();
   const settingsSearch = document.getElementById("settingsSearchInput");
   if (settingsSearch) settingsSearch.value = "";
   const characterSearch = document.getElementById("characterSearchInput");
   if (characterSearch) characterSearch.value = "";
   const foreshadowSearch = document.getElementById("foreshadowSearchInput");
   if (foreshadowSearch) foreshadowSearch.value = "";
+  const consistencySearch = document.getElementById("consistencySearchInput");
+  if (consistencySearch) consistencySearch.value = "";
   state.reverseAnalysisReportId = "";
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisTitle = "";
@@ -5171,6 +5190,18 @@ function renderProjectOverview() {
       hint: `人物 ${data.settings?.by_category?.character || 0} · 关系 ${data.settings?.relationship_count || 0} · 世界观 ${data.settings?.by_category?.world || 0}`,
       action: "settings",
     },
+    {
+      label: "一致性",
+      value:
+        (data.consistency?.active_count || 0) > 0
+          ? `${data.consistency.warning_count || 0} 条待核对`
+          : "暂无冲突",
+      hint:
+        (data.consistency?.active_count || 0) > 0
+          ? `一般提示 ${data.consistency.info_count || 0} 条 · 已忽略 ${data.consistency.dismissed_count || 0} 条 · 点击查看`
+          : `已检查 ${data.consistency?.checks_run || 12} 项规则 · 已忽略 ${data.consistency?.dismissed_count || 0} 条`,
+      action: "consistency",
+    },
   ];
   $("overviewStatsGrid").innerHTML = statCards
     .map(
@@ -5270,9 +5301,11 @@ function renderOverviewTodos(data) {
               ? `<button class="ghost ov-todo-open" type="button" data-overview-open="settings">去建立设定资料</button>`
               : todo.key === "character_states"
                 ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">打开角色状态</button>`
-                : todo.key === "character_states_setup"
-                  ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">去记录角色状态</button>`
-                  : "";
+                : todo.key === "consistency"
+                  ? `<button class="ghost ov-todo-open" type="button" data-overview-open="consistency">打开一致性检查</button>`
+                  : todo.key === "character_states_setup"
+                    ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">去记录角色状态</button>`
+                    : "";
       return `
         <section class="ov-todo-group">
           <div class="ov-todo-head">
@@ -5358,6 +5391,8 @@ function handleOverviewClick(event) {
       void switchProjectTab("settings");
     } else if (openButton.dataset.overviewOpen === "characters") {
       void switchProjectTab("characters");
+    } else if (openButton.dataset.overviewOpen === "consistency") {
+      void switchProjectTab("consistency");
     }
     return;
   }
@@ -5370,6 +5405,7 @@ function handleOverviewClick(event) {
     else if (action === "settings") void switchProjectTab("settings");
     else if (action === "characters") void switchProjectTab("characters");
     else if (action === "foreshadows") void switchProjectTab("foreshadows");
+    else if (action === "consistency") void switchProjectTab("consistency");
     else if (action === "continuity") {
       const firstChapter = state.chapters[0];
       if (firstChapter) {
@@ -5936,6 +5972,7 @@ async function loadForeshadowTracker(options = {}) {
 }
 
 async function refreshForeshadowRelated(options = {}) {
+  state.consistency = null;
   await loadForeshadowTracker(options);
   if (state.projectOverview) {
     try {
@@ -6385,6 +6422,7 @@ async function loadCharacterStates(options = {}) {
 async function refreshCharacterStateRelated(options = {}) {
   state.settingsLibrary = null;
   state.projectOverview = null;
+  state.consistency = null;
   await loadCharacterStates(options);
 }
 
@@ -6881,6 +6919,394 @@ async function handleCharacterStateClick(event) {
   }
 }
 
+const CONSISTENCY_CATEGORY_META = {
+  character: { label: "角色状态", actionLabel: "去角色状态" },
+  foreshadow: { label: "伏笔追踪", actionLabel: "去伏笔追踪" },
+  setting: { label: "设定资料", actionLabel: "去设定资料" },
+  structure: { label: "章节结构", actionLabel: "去结构管理" },
+  fact: { label: "事实账本", actionLabel: "打开事实账本" },
+};
+const CONSISTENCY_SEVERITY_META = {
+  warning: { label: "冲突待核对", icon: "⚠", className: "warning" },
+  info: { label: "一般提示", icon: "ℹ", className: "info" },
+};
+
+async function loadConsistency(options = {}) {
+  if (!state.currentProject) return;
+  const projectId = state.currentProject.id;
+  state.consistencyNotice = options.notice || "";
+  if (!state.consistency) {
+    $("consistencySummary").textContent = "正在核对角色状态、伏笔、设定、章节结构和事实账本…";
+    $("consistencyList").innerHTML = '<p class="hint consistency-loading">正在逐项检查，请稍等…</p>';
+    $("consistencyStats").innerHTML = "";
+    $("consistencyReminder").classList.add("hidden");
+  }
+  try {
+    const data = await request(`/api/projects/${projectId}/consistency`);
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.consistency = data;
+    renderConsistency();
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    $("consistencySummary").textContent = `一致性检查失败：${error.message || "请稍后重试"}`;
+    $("consistencyList").innerHTML = `<p class="hint consistency-loading">${escapeHtml(error.message || "加载失败")}</p>`;
+  }
+}
+
+function consistencyIssueSearchText(issue) {
+  return [
+    issue.title,
+    issue.message,
+    issue.suggestion,
+    issue.type_label,
+    issue.category_label,
+    issue.check_label,
+    issue.chapter_no ? `第${issue.chapter_no}章 第 ${issue.chapter_no} 章` : "",
+    (issue.chapters || []).join(" "),
+    issue.dismissal_note || "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function renderConsistency() {
+  const data = state.consistency;
+  if (!data) return;
+  const stats = data.stats || {};
+  const issues = data.issues || [];
+  const checks = data.checks || [];
+  const categories = data.categories || [];
+  const categoryFilter = state.consistencyCategory || "all";
+  const severityFilter = state.consistencyFilter || "all";
+  const keyword = (state.consistencySearch || "").trim().toLowerCase();
+  const activeIssues = issues.filter((item) => !item.dismissed);
+  const activeWarnings = activeIssues.filter((item) => item.severity === "warning");
+
+  $("consistencySummary").textContent = issues.length
+    ? `共核对 ${stats.checks_run || checks.length || 0} 项规则：${stats.warning_count || 0} 条待核对、${stats.info_count || 0} 条一般提示，已忽略 ${stats.dismissed_count || 0} 条。` +
+      (data.checked_at ? `最近检查：${formatDateTime(data.checked_at)}。` : "")
+    : `已核对 ${stats.checks_run || checks.length || 0} 项规则，暂未发现冲突或疑点。` +
+      (data.checked_at ? `最近检查：${formatDateTime(data.checked_at)}。` : "");
+
+  const statCards = [
+    {
+      key: "warning",
+      label: "冲突待核对",
+      value: `${stats.warning_count || 0} 条`,
+      hint: (stats.warning_count || 0) > 0 ? "点此只看需要处理的提醒" : "暂无需要处理的冲突",
+      warn: true,
+    },
+    {
+      key: "info",
+      label: "一般提示",
+      value: `${stats.info_count || 0} 条`,
+      hint: (stats.info_count || 0) > 0 ? "可能是有意设定，确认后可忽略" : "暂无一般提示",
+    },
+    {
+      key: "dismissed",
+      label: "已忽略",
+      value: `${stats.dismissed_count || 0} 条`,
+      hint: (stats.dismissed_count || 0) > 0 ? "已确认没问题，可随时恢复" : "还没有忽略过提醒",
+    },
+    {
+      key: "all",
+      label: "检查规则",
+      value: `${stats.checks_run || checks.length || 0} 项`,
+      hint:
+        (stats.checks_with_issues || 0) > 0
+          ? `${categories.length || 5} 个分类 · ${stats.checks_with_issues} 项有待处理`
+          : `${categories.length || 5} 个分类 · 全部通过`,
+    },
+  ];
+  $("consistencyStats").innerHTML = statCards
+    .map(
+      (card) => `
+      <button class="consistency-stat ${card.warn && (stats.warning_count || 0) > 0 ? "warn" : ""} ${
+        card.key === severityFilter ? "active" : ""
+      }" type="button" data-consistency-stat="${card.key}">
+        <span class="consistency-stat-label">${escapeHtml(card.label)}</span>
+        <strong class="consistency-stat-value">${escapeHtml(card.value)}</strong>
+        <span class="consistency-stat-hint">${escapeHtml(card.hint)}</span>
+      </button>`
+    )
+    .join("");
+
+  document.querySelectorAll("[data-consistency-category]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.consistencyCategory === categoryFilter);
+  });
+  document.querySelectorAll("[data-consistency-filter]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.consistencyFilter === severityFilter);
+  });
+  const activeChecks = checks.filter((item) => item.status === "issue").length;
+  $("consistencyChecksSummary").textContent =
+    `本页检查的规则（${checks.length || stats.checks_run || 0} 项` +
+    `${activeChecks ? `，${activeChecks} 项有待处理` : "，全部通过"}）`;
+  $("consistencyChecks").innerHTML = checks
+    .map(
+      (check) => `
+      <div class="consistency-check-row ${check.status === "issue" ? "is-issue" : "is-ok"}">
+        <span class="consistency-check-mark">${check.status === "issue" ? "⚠" : "✓"}</span>
+        <span class="consistency-check-category">${escapeHtml(check.category_label || CONSISTENCY_CATEGORY_META[check.category]?.label || check.category)}</span>
+        <span class="consistency-check-label">${escapeHtml(check.label || "")}</span>
+        <span class="consistency-check-status">${check.status === "issue" ? "有提醒" : "通过"}</span>
+      </div>`
+    )
+    .join("");
+
+  const reminder = $("consistencyReminder");
+  if (activeWarnings.length) {
+    reminder.classList.remove("hidden");
+    const categoryCounts = categories.filter((item) => (item.warning_count || 0) > 0);
+    reminder.innerHTML = `
+      <div class="consistency-reminder-title">⚠ 有 ${stats.warning_count || 0} 条冲突或数据失效需要核对</div>
+      <p class="hint">逐条确认：如果是剧情有意安排，点“忽略提醒”并记一句备注；如果是数据问题，点“去处理”或“跳到章节”修好后会自动消失。</p>
+      <div class="consistency-reminder-list">
+        ${categoryCounts
+          .map(
+            (item) =>
+              `<button class="consistency-reminder-chip" type="button" data-consistency-reminder-category="${escapeHtml(item.key)}">${escapeHtml(item.label)} · ${item.warning_count} 条待核对</button>`
+          )
+          .join("")}
+      </div>`;
+  } else {
+    reminder.classList.add("hidden");
+    reminder.innerHTML = "";
+  }
+
+  const notice = $("consistencyNotice");
+  if (state.consistencyNotice) {
+    notice.textContent = state.consistencyNotice;
+    notice.classList.remove("hidden");
+  } else {
+    notice.classList.add("hidden");
+    notice.textContent = "";
+  }
+
+  const filtered = issues.filter((item) => {
+    if (severityFilter === "warning" && (item.dismissed || item.severity !== "warning")) return false;
+    if (severityFilter === "info" && (item.dismissed || item.severity !== "info")) return false;
+    if (severityFilter === "dismissed" && !item.dismissed) return false;
+    if (categoryFilter !== "all" && item.category !== categoryFilter) return false;
+    if (!keyword) return true;
+    return consistencyIssueSearchText(item).includes(keyword);
+  });
+
+  const listEl = $("consistencyList");
+  if (!issues.length) {
+    listEl.innerHTML = `
+      <div class="consistency-empty">
+        <div class="consistency-empty-mark">✓</div>
+        <h4>暂时没有发现冲突或疑点</h4>
+        <p class="hint">已核对 ${stats.checks_run || checks.length || 0} 项规则：角色生死与随章状态、伏笔埋设与推进、设定重名与关系、章节编号与正文版本、事实账本章节绑定。</p>
+        <div class="consistency-empty-actions">
+          <button class="ghost" type="button" data-consistency-recheck="1">重新检查</button>
+          <button class="ghost" type="button" data-consistency-go="settings">查看设定资料</button>
+        </div>
+      </div>`;
+    return;
+  }
+  if (!filtered.length) {
+    listEl.innerHTML = `
+      <div class="consistency-empty">
+        <h4>当前筛选条件下没有提醒</h4>
+        <p class="hint">可以换个分类或状态筛选，或者清空搜索关键词。</p>
+        <div class="consistency-empty-actions">
+          <button class="primary" type="button" data-consistency-reset-filter="1">清空筛选</button>
+        </div>
+      </div>`;
+    return;
+  }
+  listEl.innerHTML = `<div class="consistency-count-line">当前显示 ${filtered.length} / ${issues.length} 条提醒</div>` + filtered
+    .map((issue) => renderConsistencyCard(issue))
+    .join("");
+}
+
+function renderConsistencyCard(issue) {
+  const severityMeta = CONSISTENCY_SEVERITY_META[issue.severity] || CONSISTENCY_SEVERITY_META.info;
+  const categoryMeta = CONSISTENCY_CATEGORY_META[issue.category] || {
+    label: issue.category_label || issue.category,
+    actionLabel: "去处理",
+  };
+  const categoryLabel = issue.category_label || categoryMeta.label;
+  const chapters = issue.chapters || [];
+  const chapterListText = chapters.length > 1 ? chapters.join("、") : "";
+  return `
+    <article class="consistency-card severity-${escapeHtml(issue.severity)} category-${escapeHtml(issue.category)} ${
+      issue.dismissed ? "is-dismissed" : ""
+    }" data-consistency-card-key="${escapeHtml(issue.key)}">
+      <div class="consistency-card-head">
+        <div class="consistency-card-badges">
+          <span class="consistency-severity-badge ${escapeHtml(severityMeta.className)}">${severityMeta.icon} ${escapeHtml(severityMeta.label)}</span>
+          <span class="consistency-category-badge cat-${escapeHtml(issue.category)}">${escapeHtml(categoryLabel)}</span>
+          <span class="consistency-type-badge">${escapeHtml(issue.type_label || "")}</span>
+          ${issue.dismissed ? '<span class="consistency-dismissed-badge">已忽略</span>' : ""}
+        </div>
+        ${issue.chapter_no ? `<span class="consistency-chapter-pill">第 ${issue.chapter_no} 章</span>` : ""}
+      </div>
+      <h4 class="consistency-card-title">${escapeHtml(issue.title || "")}</h4>
+      <p class="consistency-card-message">${escapeHtml(issue.message || "")}</p>
+      ${chapterListText ? `<p class="consistency-card-chapters">涉及章节：第 ${escapeHtml(chapterListText)} 章</p>` : ""}
+      <div class="consistency-suggestion">
+        <span class="consistency-suggestion-label">怎么处理</span>
+        <span>${escapeHtml(issue.suggestion || "")}</span>
+      </div>
+      ${issue.dismissed && issue.dismissal_note ? `<p class="consistency-dismiss-note">忽略备注：${escapeHtml(issue.dismissal_note)}</p>` : ""}
+      ${
+        issue.dismissed && issue.dismissed_at
+          ? `<p class="consistency-dismiss-meta">忽略于 ${escapeHtml(formatDateTime(issue.dismissed_at))}</p>`
+          : ""
+      }
+      <div class="consistency-card-actions">
+        ${
+          issue.chapter_id && !issue.dismissed
+            ? `<button class="secondary" type="button" data-consistency-chapter-id="${escapeHtml(issue.chapter_id)}">跳到章节</button>`
+            : ""
+        }
+        ${
+          !issue.dismissed
+            ? `<button class="ghost" type="button" data-consistency-go="${escapeHtml(issue.action || "settings")}">${escapeHtml(categoryMeta.actionLabel)}</button>`
+            : ""
+        }
+        ${
+          issue.dismissed
+            ? `<button class="primary" type="button" data-consistency-restore="${escapeHtml(issue.key)}">恢复提醒</button>`
+            : `<button class="ghost" type="button" data-consistency-dismiss="${escapeHtml(issue.key)}">忽略提醒</button>`
+        }
+      </div>
+    </article>`;
+}
+
+function openConsistencyDismissModal(issueKey) {
+  const issue = (state.consistency?.issues || []).find((item) => item.key === issueKey);
+  if (!issue) {
+    window.alert("这条提醒已不存在，请重新检查后再试。");
+    void loadConsistency({ notice: "提醒列表已更新。" });
+    return;
+  }
+  state.consistencyDismissKey = issueKey;
+  $("consistencyDismissTarget").textContent = issue.title || "忽略这条提醒";
+  $("consistencyDismissNoteInput").value = issue.dismissal_note || "";
+  $("confirmConsistencyDismissBtn").disabled = false;
+  $("consistencyDismissModal").classList.remove("hidden");
+  $("consistencyDismissNoteInput").focus();
+}
+
+function closeConsistencyDismissModal() {
+  const modal = $("consistencyDismissModal");
+  if (modal) modal.classList.add("hidden");
+  state.consistencyDismissKey = "";
+}
+
+async function confirmConsistencyDismiss() {
+  if (!state.currentProject || !state.consistencyDismissKey) return;
+  const projectId = state.currentProject.id;
+  const key = state.consistencyDismissKey;
+  const note = $("consistencyDismissNoteInput").value.trim();
+  const button = $("confirmConsistencyDismissBtn");
+  button.disabled = true;
+  try {
+    const data = await request(`/api/projects/${projectId}/consistency/dismiss`, {
+      method: "POST",
+      body: JSON.stringify({ issue_key: key, note: note || null }),
+    });
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.consistency = data;
+    state.consistencyNotice = note
+      ? `已忽略这条提醒，备注：${note}。可在“已忽略”筛选里恢复。`
+      : "已忽略这条提醒，可在“已忽略”筛选里恢复。";
+    state.projectOverview = null;
+    closeConsistencyDismissModal();
+    renderConsistency();
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    window.alert(error.message || "忽略提醒失败，请稍后重试。");
+    if ((error.message || "").includes("已不存在")) {
+      closeConsistencyDismissModal();
+      state.consistency = null;
+      await loadConsistency();
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function restoreConsistencyIssue(issueKey, button) {
+  if (!state.currentProject || !issueKey) return;
+  const projectId = state.currentProject.id;
+  if (button) button.disabled = true;
+  try {
+    const data = await request(`/api/projects/${projectId}/consistency/restore`, {
+      method: "POST",
+      body: JSON.stringify({ issue_key: issueKey }),
+    });
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.consistency = data;
+    state.consistencyNotice = "已恢复这条提醒。";
+    state.projectOverview = null;
+    renderConsistency();
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    window.alert(error.message || "恢复提醒失败，请稍后重试。");
+    if (button) button.disabled = false;
+  }
+}
+
+function setConsistencyCategory(category) {
+  state.consistencyCategory = category || "all";
+  renderConsistency();
+}
+
+function setConsistencyFilter(filter) {
+  state.consistencyFilter = filter || "all";
+  renderConsistency();
+}
+
+function resetConsistencyFilters() {
+  state.consistencyCategory = "all";
+  state.consistencyFilter = "all";
+  state.consistencySearch = "";
+  $("consistencySearchInput").value = "";
+  renderConsistency();
+}
+
+async function handleConsistencyListClick(event) {
+  const dismissButton = event.target.closest("[data-consistency-dismiss]");
+  if (dismissButton) {
+    openConsistencyDismissModal(dismissButton.dataset.consistencyDismiss);
+    return;
+  }
+  const restoreButton = event.target.closest("[data-consistency-restore]");
+  if (restoreButton) {
+    await restoreConsistencyIssue(restoreButton.dataset.consistencyRestore, restoreButton);
+    return;
+  }
+  const chapterButton = event.target.closest("[data-consistency-chapter-id]");
+  if (chapterButton) {
+    if (!(state.chapters || []).length) await loadChapters();
+    await openChapterFromOverview(chapterButton.dataset.consistencyChapterId);
+    return;
+  }
+  const goButton = event.target.closest("[data-consistency-go]");
+  if (goButton) {
+    const action = goButton.dataset.consistencyGo;
+    if (action === "facts") await openProjectFactsModal();
+    else if (["settings", "foreshadows", "characters", "structure"].includes(action)) {
+      await switchProjectTab(action);
+    }
+    return;
+  }
+  const recheckButton = event.target.closest("[data-consistency-recheck]");
+  if (recheckButton) {
+    await loadConsistency({ notice: "已重新检查。" });
+    return;
+  }
+  const resetButton = event.target.closest("[data-consistency-reset-filter]");
+  if (resetButton) {
+    resetConsistencyFilters();
+  }
+}
+
 const SETTING_CATEGORY_META = {
   character: {
     label: "人物",
@@ -7217,6 +7643,7 @@ function closeSettingEntryModal() {
 
 async function refreshAfterSettingsChange() {
   state.characterStates = null;
+  state.consistency = null;
   const tasks = [loadSettingsLibrary()];
   if (state.projectOverview) tasks.push(loadProjectOverview({ silent: true }));
   else if (state.currentProject) state.projectOverview = null;
@@ -7753,6 +8180,49 @@ $("saveForeshadowBtn").addEventListener("click", saveForeshadowFromModal);
 $("foreshadowOperationSelect").addEventListener("change", updateForeshadowModalCopy);
 $("foreshadowModal").addEventListener("click", (event) => {
   if (event.target === $("foreshadowModal")) closeForeshadowModal();
+});
+$("tabConsistency").addEventListener("click", () => switchProjectTab("consistency"));
+$("recheckConsistencyBtn").addEventListener("click", () => {
+  void loadConsistency({ notice: "已重新检查。" });
+});
+$("consistencySearchInput").addEventListener("input", (event) => {
+  state.consistencySearch = event.target.value;
+  renderConsistency();
+});
+$("consistencyCategoryFilters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-consistency-category]");
+  if (!button) return;
+  setConsistencyCategory(button.dataset.consistencyCategory);
+});
+$("consistencySeverityFilters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-consistency-filter]");
+  if (!button) return;
+  setConsistencyFilter(button.dataset.consistencyFilter);
+});
+$("consistencyStats").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-consistency-stat]");
+  if (!button) return;
+  state.consistencyCategory = "all";
+  state.consistencyFilter = button.dataset.consistencyStat || "all";
+  renderConsistency();
+});
+$("consistencyReminder").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-consistency-reminder-category]");
+  if (!button) return;
+  state.consistencyCategory = button.dataset.consistencyReminderCategory || "all";
+  state.consistencyFilter = "warning";
+  renderConsistency();
+});
+$("consistencyList").addEventListener("click", (event) => {
+  void handleConsistencyListClick(event);
+});
+$("closeConsistencyDismissModalBtn").addEventListener("click", closeConsistencyDismissModal);
+$("cancelConsistencyDismissBtn").addEventListener("click", closeConsistencyDismissModal);
+$("confirmConsistencyDismissBtn").addEventListener("click", () => {
+  void confirmConsistencyDismiss();
+});
+$("consistencyDismissModal").addEventListener("click", (event) => {
+  if (event.target === $("consistencyDismissModal")) closeConsistencyDismissModal();
 });
 $("overviewContinueBtn").addEventListener("click", () => {
   const next = state.projectOverview?.next_chapter;
