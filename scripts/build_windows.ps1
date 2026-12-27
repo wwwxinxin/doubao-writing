@@ -38,13 +38,18 @@ $PyInstallerArgs = @(
     "run_desktop.py",
     "--noconfirm",
     "--clean",
-    "--console",
+    "--windowed",
     "--name", "DoubaoWriting",
     "--icon", $IconPath,
     "--add-data", "frontend;frontend",
     "--collect-submodules", "app",
     "--collect-all", "uvicorn",
-    "--collect-all", "sqlmodel"
+    "--collect-all", "sqlmodel",
+    "--collect-all", "webview",
+    "--collect-all", "pythonnet",
+    "--collect-all", "clr_loader",
+    "--hidden-import", "webview.platforms.winforms",
+    "--hidden-import", "webview.platforms.edgechromium"
 )
 
 uv run --with pyinstaller pyinstaller @PyInstallerArgs
