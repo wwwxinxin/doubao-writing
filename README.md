@@ -4,12 +4,12 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 
 ## 下载 Windows 成品
 
-前往 [Releases](https://github.com/wwwxinxin/doubao-writing/releases/latest) 下载 `DoubaoWriting-v0.2.0-windows-x64.zip`，解压后双击 `DoubaoWriting/DoubaoWriting.exe` 即可运行，无需安装 Python。默认打开独立桌面窗口（基于 Microsoft Edge WebView2，Windows 10/11 通常已自带），缺少 WebView2 时自动回退系统浏览器。数据、日志和 `.env` 保存在 exe 同级目录，升级时保留 `data` 文件夹和 `.env`。
+前往 [Releases](https://github.com/wwwxinxin/doubao-writing/releases/latest) 下载 `DoubaoWriting-v0.2.1-windows-x64.zip`，解压后双击 `DoubaoWriting/DoubaoWriting.exe` 即可运行，无需安装 Python。默认打开独立桌面窗口（基于 Microsoft Edge WebView2，Windows 10/11 通常已自带），缺少 WebView2 时自动回退系统浏览器。数据、日志、自动备份和 `.env` 保存在 exe 同级目录，升级时保留 `data` 文件夹和 `.env`；旧版数据库首次启动会自动备份并无损接入 Alembic 迁移管理。
 
 当前版本已完成 M0 工程底座、M1 大纲规划、单章蓝图、流式正文、审稿修复、事实账本、实体状态归约和伏笔提醒：
 
 - FastAPI 本地后端；
-- SQLite 数据库与自动建表；
+- SQLite 数据库 + Alembic 表结构迁移；启动前自动用 SQLite 在线备份 API 备份到数据库同目录 `backups/`（默认保留最近 10 份，可用环境变量 `DOUBAO_BACKUP_KEEP` 调整 1–100），首次升级旧版数据库前也会先备份；无 `alembic_version` 的旧库会在补齐历史缺失列后自动 `stamp` 到当前迁移版本，不丢数据；
 - 项目、大纲、章节、章节版本、异步任务、模型 Trace 数据模型；
 - 应用内模型配置、`.env` 持久化、运行时热更新与连通性测试；模型请求对 408/429/5xx 和网络抖动执行最多 3 次退避重试，并优先遵守供应商 `Retry-After`，流式内容开始输出后不重试以避免重复正文；
 - L1 总纲 AI 生成、版本列表、编辑保存、批准锁定；
@@ -60,7 +60,7 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 - 无需 Node 构建的本地网页界面；
 - Windows 成品默认使用 pywebview（WebView2）桌面窗口启动，关闭窗口自动停止本地服务；WebView2 不可用时自动回退系统浏览器；也可设置 `DOUBAO_USE_BROWSER=1` 强制使用浏览器，`DOUBAO_NO_BROWSER=1` 只启动后台服务。
 
-蓝图后台任务当前仅支持取消尚未开始的排队任务；正文 SSE 生成可在分片或阶段边界请求停止，但不强制杀死已经发出的模型 HTTP 请求，避免留下半写入版本。批量章节回顾和批量事实提取已接入 Job 与 JobEvent，支持事件回放、浏览器自动重连、刷新后恢复运行中任务和章节边界停止；AI 正文、手动修复和自动审稿修复闭环已支持同一服务进程内的刷新接回、断线订阅重连、阶段事件与终态快照回放；低频阶段事件会持久化到 `JobEvent`，但逐字增量和内存正文快照不入库，服务重启、多 worker 部署或进程退出后仍不能从半截模型流续跑，遗留 Job 会在启动时标记为中断并补写错误事件。浏览器本地草稿用于补充服务重启、断网或误关闭场景，不会进入 JSON 备份或跨设备同步。下一步按 `docs/小说生成内核_优化落地版_v2.md` 实现正文 JobEvent 持久化与断点续跑、审稿规则细化、安装包/图标和真实模型联调，并评估把 AI 语义检索扩展到正文生成、审稿和修复的上下文自动召回。
+蓝图后台任务当前仅支持取消尚未开始的排队任务；正文 SSE 生成可在分片或阶段边界请求停止，但不强制杀死已经发出的模型 HTTP 请求，避免留下半写入版本。批量章节回顾和批量事实提取已接入 Job 与 JobEvent，支持事件回放、浏览器自动重连、刷新后恢复运行中任务和章节边界停止；AI 正文、手动修复和自动审稿修复闭环已支持同一服务进程内的刷新接回、断线订阅重连、阶段事件与终态快照回放；低频阶段事件会持久化到 `JobEvent`，但逐字增量和内存正文快照不入库，服务重启、多 worker 部署或进程退出后仍不能从半截模型流续跑，遗留 Job 会在启动时标记为中断并补写错误事件。浏览器本地草稿用于补充服务重启、断网或误关闭场景，不会进入 JSON 备份或跨设备同步。
 
 ## 快速开始
 
@@ -88,6 +88,23 @@ python run_desktop.py
 
 如果默认端口 `8765` 被占用，启动器会自动尝试后续端口。
 
+### 数据库迁移与自动备份
+
+- 应用每次启动（`init_db()`）都会先备份已有且非空的 SQLite 数据库，再执行 `alembic upgrade head`：
+  - 备份文件位于数据库同目录的 `backups/`，例如 `data/backups/doubao_writing_startup_20261227_192726.db`；
+  - 通过 SQLite 在线备份 API 复制，不直接拷贝可能处于 WAL 写入状态的文件；默认保留最近 10 份（`DOUBAO_BACKUP_KEEP=1..100` 可调），更旧的自动轮转删除；
+  - 备份失败只在日志中提示，不会阻止应用启动。
+- 迁移脚本位于 `alembic/`，基线版本 `4de3ec9e0e72` 创建全部 23 张表。全新数据库直接 `upgrade head` 建表；引入 Alembic 之前的旧版本地数据库（存在业务表但没有 `alembic_version`）会先补齐 `projects.chapter_target_words`、`chapters.recap/volume_id/target_words`、`jobs.checkpoint_json`、`reverse_analysis_reports.title` 等历史列，再 `stamp head`，不会清空已有项目数据。
+- 后续模型新增字段时，在 `app/models.py` 改完后生成新迁移并提交 `alembic/versions/` 中的脚本；应用启动会自动升级到最新版本。可用命令查看当前版本：
+
+```powershell
+uv run alembic current
+uv run alembic history
+uv run python scripts/test_migrations_backup_flow.py
+```
+
+- 手动恢复：先关闭豆包写作，把 `data/backups/` 里选定的 `.db` 备份复制覆盖 `data/doubao_writing.db`（同时删除同目录的 `doubao_writing.db-wal`、`doubao_writing.db-shm`），再重新启动。
+
 ### 打包 Windows 可执行目录
 
 在项目根目录执行：
@@ -98,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 
 也可以直接双击 `scripts\build_windows.bat`。
 
-产物位于 `dist\DoubaoWriting\`，双击其中的 `DoubaoWriting.exe` 即可运行。打包版使用 `assets/icon.ico` 作为程序图标；如需重新生成图标，可执行 `powershell -ExecutionPolicy Bypass -File scripts\generate_icon.ps1`。打包版的数据库、日志和 `.env` 都放在 exe 同级目录；升级时保留 `data` 文件夹和 `.env`。当前为控制台模式，便于查看本地服务日志，关闭控制台窗口即停止服务。
+产物位于 `dist\DoubaoWriting\`，双击其中的 `DoubaoWriting.exe` 即可运行。打包版使用 `assets/icon.ico` 作为程序图标；如需重新生成图标，可执行 `powershell -ExecutionPolicy Bypass -File scripts\generate_icon.ps1`。打包版的数据库、日志、自动备份和 `.env` 都放在 exe 同级目录；升级时保留 `data` 文件夹和 `.env`。默认以 pywebview（WebView2）独立桌面窗口运行，无控制台窗口：关闭窗口即自动停止本地服务；日志写入 `data\logs\desktop.log`；缺少 WebView2 时自动回退系统浏览器，也可用 `DOUBAO_USE_BROWSER=1` 强制浏览器、`DOUBAO_NO_BROWSER=1` 只启动后台服务。打包时已包含 `alembic/` 与 `alembic.ini`，首次启动会自动迁移数据库并生成启动前备份。
 
 打包完成后会自动调用发布校验脚本。也可单独执行：
 
@@ -168,7 +185,7 @@ MODEL_TIMEOUT=120
 app/
   main.py              # FastAPI 入口
   config.py            # 本地配置
-  database.py          # SQLite 引擎和会话
+  database.py          # SQLite 引擎、自动备份与 Alembic 迁移入口
   models.py            # 数据库模型
   schemas.py           # API 数据结构
   routers/             # API 路由
@@ -176,15 +193,20 @@ app/
   services/            # 任务、蓝图和 Trace 服务
   llm/                 # 模型网关
 frontend/              # 本地前端页面
-data/                  # SQLite 数据库和导出文件
+alembic/               # Alembic 迁移脚本与配置
+alembic.ini            # Alembic 命令行配置
+data/                  # SQLite 数据库、自动备份和导出文件
 docs/                  # 架构方案文档
 ```
 
 ## 常用命令
 
 ```powershell
-# 初始化数据库
+# 初始化/升级数据库（先自动备份再执行迁移）
 uv run python scripts/init_db.py
+
+# 运行数据库迁移与自动备份测试（空库迁移、旧库 stamp、列补齐、备份轮转）
+uv run python scripts/test_migrations_backup_flow.py
 
 # 启动服务
 uv run python run_desktop.py
