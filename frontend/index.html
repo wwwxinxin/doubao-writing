@@ -79,6 +79,8 @@
               <div class="tabs">
                 <button id="tabOverview" class="tab active" type="button">项目总览</button>
                 <button id="tabInspiration" class="tab" type="button">灵感策划</button>
+                <button id="tabMaterials" class="tab" type="button">素材库</button>
+                <button id="tabSubmission" class="tab" type="button">投稿资料</button>
                 <button id="tabStructure" class="tab" type="button">结构管理</button>
                 <button id="tabSettings" class="tab" type="button">设定资料</button>
                 <button id="tabCharacters" class="tab" type="button">角色状态</button>
@@ -290,6 +292,170 @@
                 </div>
                 <div id="inspirationVolumeGoals" class="inspiration-goals-grid"></div>
               </section>
+            </div>
+          </section>
+
+          <section id="materialsPanel" class="materials-panel hidden">
+            <div class="materials-toolbar card">
+              <div>
+                <span class="ov-eyebrow">素材库</span>
+                <h3>保存参考样本与风格模板，写作时再选用</h3>
+                <p class="hint">保存你认可的文风、范文或润色模板；存入素材库不等于本次已经启用，点“选用”后才会注入对应环节。选用只对当前项目生效，作者最终确认。</p>
+              </div>
+              <div class="materials-toolbar-actions">
+                <span id="materialsActiveSummary" class="materials-active-summary"></span>
+                <button id="refreshMaterialsBtn" class="ghost" type="button">刷新</button>
+                <button id="addMaterialBtn" class="secondary" type="button">+ 新增素材</button>
+              </div>
+            </div>
+
+            <div id="materialsNotice" class="writing-notice hidden"></div>
+            <div id="materialsLoading" class="writing-loading card hidden">
+              <p class="hint">正在读取素材库…</p>
+            </div>
+
+            <div id="materialsContent" class="materials-content hidden">
+              <div class="materials-layout">
+                <aside class="materials-sidebar card">
+                  <div class="materials-sidebar-head">
+                    <strong>素材分类</strong>
+                    <span class="hint">按生成环节选用</span>
+                  </div>
+                  <div id="materialsCategories" class="materials-categories"></div>
+                  <div class="materials-side-note">
+                    <span class="ov-eyebrow">当前选用</span>
+                    <div id="materialsActiveList" class="materials-active-list"></div>
+                  </div>
+                  <p class="hint materials-side-help">同一环节只保留一个已选用模板；个人范文可与当前环节模板同时选用。</p>
+                </aside>
+                <div class="materials-main">
+                  <div class="materials-main-head card">
+                    <div>
+                      <h4 id="materialsListTitle">全部素材</h4>
+                      <p id="materialsListMeta" class="hint"></p>
+                    </div>
+                    <div class="materials-search-wrap">
+                      <input id="materialsSearchInput" maxlength="100" placeholder="搜索标题、正文、说明或标签" />
+                    </div>
+                  </div>
+                  <div id="materialsGrid" class="materials-grid"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section id="submissionPanel" class="submission-panel hidden">
+            <div class="submission-toolbar card">
+              <div>
+                <span class="ov-eyebrow">投稿资料 · 投稿大纲</span>
+                <h3>整理作品介绍与故事资料，生成可直接投稿的大纲</h3>
+                <p class="hint">作品介绍、投稿大纲和提交前核对都在本页完成；AI 只生成提案，点保存后才会写入。提交前请核对人物、情节与正文一致，资料只保存在本地。</p>
+              </div>
+              <div class="submission-toolbar-actions">
+                <span id="submissionContextChips" class="inspiration-context-chips"></span>
+                <button id="refreshSubmissionBtn" class="ghost" type="button">刷新</button>
+              </div>
+            </div>
+
+            <div id="submissionNotice" class="writing-notice hidden"></div>
+            <div id="submissionLoading" class="writing-loading card hidden">
+              <p class="hint">正在读取投稿资料…</p>
+            </div>
+
+            <div id="submissionContent" class="submission-content hidden">
+              <div class="submission-layout">
+                <section class="submission-card submission-intro-card card">
+                  <div class="submission-card-head">
+                    <div>
+                      <span class="ov-eyebrow">作品介绍</span>
+                      <h4>先写清这本书是什么、卖给谁、好看在哪</h4>
+                      <p class="hint">这些字段会用于排版预览、复制文本和导出 TXT；可随作品进度随时回来修改。</p>
+                    </div>
+                    <span id="submissionProfileMeta" class="inspiration-meta"></span>
+                  </div>
+                  <div class="submission-field-grid">
+                    <label class="submission-field">
+                      <span>笔名</span>
+                      <input id="submissionPenName" maxlength="120" placeholder="投稿时使用的笔名" />
+                    </label>
+                    <label class="submission-field">
+                      <span>联系方式</span>
+                      <input id="submissionContact" maxlength="300" placeholder="QQ / 邮箱 / 微信（按投稿平台要求填写）" />
+                    </label>
+                    <label class="submission-field">
+                      <span>目标平台</span>
+                      <input id="submissionTargetPlatform" maxlength="200" placeholder="例如：起点中文网 / 晋江文学城 / 番茄小说" />
+                    </label>
+                    <label class="submission-field">
+                      <span>题材标签</span>
+                      <input id="submissionGenreTags" maxlength="300" placeholder="例如：悬疑, 灯塔, 旧案" />
+                    </label>
+                    <label class="submission-field">
+                      <span>篇幅 / 字数</span>
+                      <input id="submissionWordCountNote" maxlength="200" placeholder="例如：预计 30 万字 / 已写 12 万字" />
+                    </label>
+                    <label class="submission-field">
+                      <span>完成状态</span>
+                      <input id="submissionCompletionStatus" maxlength="100" placeholder="例如：构思中 / 连载中 / 已完结" />
+                    </label>
+                  </div>
+                  <label class="submission-field">
+                    <span>作品卖点</span>
+                    <textarea id="submissionSellingPoints" rows="4" maxlength="8000" placeholder="3-5 条，每条一句，说清读者为什么想看：例如“灯塔潮汐倒计时，开篇就进入封港危机”。"></textarea>
+                  </label>
+                  <label class="submission-field">
+                    <span>作品简介</span>
+                    <textarea id="submissionSynopsis" rows="6" maxlength="12000" placeholder="200-350 字，像真实投稿简介一样有钩子、有主角、有核心冲突和悬念。"></textarea>
+                  </label>
+                  <label class="submission-field">
+                    <span>人物小传（可选）</span>
+                    <textarea id="submissionCharacterIntro" rows="4" maxlength="12000" placeholder="主要人物的小传与关系，可留空；也可由 AI 投稿大纲先整理。"></textarea>
+                  </label>
+                  <label class="submission-field">
+                    <span>作者简介（可选）</span>
+                    <textarea id="submissionAuthorIntro" rows="3" maxlength="4000" placeholder="简短介绍创作经历、擅长题材或更新承诺。"></textarea>
+                  </label>
+                  <label class="submission-field">
+                    <span>备注（可选）</span>
+                    <textarea id="submissionNotes" rows="2" maxlength="6000" placeholder="投稿备注、联系时间、编辑沟通记录等。"></textarea>
+                  </label>
+                  <div class="submission-card-foot">
+                    <span id="submissionSaveHint" class="hint"></span>
+                    <button id="saveSubmissionProfileBtn" class="primary" type="button">保存投稿资料</button>
+                  </div>
+                </section>
+
+                <section class="submission-card submission-outline-card card">
+                  <div class="submission-card-head">
+                    <div>
+                      <span class="ov-eyebrow">投稿大纲</span>
+                      <h4>用 AI 整理，或在这里直接手写修改</h4>
+                      <p class="hint">AI 会结合灵感总概要、L1/L2 大纲、设定资料、角色状态与章节回顾整理投稿大纲；生成后先在这里预览，点“保存大纲”才会写入。</p>
+                    </div>
+                  </div>
+                  <label class="submission-field">
+                    <span>补充要求（可选）</span>
+                    <textarea id="submissionInstruction" rows="3" maxlength="2000" placeholder="例如：突出悬疑和开篇钩子，面向起点男频，不要剧透最终结局。"></textarea>
+                  </label>
+                  <div class="submission-outline-actions">
+                    <button id="generateSubmissionOutlineBtn" class="secondary" type="button">生成投稿大纲</button>
+                    <span id="submissionGenerateHint" class="hint"></span>
+                  </div>
+                  <div class="submission-outline-meta-row">
+                    <span id="submissionOutlineMeta" class="hint"></span>
+                    <button id="previewSubmissionBtn" class="ghost" type="button">预览排版</button>
+                  </div>
+                  <textarea id="submissionOutlineInput" class="submission-outline-editor" rows="20" maxlength="50000" placeholder="点击“生成投稿大纲”，或直接在这里手写 / 粘贴投稿大纲…"></textarea>
+                  <div class="submission-card-foot submission-outline-foot">
+                    <div class="submission-output-actions">
+                      <button id="copySubmissionBtn" class="ghost" type="button">复制文本</button>
+                      <button id="exportSubmissionTxtBtn" class="ghost" type="button">导出 TXT</button>
+                    </div>
+                    <button id="saveSubmissionOutlineBtn" class="primary" type="button">保存大纲</button>
+                  </div>
+                  <p class="hint submission-submit-check">提交前核对：主角姓名与身份、关键设定与金手指、各卷主线与卷末钩子、已写正文中的情节走向，是否与大纲一致。</p>
+                </section>
+              </div>
             </div>
           </section>
 
@@ -667,6 +833,7 @@
                   <button id="exportChapterBtn" class="ghost" type="button" disabled>导出本章</button>
                   <button id="toggleRecapBtn" class="ghost" type="button" disabled>章节回顾</button>
                   <button id="generateDraftBtn" class="secondary" type="button" disabled>AI 写正文</button>
+                  <button id="polishDraftBtn" class="ghost" type="button" disabled>AI 润色</button>
                   <button class="stop-generation-btn danger hidden" type="button">停止生成</button>
                   <button id="saveChapter" class="primary" type="button" disabled>保存版本</button>
                 </div>
@@ -1202,6 +1369,110 @@
           <button id="deleteInspirationGoalBtn" class="ghost danger inspiration-goal-delete hidden" type="button">删除卷目标</button>
           <button id="cancelInspirationGoalBtn" class="ghost" type="button">取消</button>
           <button id="saveInspirationGoalBtn" class="primary" type="button">保存卷目标</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="materialModal" class="modal-overlay hidden">
+      <div class="modal-card material-modal-card">
+        <div class="modal-head">
+          <h3 id="materialModalTitle">新增素材</h3>
+          <button id="closeMaterialModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p id="materialModalHint" class="hint"></p>
+        <div class="form-row-2">
+          <label>
+            素材类型
+            <select id="materialKindSelect">
+              <option value="template">风格模板</option>
+              <option value="sample">个人范文</option>
+            </select>
+          </label>
+          <label>
+            用于哪个环节
+            <select id="materialStageSelect"></select>
+          </label>
+        </div>
+        <label>
+          标题
+          <input id="materialTitleInput" maxlength="160" placeholder="例如：正文模板·冷峻短句 / 个人范文·雾港开头" />
+        </label>
+        <label>
+          模板正文 / 范文内容
+          <textarea id="materialContentInput" rows="10" maxlength="30000" placeholder="粘贴范文段落，或写清模板要参考的风格要点，例如：多用短句，少用形容词，对话短促，环境描写要冷……"></textarea>
+        </label>
+        <div class="form-row-2">
+          <label>
+            适用说明（可选）
+            <input id="materialNoteInput" maxlength="1000" placeholder="例如：只参考短句节奏与冷雾氛围，不照搬情节" />
+          </label>
+          <label>
+            标签（可选）
+            <input id="materialTagsInput" maxlength="300" placeholder="用逗号分隔，例如：冷雾,短句,悬疑" />
+          </label>
+        </div>
+        <label class="material-active-check">
+          <input id="materialActiveCheck" type="checkbox" />
+          <span>保存后立即选用（同一环节只保留一个已选用项）</span>
+        </label>
+        <div id="materialModalError" class="hint error-text"></div>
+        <div class="modal-actions">
+          <button id="cancelMaterialBtn" class="ghost" type="button">取消</button>
+          <button id="saveMaterialBtn" class="primary" type="button">保存素材</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="materialDeleteModal" class="modal-overlay hidden">
+      <div class="modal-card material-delete-card">
+        <div class="modal-head">
+          <h3>删除素材</h3>
+          <button id="closeMaterialDeleteModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p id="materialDeleteHint" class="hint"></p>
+        <div class="modal-actions">
+          <button id="cancelDeleteMaterialBtn" class="ghost" type="button">取消</button>
+          <button id="confirmDeleteMaterialBtn" class="danger" type="button">删除</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="polishModal" class="modal-overlay hidden">
+      <div class="modal-card polish-modal-card">
+        <div class="modal-head">
+          <h3>AI 润色正文</h3>
+          <button id="closePolishModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">AI 只做语言润色，保留原意、情节、人物、设定与章末钩子；完成后会保存为新的“AI 润色稿”版本，不覆盖旧版。</p>
+        <div id="polishTemplateInfo" class="polish-template-info"></div>
+        <label>
+          本次润色模板
+          <select id="polishTemplateSelect"></select>
+        </label>
+        <label>
+          润色要求（可选）
+          <textarea id="polishInstructionInput" rows="4" maxlength="3000" placeholder="例如：整体更克制，去掉重复用词，对话更短，保留留白和冷雾氛围。"></textarea>
+        </label>
+        <div id="polishModalError" class="hint error-text"></div>
+        <div class="modal-actions">
+          <button id="cancelPolishBtn" class="ghost" type="button">取消</button>
+          <button id="runPolishBtn" class="primary" type="button">开始润色</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="submissionPreviewModal" class="modal-overlay hidden">
+      <div class="modal-card submission-preview-card">
+        <div class="modal-head">
+          <h3 id="submissionPreviewTitle">投稿资料排版预览</h3>
+          <button id="closeSubmissionPreviewBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p id="submissionPreviewDirtyHint" class="hint"></p>
+        <div id="submissionPreviewBody" class="submission-preview-body"></div>
+        <div class="modal-actions submission-preview-actions">
+          <button id="previewCopySubmissionBtn" class="ghost" type="button">复制文本</button>
+          <button id="previewExportSubmissionBtn" class="secondary" type="button">导出 TXT</button>
+          <button id="closeSubmissionPreviewBottomBtn" class="primary" type="button">关闭</button>
         </div>
       </div>
     </div>

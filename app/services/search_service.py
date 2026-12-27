@@ -11,6 +11,7 @@ _VERSION_KIND_NAMES = {
     "manual_save": "手动保存",
     "ai_generated": "AI 正文",
     "ai_fixed": "AI 修复",
+    "ai_polished": "AI 润色",
     "blueprint": "蓝图快照",
 }
 

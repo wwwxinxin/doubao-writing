@@ -16,7 +16,7 @@ from app.models import (
 )
 from app.services.draft_service import count_words
 
-CONTENT_VERSION_KINDS = {"manual_save", "ai_generated", "ai_fixed"}
+CONTENT_VERSION_KINDS = {"manual_save", "ai_generated", "ai_fixed", "ai_polished"}
 
 
 class ChapterMergeError(ValueError):

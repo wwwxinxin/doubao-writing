@@ -16,10 +16,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
 from app.agents.draft_agent import DraftAgent
+from app.agents.materials_agent import MaterialsAgent, POLISH_PROMPT_VERSION
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
 from app.agents.review_agent import FIX_PROMPT_VERSION, ReviewAgent
 from app.database import engine, get_session
-from app.llm.gateway import llm_gateway
+from app.llm.gateway import ModelNotConfiguredError, llm_gateway
 from app.models import (
     Chapter,
     ChapterReview,
@@ -37,6 +38,8 @@ from app.schemas import (
     ChapterCreate,
     ChapterLockUpdate,
     ChapterMoveRequest,
+    ChapterPolishRequest,
+    ChapterPolishResponse,
     ChapterRead,
     ChapterRecapGenerateResponse,
     ChapterUpdate,
@@ -56,6 +59,7 @@ from app.services import (
     fact_service,
     generation_control,
     job_service,
+    materials_service,
     recap_service,
     review_config_service,
     review_service,
@@ -854,7 +858,7 @@ def get_chapter_context(
         raise HTTPException(status_code=404, detail="章节不存在")
 
     bundle = fact_service.build_continuity_bundle(
-        session, chapter.project_id, chapter
+        session, chapter.project_id, chapter, purpose="draft"
     )
     return {
         "chapter_id": chapter_id,
@@ -889,7 +893,7 @@ async def stream_ai_draft(
         raise HTTPException(status_code=404, detail="项目不存在")
 
     continuity_context = fact_service.build_continuity_context(
-        session, chapter.project_id, chapter
+        session, chapter.project_id, chapter, purpose="draft"
     )
 
     continuation_prefix, continuation_job_id, continuation_job_type = (
@@ -1244,7 +1248,7 @@ async def fix_chapter_stream(
         raise HTTPException(status_code=404, detail="项目不存在")
 
     continuity_context = fact_service.build_continuity_context(
-        session, chapter.project_id, chapter
+        session, chapter.project_id, chapter, purpose="polish"
     )
     (
         continuation_prefix,
@@ -1457,6 +1461,153 @@ async def fix_chapter_stream(
 
     hub_session.task = asyncio.create_task(run_fix_generation())
     return _generation_stream_response(hub_session)
+
+
+@router.post("/{chapter_id}/polish", response_model=ChapterPolishResponse)
+async def polish_chapter(
+    chapter_id: str,
+    payload: ChapterPolishRequest | None = None,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+    _ensure_chapter_writable(chapter)
+
+    latest_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_text = (latest_version.content_md or "").strip() if latest_version else ""
+    if not draft_text:
+        raise HTTPException(status_code=400, detail="当前章节没有可润色的正文")
+
+    project = session.get(Project, chapter.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    material_id = payload.material_id if payload else None
+    instruction = ((payload.instruction if payload else None) or "").strip() or None
+    try:
+        material_section, material_stats = (
+            materials_service.build_polish_materials_context(
+                session,
+                chapter.project_id,
+                material_id=material_id,
+                max_chars=1800,
+            )
+        )
+    except materials_service.MaterialError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    continuity_context = fact_service.build_continuity_context(
+        session, chapter.project_id, chapter
+    )
+    blueprint_version = _latest_blueprint_version(session, chapter_id)
+    blueprint_data = _blueprint_read(chapter, blueprint_version).blueprint or {}
+    messages = MaterialsAgent.build_polish_messages(
+        project=project,
+        chapter=chapter,
+        draft=draft_text,
+        blueprint=blueprint_data,
+        instruction=instruction,
+        material_context=material_section,
+        continuity_context=continuity_context,
+    )
+
+    started = time.perf_counter()
+    try:
+        raw_content, usage = await llm_gateway.chat(
+            messages,
+            temperature=0.55,
+            max_tokens=12000,
+        )
+    except ModelNotConfiguredError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - 模型调用失败需记录并转成可读提示
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter_id,
+            agent_name=MaterialsAgent.name,
+            prompt_version=POLISH_PROMPT_VERSION,
+            messages=messages,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            status="failed",
+            error_message=str(exc),
+        )
+        raise HTTPException(status_code=502, detail=f"润色模型调用失败：{exc}") from exc
+    latency_ms = int((time.perf_counter() - started) * 1000)
+
+    content = (raw_content or "").strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n?", "", content)
+        if content.rstrip().endswith("```"):
+            content = content.rstrip()[:-3].rstrip()
+    if not content:
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter_id,
+            agent_name=MaterialsAgent.name,
+            prompt_version=POLISH_PROMPT_VERSION,
+            messages=messages,
+            response_content=raw_content,
+            usage=usage,
+            latency_ms=latency_ms,
+            status="parse_error",
+            error_message="模型未返回有效正文",
+        )
+        raise HTTPException(status_code=502, detail="模型未返回有效正文，请重试。")
+    if content.strip() == draft_text.strip():
+        record_model_trace(
+            project_id=chapter.project_id,
+            chapter_id=chapter_id,
+            agent_name=MaterialsAgent.name,
+            prompt_version=POLISH_PROMPT_VERSION,
+            messages=messages,
+            response_content=raw_content,
+            usage=usage,
+            latency_ms=latency_ms,
+            status="success",
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="润色后的正文与当前正文一致，未生成新版本。请调整润色要求或润色模板后重试。",
+        )
+
+    version = draft_service.save_generated_content(
+        session,
+        chapter,
+        content,
+        kind="ai_polished",
+        label_prefix="AI 润色稿",
+        generator=MaterialsAgent.name,
+        prompt_version=POLISH_PROMPT_VERSION,
+        model_name=llm_gateway.model,
+        metadata={
+            "material_id": material_id,
+            "material_titles": list(material_stats.get("titles", [])),
+            "instruction": instruction,
+            "source_version_id": latest_version.id if latest_version else None,
+            "source_version_no": latest_version.version_no if latest_version else None,
+        },
+    )
+    record_model_trace(
+        project_id=chapter.project_id,
+        chapter_id=chapter_id,
+        agent_name=MaterialsAgent.name,
+        prompt_version=POLISH_PROMPT_VERSION,
+        messages=messages,
+        response_content=raw_content,
+        usage=usage,
+        latency_ms=latency_ms,
+        status="success",
+    )
+    titles = list(material_stats.get("titles", []))
+    stages = list(material_stats.get("stages", []))
+    return {
+        "version": version,
+        "content_md": content,
+        "word_count": draft_service.count_words(content),
+        "material_title": titles[0] if titles else None,
+        "material_stage": stages[0] if stages else None,
+    }
 
 
 @router.post("/{chapter_id}/auto-fix/stream")

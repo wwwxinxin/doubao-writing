@@ -1089,8 +1089,14 @@ def build_continuity_bundle(
     chapter: Chapter,
     *,
     max_chars: int = 6000,
+    purpose: str | None = None,
+    material_id: str | None = None,
 ) -> dict[str, Any]:
-    """按相关性和字符预算组装连续性上下文，并返回裁剪统计。"""
+    """按相关性和字符预算组装连续性上下文，并返回裁剪统计。
+
+    purpose 为 "draft" 时注入已选用的正文风格模板与个人范文；
+    为 "polish" 时注入正文润色模板与个人范文（可由 material_id 指定本次模板）。
+    """
     max_chars = max(800, int(max_chars))
 
     previous_chapter = _get_previous_chapter(session, chapter)
@@ -1131,6 +1137,26 @@ def build_continuity_bundle(
     from app.services.inspiration_service import build_chapter_volume_goal_context
 
     volume_goal_section = build_chapter_volume_goal_context(session, chapter)
+
+    materials_section = ""
+    materials_stats: dict[str, Any] = {
+        "included": False,
+        "chars": 0,
+        "titles": [],
+        "stages": [],
+        "warnings": [],
+    }
+    if purpose in {"draft", "polish"}:
+        from app.services import materials_service
+
+        materials_section, materials_stats = materials_service.build_stage_materials_context(
+            session,
+            project_id,
+            "draft" if purpose == "draft" else "polish",
+            include_sample=True,
+            max_chars=min(1800, max(600, max_chars // 3)),
+            material_id=material_id if purpose == "polish" else None,
+        )
 
     overview = build_continuity_overview(
         session,
@@ -1207,6 +1233,7 @@ def build_continuity_bundle(
         - len(previous_context or "")
         - len(settings_section or "")
         - len(volume_goal_section or "")
+        - len(materials_section or "")
         - 260,
     )
     weighted_sections = [
@@ -1232,6 +1259,8 @@ def build_continuity_bundle(
         sections.append(settings_section)
     if volume_goal_section:
         sections.append(volume_goal_section)
+    if materials_section:
+        sections.append(materials_section)
     if history_text:
         sections.append("相关历史正文片段：\n" + history_text)
     if entity_text:
@@ -1256,6 +1285,11 @@ def build_continuity_bundle(
         "settings_chars": len(settings_section),
         "volume_goal_included": bool(volume_goal_section),
         "volume_goal_chars": len(volume_goal_section),
+        "materials_included": bool(materials_stats.get("included")),
+        "materials_chars": int(materials_stats.get("chars", 0) or 0),
+        "material_titles": list(materials_stats.get("titles", [])),
+        "materials_warnings": list(materials_stats.get("warnings", [])),
+        "context_purpose": purpose,
         "history_scanned_chapters": history["scanned_chapters"],
         "history_candidates": history["candidates"],
         "history_included": history_included,
@@ -1280,6 +1314,15 @@ def build_continuity_context(
     session: Session,
     project_id: str,
     chapter: Chapter,
+    *,
+    purpose: str | None = None,
+    material_id: str | None = None,
 ) -> str:
     """组装当前章节生成所需的最小连续性上下文。"""
-    return build_continuity_bundle(session, project_id, chapter)["context"]
+    return build_continuity_bundle(
+        session,
+        project_id,
+        chapter,
+        purpose=purpose,
+        material_id=material_id,
+    )["context"]

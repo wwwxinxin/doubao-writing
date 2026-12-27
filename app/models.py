@@ -286,6 +286,45 @@ class VolumeGoal(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class MaterialItem(SQLModel, table=True):
+    __tablename__ = "material_items"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    kind: str = Field(default="template", index=True)
+    stage: str = Field(default="draft", index=True)
+    title: str
+    content: str
+    note: str = Field(default="")
+    tags: str = Field(default="")
+    is_active: bool = Field(default=False, index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SubmissionProfile(SQLModel, table=True):
+    __tablename__ = "submission_profiles"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True, unique=True)
+    pen_name: str = Field(default="")
+    contact: str = Field(default="")
+    target_platform: str = Field(default="")
+    genre_tags: str = Field(default="")
+    word_count_note: str = Field(default="")
+    completion_status: str = Field(default="")
+    selling_points: str = Field(default="")
+    synopsis: str = Field(default="")
+    outline_md: str = Field(default="")
+    character_intro: str = Field(default="")
+    author_intro: str = Field(default="")
+    notes: str = Field(default="")
+    ai_model_name: str = Field(default="")
+    ai_generated_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ReverseAnalysisReport(SQLModel, table=True):
     __tablename__ = "reverse_analysis_reports"
 

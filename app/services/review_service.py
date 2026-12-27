@@ -8,7 +8,7 @@ from sqlmodel import Session, desc, select
 from app.agents.review_agent import REVIEW_PROMPT_VERSION
 from app.models import Chapter, ChapterReview, ChapterVersion
 
-CONTENT_VERSION_KINDS = {"manual_save", "ai_generated", "ai_fixed"}
+CONTENT_VERSION_KINDS = {"manual_save", "ai_generated", "ai_fixed", "ai_polished"}
 SEVERITIES = {"blocker", "major", "minor"}
 FIX_SCOPE_LEVELS: dict[str, set[str]] = {
     "blocker_only": {"blocker"},

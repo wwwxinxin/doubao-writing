@@ -12,7 +12,12 @@ from app.services.character_state_service import build_character_state_tracker
 from app.services.consistency_service import build_consistency_tracker
 from app.services.fact_service import build_continuity_overview
 from app.services.setting_service import build_settings_stats
-from app.services import inspiration_service, writing_stats_service
+from app.services import (
+    inspiration_service,
+    materials_service,
+    submission_service,
+    writing_stats_service,
+)
 
 router = APIRouter()
 
@@ -155,6 +160,8 @@ def get_project_overview(
     consistency_stats = consistency_tracker["stats"]
     writing_summary = writing_stats_service.build_writing_summary(session, project_id)
     inspiration_summary = inspiration_service.build_overview_summary(session, project_id)
+    materials_summary = materials_service.build_overview_summary(session, project_id)
+    submission_summary = submission_service.build_overview_summary(session, project_id)
     covered_consistency_types = {
         ("character", "after_death"),
         ("character", "post_death_mention"),
@@ -353,8 +360,34 @@ def get_project_overview(
             }
         )
 
+    materials_todos = []
+    if chapters and materials_summary["total_count"] == 0:
+        materials_todos.append(
+            {
+                "key": "materials",
+                "title": "素材库还没有范文或风格模板",
+                "count": 1,
+                "hint": "保存认可的范文或润色模板，写作时点“选用”才会注入正文生成、修复和润色；不选用不会生效",
+                "items": [],
+            }
+        )
+
+    submission_todos = []
+    if chapters and not submission_summary["has_outline"]:
+        submission_todos.append(
+            {
+                "key": "submission",
+                "title": "投稿资料与投稿大纲还没整理",
+                "count": 1,
+                "hint": "整理作品卖点与简介，可用 AI 生成投稿大纲；确认保存后复制或导出 TXT，提交前核对人物情节与正文一致",
+                "items": [],
+            }
+        )
+
     todos = [
         *inspiration_todos,
+        *materials_todos,
+        *submission_todos,
         *daily_goal_todos,
         {
             "key": "foreshadows",
@@ -504,6 +537,8 @@ def get_project_overview(
         },
         "writing": writing_summary,
         "inspiration": inspiration_summary,
+        "materials": materials_summary,
+        "submission": submission_summary,
     }
 
 

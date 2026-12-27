@@ -253,6 +253,14 @@ def build_reference_context(
             lines.append(line)
         parts.append("结构管理中的现有分卷：\n" + "\n".join(lines))
 
+    from app.services import materials_service
+
+    material_section, _material_stats = materials_service.build_inspiration_materials_context(
+        session, project_id, max_chars=1400
+    )
+    if material_section:
+        parts.append(material_section)
+
     context = "\n\n".join(parts)
     if len(context) > max_chars:
         context = context[: max_chars - 1] + "…"

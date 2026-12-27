@@ -87,6 +87,27 @@ const state = {
   editingInspirationGoalId: "",
   inspirationGoalVolumeId: "",
   inspirationGoalSaving: false,
+  materials: null,
+  materialsNotice: "",
+  materialsNoticeType: "success",
+  materialsRequestToken: 0,
+  materialsBusy: "",
+  materialsCategory: "all",
+  materialsSearch: "",
+  editingMaterialId: "",
+  materialSaving: false,
+  deleteMaterialId: "",
+  deleteMaterialSaving: false,
+  polishRunning: false,
+  polishTargetChapterId: "",
+  submission: null,
+  submissionNotice: "",
+  submissionNoticeType: "success",
+  submissionRequestToken: 0,
+  submissionBusy: "",
+  submissionDirty: false,
+  submissionFormProjectId: "",
+  submissionAiMeta: null,
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -345,7 +366,7 @@ function resetEditorRecoverySession() {
 }
 
 function hasUnsavedChanges() {
-  return state.chapterDirty || state.outlineDirty;
+  return state.chapterDirty || state.outlineDirty || state.submissionDirty;
 }
 
 async function checkHealth() {
@@ -721,6 +742,8 @@ function switchTab(tab) {
   state.activeTab = tab;
   $("tabOverview").classList.toggle("active", tab === "overview");
   $("tabInspiration").classList.toggle("active", tab === "inspiration");
+  $("tabMaterials").classList.toggle("active", tab === "materials");
+  $("tabSubmission").classList.toggle("active", tab === "submission");
   $("tabStructure").classList.toggle("active", tab === "structure");
   $("tabSettings").classList.toggle("active", tab === "settings");
   $("tabCharacters").classList.toggle("active", tab === "characters");
@@ -731,6 +754,8 @@ function switchTab(tab) {
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
   $("inspirationPanel").classList.toggle("hidden", tab !== "inspiration");
+  $("materialsPanel").classList.toggle("hidden", tab !== "materials");
+  $("submissionPanel").classList.toggle("hidden", tab !== "submission");
   $("structurePanel").classList.toggle("hidden", tab !== "structure");
   $("settingsPanel").classList.toggle("hidden", tab !== "settings");
   $("charactersPanel").classList.toggle("hidden", tab !== "characters");
@@ -748,6 +773,10 @@ async function switchProjectTab(tab) {
     await loadProjectOverview();
   } else if (tab === "inspiration") {
     await loadInspiration();
+  } else if (tab === "materials") {
+    await loadMaterials();
+  } else if (tab === "submission") {
+    await loadSubmission();
   } else if (tab === "structure") {
     if (!state.projectOverview) await loadProjectOverview();
     else renderStructure();
@@ -1155,6 +1184,33 @@ async function selectProject(projectId) {
   state.inspirationGoalSaving = false;
   closeInspirationGoalModal();
   resetInspirationInputs();
+  state.materials = null;
+  state.materialsNotice = "";
+  state.materialsNoticeType = "success";
+  state.materialsRequestToken += 1;
+  state.materialsBusy = "";
+  state.materialsCategory = "all";
+  state.materialsSearch = "";
+  state.editingMaterialId = "";
+  state.materialSaving = false;
+  state.deleteMaterialId = "";
+  state.deleteMaterialSaving = false;
+  closeMaterialModal();
+  closeMaterialDeleteModal();
+  resetMaterialsInputs();
+  state.polishRunning = false;
+  state.polishTargetChapterId = "";
+  closePolishModal(true);
+  state.submission = null;
+  state.submissionNotice = "";
+  state.submissionNoticeType = "success";
+  state.submissionRequestToken += 1;
+  state.submissionBusy = "";
+  state.submissionDirty = false;
+  state.submissionFormProjectId = "";
+  state.submissionAiMeta = null;
+  closeSubmissionPreviewModal();
+  resetSubmissionInputs();
   closeSettingEntryModal();
   closeRelationshipModal();
   closeSettingsContextModal();
@@ -1234,6 +1290,7 @@ function resetChapterPanel() {
   $("chapterEditor").disabled = true;
   $("chapterEditor").readOnly = false;
   $("saveChapter").disabled = true;
+  $("polishDraftBtn").disabled = true;
   $("toggleChapterLockBtn").disabled = true;
   $("toggleChapterLockBtn").textContent = "锁定章节";
   $("exportChapterBtn").disabled = true;
@@ -2331,12 +2388,14 @@ function renderChapterLock() {
     editor.disabled ||
     state.draftStreaming ||
     state.fixStreaming;
+  if (typeof updatePolishButton === "function") updatePolishButton();
 }
 
 const VERSION_KIND_LABELS = {
   manual_save: "手动保存",
   ai_generated: "AI 正文",
   ai_fixed: "AI 修复",
+  ai_polished: "AI 润色",
 };
 
 function resetVersionCompareUI() {
@@ -2670,7 +2729,7 @@ async function loadVersionHistory() {
     if (!state.currentChapter || state.currentChapter.id !== chapterId) return;
     const restorable = versions.filter(
       (version) =>
-        ["manual_save", "ai_generated", "ai_fixed"].includes(version.kind) &&
+        ["manual_save", "ai_generated", "ai_fixed", "ai_polished"].includes(version.kind) &&
         (version.content_md || "").trim()
     );
 
@@ -3954,6 +4013,8 @@ function resetReviewUI() {
   $("reviewDraftBtn").textContent = "审稿当前正文";
   $("fixDraftBtn").textContent = "按意见修复";
   $("autoFixDraftBtn").textContent = "自动审稿修复（最多2轮）";
+  $("polishDraftBtn").disabled = true;
+  $("polishDraftBtn").textContent = "AI 润色";
 }
 
 function updateReviewButtons() {
@@ -3988,6 +4049,21 @@ function updateReviewButtons() {
   });
 
   updateFactButton();
+  updatePolishButton();
+}
+
+function updatePolishButton() {
+  const button = $("polishDraftBtn");
+  if (!button) return;
+  const hasDraft = Boolean($("chapterEditor")?.value.trim());
+  const busy = state.reviewLoading || state.fixStreaming || state.draftStreaming || state.polishRunning;
+  button.disabled =
+    !state.currentChapter ||
+    !hasDraft ||
+    Boolean(state.currentChapter?.locked) ||
+    busy ||
+    $("chapterEditor").disabled;
+  button.textContent = state.polishRunning ? "润色中…" : "AI 润色";
 }
 
 function renderReviewHistoryOptions() {
@@ -5519,6 +5595,28 @@ function renderProjectOverview() {
         : inspirationGoalCount > 0
           ? `${inspirationGoalCount} 卷目标待确认 · 点击查看`
           : `总概要 ${inspirationOverview.premise_chars || 0} 字 · 可让 AI 推演各卷目标`;
+  const materialsOverview = data.materials || {};
+  const materialTotal = Number(materialsOverview.total_count || 0);
+  const materialActive = Number(materialsOverview.active_count || 0);
+  const materialActiveLabels = materialsOverview.active_stage_labels || [];
+  const materialsValue = materialTotal > 0 ? `${materialTotal} 条素材` : "还没有素材";
+  const materialsHint = materialActive > 0
+    ? `已选用：${materialActiveLabels.join(" / ") || `${materialActive} 项`} · 点击管理`
+    : materialTotal > 0
+      ? "尚未选用模板 · 点开查看并选用"
+      : "保存范文或风格模板，用到再选用";
+  const submissionOverview = data.submission || {};
+  const submissionHasOutline = Boolean(submissionOverview.has_outline);
+  const submissionHasProfile = Boolean(submissionOverview.has_profile);
+  const submissionFilled = Number(submissionOverview.filled_field_count || 0);
+  const submissionValue = submissionHasOutline
+    ? "投稿大纲已整理"
+    : "待整理投稿资料";
+  const submissionHint = submissionHasOutline
+    ? `已填 ${submissionFilled} 项资料 · 复制/导出前请核对`
+    : submissionHasProfile
+      ? `已填 ${submissionFilled} 项资料 · 可用 AI 生成投稿大纲`
+      : "写作品卖点与简介，生成可投稿大纲";
   const statCards = [
     {
       label: "全书目标字数",
@@ -5547,6 +5645,18 @@ function renderProjectOverview() {
       value: inspirationValue,
       hint: inspirationHint,
       action: "inspiration",
+    },
+    {
+      label: "素材库",
+      value: materialsValue,
+      hint: materialsHint,
+      action: "materials",
+    },
+    {
+      label: "投稿资料",
+      value: submissionValue,
+      hint: submissionHint,
+      action: "submission",
     },
     {
       label: "章节",
@@ -5714,6 +5824,10 @@ function renderOverviewTodos(data) {
                     ? `<button class="ghost ov-todo-open" type="button" data-overview-open="writingStats">打开写作统计</button>`
                     : todo.key === "character_states_setup"
                     ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">去记录角色状态</button>`
+                    : todo.key === "materials"
+                    ? `<button class="ghost ov-todo-open" type="button" data-overview-open="materials">去素材库</button>`
+                    : todo.key === "submission"
+                    ? `<button class="ghost ov-todo-open" type="button" data-overview-open="submission">去投稿资料</button>`
                     : "";
       return `
         <section class="ov-todo-group">
@@ -5806,6 +5920,10 @@ function handleOverviewClick(event) {
       void switchProjectTab("consistency");
     } else if (openButton.dataset.overviewOpen === "writingStats") {
       void switchProjectTab("writingStats");
+    } else if (openButton.dataset.overviewOpen === "materials") {
+      void switchProjectTab("materials");
+    } else if (openButton.dataset.overviewOpen === "submission") {
+      void switchProjectTab("submission");
     }
     return;
   }
@@ -5821,6 +5939,8 @@ function handleOverviewClick(event) {
     else if (action === "foreshadows") void switchProjectTab("foreshadows");
     else if (action === "consistency") void switchProjectTab("consistency");
     else if (action === "writingStats") void switchProjectTab("writingStats");
+    else if (action === "materials") void switchProjectTab("materials");
+    else if (action === "submission") void switchProjectTab("submission");
     else if (action === "continuity") {
       const firstChapter = state.chapters[0];
       if (firstChapter) {
@@ -9805,6 +9925,1228 @@ $("discardEditorRecoveryBtn").addEventListener("click", discardPendingEditorReco
 window.addEventListener("beforeunload", () => {
   flushEditorRecovery("page-exit");
 });
+
+/* ===== 素材库 ===== */
+const MATERIAL_STAGE_ORDER = ["inspiration", "draft", "polish", "general", "sample"];
+const MATERIAL_STAGE_FALLBACK_LABELS = {
+  inspiration: "灵感风格模板",
+  draft: "正文风格模板",
+  polish: "正文润色模板",
+  general: "通用风格模板",
+  sample: "个人范文",
+};
+
+function resetMaterialsInputs() {
+  if ($("materialsSearchInput")) $("materialsSearchInput").value = "";
+  if ($("materialsCategories")) $("materialsCategories").innerHTML = "";
+  if ($("materialsActiveList")) $("materialsActiveList").innerHTML = "";
+  if ($("materialsActiveSummary")) $("materialsActiveSummary").textContent = "";
+  if ($("materialsGrid")) $("materialsGrid").innerHTML = "";
+  if ($("materialsNotice")) {
+    $("materialsNotice").classList.add("hidden");
+    $("materialsNotice").textContent = "";
+  }
+  if ($("materialsLoading")) $("materialsLoading").classList.add("hidden");
+  if ($("materialsContent")) $("materialsContent").classList.add("hidden");
+  if ($("materialsListTitle")) $("materialsListTitle").textContent = "全部素材";
+  if ($("materialsListMeta")) $("materialsListMeta").textContent = "";
+  if ($("materialModalError")) $("materialModalError").textContent = "";
+  if ($("materialTitleInput")) $("materialTitleInput").value = "";
+  if ($("materialContentInput")) $("materialContentInput").value = "";
+  if ($("materialNoteInput")) $("materialNoteInput").value = "";
+  if ($("materialTagsInput")) $("materialTagsInput").value = "";
+  if ($("materialActiveCheck")) $("materialActiveCheck").checked = false;
+}
+
+function showMaterialsNotice(message, type = "success") {
+  state.materialsNotice = message || "";
+  state.materialsNoticeType = type;
+  renderMaterialsNotice();
+}
+
+function renderMaterialsNotice() {
+  const el = $("materialsNotice");
+  if (!el) return;
+  if (!state.materialsNotice) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    el.classList.remove("error");
+    return;
+  }
+  el.textContent = state.materialsNotice;
+  el.classList.remove("hidden");
+  el.classList.toggle("error", state.materialsNoticeType === "error");
+}
+
+function materialsStages() {
+  const data = state.materials;
+  if (!data) return [];
+  const infos = Array.isArray(data.stages) && data.stages.length
+    ? data.stages
+    : MATERIAL_STAGE_ORDER.map((key) => ({
+        key,
+        label: MATERIAL_STAGE_FALLBACK_LABELS[key],
+        kind: key === "sample" ? "sample" : "template",
+      }));
+  return MATERIAL_STAGE_ORDER.map((key) => {
+    const info = infos.find((stage) => stage.key === key);
+    return {
+      key,
+      label: info?.label || MATERIAL_STAGE_FALLBACK_LABELS[key] || key,
+      kind: key === "sample" ? "sample" : "template",
+      description: info?.description || "",
+    };
+  });
+}
+
+async function loadMaterials(options = {}) {
+  const { notice = "", quiet = false } = options;
+  if (!state.currentProject) return;
+  const pid = state.currentProject.id;
+  const token = ++state.materialsRequestToken;
+  const hasData = state.materials && state.materials.project_id === pid;
+  if (!hasData) {
+    $("materialsContent").classList.add("hidden");
+    $("materialsLoading").classList.remove("hidden");
+  }
+  if (!quiet) state.materialsBusy = "load";
+  try {
+    const data = await request(`/api/projects/${pid}/materials`);
+    if (token !== state.materialsRequestToken || !state.currentProject || state.currentProject.id !== pid) return;
+    state.materials = data;
+    const stageKeys = new Set(materialsStages().map((stage) => stage.key));
+    if (state.materialsCategory !== "all" && !stageKeys.has(state.materialsCategory)) {
+      state.materialsCategory = "all";
+    }
+    if (notice) showMaterialsNotice(notice, "success");
+    else if (!quiet) {
+      state.materialsNotice = "";
+      state.materialsNoticeType = "success";
+    }
+    renderMaterials();
+    refreshPolishTemplateSelectIfOpen();
+  } catch (error) {
+    if (token !== state.materialsRequestToken || !state.currentProject || state.currentProject.id !== pid) return;
+    showMaterialsNotice(error.message || "素材库读取失败。", "error");
+    if (hasData) renderMaterials();
+  } finally {
+    if (token === state.materialsRequestToken) {
+      state.materialsBusy = "";
+      $("materialsLoading").classList.add("hidden");
+      renderMaterialsNotice();
+    }
+  }
+}
+
+function renderMaterials() {
+  const data = state.materials;
+  if (!data) return;
+  const items = data.items || [];
+  const stats = data.stats || {};
+  const stages = materialsStages();
+  const stageByKey = new Map(stages.map((stage) => [stage.key, stage]));
+  const activeByStage = stats.active_by_stage || {};
+  const category = state.materialsCategory || "all";
+  const keyword = (state.materialsSearch || "").trim().toLowerCase();
+
+  const categories = [
+    { key: "all", label: "全部素材", count: Number(stats.total_count || items.length) },
+    ...stages.filter((stage) => stage.kind === "template").map((stage) => ({
+      key: stage.key,
+      label: stage.label,
+      count: Number(stats.by_stage?.[stage.key] || 0),
+    })),
+    {
+      key: "sample",
+      label: stageByKey.get("sample")?.label || "个人范文",
+      count: Number(stats.by_stage?.sample || 0),
+    },
+  ];
+  $("materialsCategories").innerHTML = categories
+    .map(
+      (cat) => `
+      <button class="materials-category ${category === cat.key ? "active" : ""}" type="button" data-material-category="${cat.key}">
+        <span>${escapeHtml(cat.label)}</span>
+        <em>${cat.count}</em>
+      </button>`
+    )
+    .join("");
+
+  $("materialsActiveList").innerHTML = stages
+    .map((stage) => {
+      const activeItem = activeByStage[stage.key];
+      return `
+        <button class="materials-active-item ${activeItem ? "is-active" : ""}" type="button" data-material-category="${stage.key}">
+          <span>${escapeHtml(stage.label)}</span>
+          <strong>${activeItem ? escapeHtml(activeItem.title) : "未选用"}</strong>
+        </button>`;
+    })
+    .join("");
+
+  const activeCount = Number(stats.active_count || 0);
+  const activeTitles = stages
+    .map((stage) => activeByStage[stage.key])
+    .filter(Boolean)
+    .map((item) => item.title);
+  $("materialsActiveSummary").textContent = activeCount > 0
+    ? `已选用 ${activeCount} 项：${activeTitles.join("、")}`
+    : "尚未选用任何模板或范文";
+
+  const listTitle = category === "all"
+    ? "全部素材"
+    : stageByKey.get(category)?.label || "素材";
+  $("materialsListTitle").textContent = listTitle;
+
+  const filtered = items.filter((item) => {
+    if (category !== "all" && item.stage !== category) return false;
+    if (!keyword) return true;
+    const haystack = [
+      item.title,
+      item.content,
+      item.note,
+      item.tags,
+      item.stage_label,
+      item.kind_label,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+
+  $("materialsListMeta").textContent = keyword
+    ? `筛选出 ${filtered.length} 条 · 搜索“${state.materialsSearch.trim()}” · 当前已选用 ${activeCount} 项`
+    : `共 ${filtered.length} 条 · 已选用 ${activeCount} 项 · 保存不等于启用`;
+
+  if (!items.length) {
+    $("materialsGrid").innerHTML = `
+      <div class="materials-empty">
+        <span class="ov-eyebrow">素材库为空</span>
+        <p class="hint">把你满意的开头、对话、氛围段落存成“个人范文”，或把喜欢的文风写成“风格模板”。存入后先点“选用”，它才会在对应环节注入提示词。</p>
+        <button class="primary" type="button" data-material-open-add="1">新增第一条素材</button>
+      </div>`;
+    renderMaterialsNotice();
+    $("materialsLoading").classList.add("hidden");
+    $("materialsContent").classList.remove("hidden");
+    return;
+  }
+
+  if (!filtered.length) {
+    $("materialsGrid").innerHTML = `
+      <div class="materials-empty">
+        <span class="ov-eyebrow">没有匹配的素材</span>
+        <p class="hint">当前分类或搜索条件下没有素材；可以清空搜索、切换分类，或新增一条。</p>
+        <div class="materials-empty-actions">
+          <button class="ghost" type="button" data-material-reset-filter="1">清空筛选</button>
+          <button class="secondary" type="button" data-material-open-add="1">新增素材</button>
+        </div>
+      </div>`;
+    renderMaterialsNotice();
+    $("materialsLoading").classList.add("hidden");
+    $("materialsContent").classList.remove("hidden");
+    return;
+  }
+
+  $("materialsGrid").innerHTML = filtered
+    .map((item) => {
+      const content = item.content || "";
+      const preview = content.length > 220 ? `${content.slice(0, 220)}…` : content;
+      const lines = content.split(/\r?\n/).filter((line) => line.trim()).length;
+      const tags = (item.tags || "")
+        .split(/[,，]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean);
+      const busy = state.materialsBusy === item.id;
+      return `
+        <article class="material-card ${item.is_active ? "is-active" : ""}" data-material-id="${item.id}">
+          <div class="material-card-head">
+            <div class="material-badges">
+              <span class="material-kind-badge ${item.kind === "sample" ? "sample" : "template"}">${escapeHtml(item.kind_label || (item.kind === "sample" ? "个人范文" : "风格模板"))}</span>
+              ${item.kind === "sample" && (item.stage_label || item.kind_label) === "个人范文" ? "" : `<span class="material-stage-badge">${escapeHtml(item.stage_label || stageByKey.get(item.stage)?.label || item.stage)}</span>`}
+            </div>
+            ${item.is_active ? '<span class="material-active-badge">已选用</span>' : '<span class="material-idle-badge">未选用</span>'}
+          </div>
+          <h5 class="material-card-title">${escapeHtml(item.title)}</h5>
+          <p class="material-content-preview">${escapeHtml(preview)}</p>
+          ${item.note ? `<p class="material-note"><strong>适用说明：</strong>${escapeHtml(item.note)}</p>` : ""}
+          ${tags.length ? `<div class="material-tags">${tags.map((tag) => `<span class="material-tag">${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
+          <footer class="material-card-foot">
+            <span class="material-meta">${item.char_count ?? content.length} 字 · 约 ${lines} 行</span>
+            <div class="material-card-actions">
+              <button class="ghost" type="button" data-material-edit="${item.id}">编辑</button>
+              <button class="ghost material-delete-btn" type="button" data-material-delete="${item.id}">删除</button>
+              <button class="${item.is_active ? "ghost" : "secondary"}" type="button" data-material-toggle-active="${item.id}" ${busy ? "disabled" : ""}>${busy ? "处理中…" : item.is_active ? "取消选用" : "选用"}</button>
+            </div>
+          </footer>
+        </article>`;
+    })
+    .join("");
+
+  renderMaterialsNotice();
+  $("materialsLoading").classList.add("hidden");
+  $("materialsContent").classList.remove("hidden");
+}
+
+async function toggleMaterialActive(itemId) {
+  if (state.materialsBusy || !state.currentProject) return;
+  const item = (state.materials?.items || []).find((row) => row.id === itemId);
+  if (!item) return;
+  const pid = state.currentProject.id;
+  const wasActive = Boolean(item.is_active);
+  const endpoint = wasActive ? "deactivate" : "activate";
+  state.materialsBusy = itemId;
+  renderMaterials();
+  try {
+    const data = await request(`/api/projects/${pid}/materials/${itemId}/${endpoint}`, { method: "POST" });
+    if (!state.currentProject || state.currentProject.id !== pid) return;
+    state.materials = data;
+    state.materialsBusy = "";
+    renderMaterials();
+    refreshPolishTemplateSelectIfOpen();
+    showMaterialsNotice(
+      wasActive
+        ? `已取消选用“${item.title}”：后续生成不再注入这条${item.kind === "sample" ? "个人范文" : "风格模板"}。`
+        : `已选用“${item.title}”（${item.stage_label}）：同一环节旧模板已自动让位；生成或润色时会注入它。`,
+      "success",
+    );
+  } catch (error) {
+    state.materialsBusy = "";
+    renderMaterials();
+    showMaterialsNotice(error.message || "操作失败，请稍后重试。", "error");
+  }
+}
+
+function syncMaterialStageSelect(preferredStage = "") {
+  const kind = $("materialKindSelect").value;
+  const select = $("materialStageSelect");
+  const stages = materialsStages().filter((stage) =>
+    kind === "sample" ? stage.key === "sample" : stage.key !== "sample",
+  );
+  if (!stages.length) {
+    select.innerHTML = '<option value="">暂无可用环节</option>';
+    select.disabled = true;
+    return;
+  }
+  select.innerHTML = stages
+    .map((stage) => `<option value="${stage.key}">${escapeHtml(stage.label)}</option>`)
+    .join("");
+  select.disabled = kind === "sample";
+  const valid = stages.some((stage) => stage.key === preferredStage);
+  if (valid) select.value = preferredStage;
+  else if (kind === "sample") select.value = "sample";
+  else select.value = stages.some((stage) => stage.key === "draft") ? "draft" : stages[0].key;
+}
+
+function setMaterialModalBusy(busy) {
+  $("saveMaterialBtn").disabled = busy;
+  $("saveMaterialBtn").textContent = busy ? "保存中…" : "保存素材";
+  $("cancelMaterialBtn").disabled = busy;
+  $("closeMaterialModalBtn").disabled = busy;
+}
+
+async function openMaterialModal(itemId = "") {
+  if (!state.currentProject) return;
+  if (!state.materials || state.materials.project_id !== state.currentProject.id) {
+    await loadMaterials({ quiet: true });
+  }
+  if (!state.currentProject || !state.materials || state.materials.project_id !== state.currentProject.id) return;
+  const item = itemId
+    ? (state.materials.items || []).find((row) => row.id === itemId)
+    : null;
+  state.editingMaterialId = item?.id || "";
+  state.materialSaving = false;
+  $("materialModalTitle").textContent = item ? "编辑素材" : "新增素材";
+  $("materialModalHint").textContent = item
+    ? "修改标题、正文或环节后保存；如果是已选用素材，勾选状态决定保存后是否继续选用。"
+    : "风格模板写“希望 AI 怎么学这种文风”，个人范文粘贴“具体段落”；保存后不会自动启用，除非勾选下方“立即选用”。";
+  $("materialModalError").textContent = "";
+  $("materialKindSelect").value = item?.kind === "sample" ? "sample" : "template";
+  syncMaterialStageSelect(item?.stage || "draft");
+  $("materialTitleInput").value = item?.title || "";
+  $("materialContentInput").value = item?.content || "";
+  $("materialNoteInput").value = item?.note || "";
+  $("materialTagsInput").value = item?.tags || "";
+  $("materialActiveCheck").checked = Boolean(item?.is_active);
+  setMaterialModalBusy(false);
+  $("materialModal").classList.remove("hidden");
+  $("materialTitleInput").focus();
+}
+
+function closeMaterialModal(force = false) {
+  if (state.materialSaving && !force) return;
+  $("materialModal").classList.add("hidden");
+  state.editingMaterialId = "";
+  if ($("materialModalError")) $("materialModalError").textContent = "";
+}
+
+async function saveMaterialFromModal() {
+  if (state.materialSaving || !state.currentProject) return;
+  const errorEl = $("materialModalError");
+  errorEl.textContent = "";
+  const title = $("materialTitleInput").value.trim();
+  const content = $("materialContentInput").value.trim();
+  const kind = $("materialKindSelect").value === "sample" ? "sample" : "template";
+  const stage = kind === "sample" ? "sample" : $("materialStageSelect").value;
+  if (!title) {
+    errorEl.textContent = "请填写素材标题。";
+    return;
+  }
+  if (!content) {
+    errorEl.textContent = "请填写模板正文或范文内容。";
+    return;
+  }
+  if (!stage) {
+    errorEl.textContent = "请选择素材用于哪个环节。";
+    return;
+  }
+  const payload = {
+    kind,
+    stage,
+    title,
+    content,
+    note: $("materialNoteInput").value.trim(),
+    tags: $("materialTagsInput").value.trim(),
+    is_active: $("materialActiveCheck").checked,
+  };
+  const pid = state.currentProject.id;
+  const editingId = state.editingMaterialId;
+  state.materialSaving = true;
+  setMaterialModalBusy(true);
+  try {
+    if (editingId) {
+      await request(`/api/projects/${pid}/materials/${editingId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+    } else {
+      await request(`/api/projects/${pid}/materials`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+    if (!state.currentProject || state.currentProject.id !== pid) return;
+    closeMaterialModal(true);
+    await loadMaterials({
+      notice: editingId ? `已保存素材“${title}”。` : `已新增素材“${title}”。`,
+      quiet: true,
+    });
+  } catch (error) {
+    errorEl.textContent = error.message || "保存素材失败，请稍后重试。";
+  } finally {
+    state.materialSaving = false;
+    setMaterialModalBusy(false);
+  }
+}
+
+function openMaterialDeleteModal(itemId) {
+  const item = (state.materials?.items || []).find((row) => row.id === itemId);
+  if (!item) return;
+  state.deleteMaterialId = itemId;
+  state.deleteMaterialSaving = false;
+  $("materialDeleteHint").textContent = `确定删除“${item.title}”吗？删除后无法恢复；如果它正在选用，对应环节会回到未选用状态。`;
+  $("confirmDeleteMaterialBtn").disabled = false;
+  $("confirmDeleteMaterialBtn").textContent = "删除";
+  $("cancelDeleteMaterialBtn").disabled = false;
+  $("closeMaterialDeleteModalBtn").disabled = false;
+  $("materialDeleteModal").classList.remove("hidden");
+}
+
+function closeMaterialDeleteModal(force = false) {
+  if (state.deleteMaterialSaving && !force) return;
+  $("materialDeleteModal").classList.add("hidden");
+  state.deleteMaterialId = "";
+}
+
+async function confirmDeleteMaterial() {
+  if (state.deleteMaterialSaving || !state.deleteMaterialId || !state.currentProject) return;
+  const pid = state.currentProject.id;
+  const itemId = state.deleteMaterialId;
+  const item = (state.materials?.items || []).find((row) => row.id === itemId);
+  state.deleteMaterialSaving = true;
+  $("confirmDeleteMaterialBtn").disabled = true;
+  $("confirmDeleteMaterialBtn").textContent = "删除中…";
+  $("cancelDeleteMaterialBtn").disabled = true;
+  $("closeMaterialDeleteModalBtn").disabled = true;
+  try {
+    await request(`/api/projects/${pid}/materials/${itemId}`, { method: "DELETE" });
+    if (!state.currentProject || state.currentProject.id !== pid) return;
+    closeMaterialDeleteModal(true);
+    await loadMaterials({
+      notice: `已删除素材“${item?.title || ""}”。`,
+      quiet: true,
+    });
+  } catch (error) {
+    closeMaterialDeleteModal(true);
+    showMaterialsNotice(error.message || "删除素材失败，请稍后重试。", "error");
+  } finally {
+    state.deleteMaterialSaving = false;
+    $("confirmDeleteMaterialBtn").disabled = false;
+    $("confirmDeleteMaterialBtn").textContent = "删除";
+    $("cancelDeleteMaterialBtn").disabled = false;
+    $("closeMaterialDeleteModalBtn").disabled = false;
+  }
+}
+
+function handleMaterialsContentClick(event) {
+  const categoryButton = event.target.closest("[data-material-category]");
+  if (categoryButton) {
+    state.materialsCategory = categoryButton.dataset.materialCategory || "all";
+    renderMaterials();
+    return;
+  }
+  if (event.target.closest("[data-material-open-add]")) {
+    void openMaterialModal();
+    return;
+  }
+  if (event.target.closest("[data-material-reset-filter]")) {
+    state.materialsSearch = "";
+    state.materialsCategory = "all";
+    $("materialsSearchInput").value = "";
+    renderMaterials();
+    return;
+  }
+  const editButton = event.target.closest("[data-material-edit]");
+  if (editButton) {
+    void openMaterialModal(editButton.dataset.materialEdit);
+    return;
+  }
+  const deleteButton = event.target.closest("[data-material-delete]");
+  if (deleteButton) {
+    openMaterialDeleteModal(deleteButton.dataset.materialDelete);
+    return;
+  }
+  const toggleButton = event.target.closest("[data-material-toggle-active]");
+  if (toggleButton) {
+    void toggleMaterialActive(toggleButton.dataset.materialToggleActive);
+  }
+}
+
+/* ===== AI 正文润色 ===== */
+async function openPolishModal() {
+  if (!state.currentProject || !state.currentChapter || state.polishRunning) return;
+  if (state.currentChapter.locked) return;
+  if (!$("chapterEditor").value.trim()) return;
+  const pid = state.currentProject.id;
+  state.polishTargetChapterId = state.currentChapter.id;
+  state.polishRunning = false;
+  $("polishInstructionInput").value = "";
+  $("polishModalError").textContent = "";
+  if (!state.materials || state.materials.project_id !== pid) {
+    await loadMaterials({ quiet: true });
+  }
+  if (!state.currentProject || state.currentProject.id !== pid) return;
+  refreshPolishTemplateSelect();
+  $("polishModal").classList.remove("hidden");
+  updatePolishModalUI();
+}
+
+function closePolishModal(force = false) {
+  if (state.polishRunning && !force) return;
+  $("polishModal").classList.add("hidden");
+  state.polishTargetChapterId = "";
+  if ($("polishInstructionInput")) $("polishInstructionInput").value = "";
+  if ($("polishModalError")) $("polishModalError").textContent = "";
+}
+
+function refreshPolishTemplateSelectIfOpen() {
+  if ($("polishModal") && !$("polishModal").classList.contains("hidden")) {
+    refreshPolishTemplateSelect();
+    updatePolishModalUI();
+  }
+}
+
+function refreshPolishTemplateSelect() {
+  const select = $("polishTemplateSelect");
+  if (!select) return;
+  const pid = state.currentProject?.id;
+  const data = state.materials && state.materials.project_id === pid ? state.materials : null;
+  const activeByStage = data?.stats?.active_by_stage || {};
+  const activePolish = activeByStage.polish || null;
+  const activeGeneral = activeByStage.general || null;
+  const activeSample = activeByStage.sample || null;
+  const templates = (data?.items || [])
+    .filter((item) => item.kind === "template" && ["polish", "general"].includes(item.stage))
+    .sort((a, b) => {
+      const stageRank = (item) => (item.stage === "polish" ? 0 : 1);
+      if (stageRank(a) !== stageRank(b)) return stageRank(a) - stageRank(b);
+      if (Boolean(a.is_active) !== Boolean(b.is_active)) return a.is_active ? -1 : 1;
+      return String(a.title).localeCompare(String(b.title), "zh-CN");
+    });
+  let autoLabel = "自动";
+  if (!data) {
+    autoLabel += "：素材库未读取，按通用标准润色";
+  } else if (activePolish) {
+    autoLabel += `：使用已选用润色模板“${activePolish.title}”`;
+  } else if (activeGeneral) {
+    autoLabel += `：未单独选用润色模板，回退通用模板“${activeGeneral.title}”`;
+  } else {
+    autoLabel += "：未选用润色模板，按通用标准润色";
+  }
+  if (activeSample) autoLabel += ` + 个人范文“${activeSample.title}”`;
+  const options = [`<option value="">${escapeHtml(autoLabel)}</option>`];
+  templates.forEach((item) => {
+    const stageLabel = item.stage === "polish" ? "润色模板" : "通用模板";
+    options.push(
+      `<option value="${item.id}">${escapeHtml(`${stageLabel}${item.is_active ? "（已选用）" : "（未选用）"} · ${item.title}`)}</option>`,
+    );
+  });
+  const previous = select.value || "";
+  select.innerHTML = options.join("");
+  const stillExists = previous && [...select.options].some((option) => option.value === previous);
+  select.value = stillExists ? previous : "";
+  renderPolishTemplateInfo();
+}
+
+function renderPolishTemplateInfo() {
+  const el = $("polishTemplateInfo");
+  if (!el) return;
+  const pid = state.currentProject?.id;
+  const data = state.materials && state.materials.project_id === pid ? state.materials : null;
+  if (!data) {
+    el.innerHTML = '<strong>本次参考：</strong>素材库尚未读取；将按通用标准润色，不注入范文。';
+    return;
+  }
+  const activeByStage = data.stats?.active_by_stage || {};
+  const activePolish = activeByStage.polish || null;
+  const activeGeneral = activeByStage.general || null;
+  const activeSample = activeByStage.sample || null;
+  const selectedId = $("polishTemplateSelect")?.value || "";
+  const selectedItem = selectedId
+    ? (data.items || []).find((item) => item.id === selectedId)
+    : null;
+  const parts = [];
+  if (selectedItem) {
+    parts.push(`模板：“${escapeHtml(selectedItem.title)}”（${escapeHtml(selectedItem.stage_label)}）`);
+  } else if (activePolish) {
+    parts.push(`模板：已选用的“${escapeHtml(activePolish.title)}”`);
+  } else if (activeGeneral) {
+    parts.push(`模板：未单独选用润色模板，回退通用模板“${escapeHtml(activeGeneral.title)}”`);
+  } else {
+    parts.push("模板：没有已选用的润色模板，按通用标准润色");
+  }
+  parts.push(activeSample ? `个人范文：“${escapeHtml(activeSample.title)}”` : "个人范文：未选用");
+  el.innerHTML = `<strong>本次参考：</strong>${parts.join("；")}。本次选择只对这一次润色生效，不会改变素材库的选用状态。`;
+}
+
+function updatePolishModalUI() {
+  const running = state.polishRunning;
+  $("runPolishBtn").disabled = running;
+  $("runPolishBtn").textContent = running ? "正在润色，请稍候…" : "开始润色";
+  $("cancelPolishBtn").disabled = running;
+  $("closePolishModalBtn").disabled = running;
+  $("polishTemplateSelect").disabled = running;
+  $("polishInstructionInput").disabled = running;
+  renderPolishTemplateInfo();
+}
+
+async function runPolish() {
+  if (state.polishRunning || !state.currentProject || !state.currentChapter) return;
+  const chapterId = state.polishTargetChapterId || state.currentChapter.id;
+  if (state.currentChapter.id !== chapterId) {
+    closePolishModal(true);
+    return;
+  }
+  const pid = state.currentProject.id;
+  const materialId = $("polishTemplateSelect").value || null;
+  const instruction = $("polishInstructionInput").value.trim();
+  $("polishModalError").textContent = "";
+  state.polishRunning = true;
+  updatePolishModalUI();
+  updatePolishButton();
+  try {
+    const data = await request(`/api/chapters/${chapterId}/polish`, {
+      method: "POST",
+      body: JSON.stringify({ material_id: materialId, instruction }),
+    });
+    if (!state.currentProject || state.currentProject.id !== pid) return;
+    if (!state.currentChapter || state.currentChapter.id !== chapterId) return;
+    const editor = $("chapterEditor");
+    editor.value = data.content_md || "";
+    state.chapterDirty = false;
+    clearEditorRecovery(chapterId);
+    state.currentChapter.word_count = data.word_count || 0;
+    const versionNo = data.version?.version_no ?? "";
+    const materialSuffix = data.material_title ? ` · 参考“${data.material_title}”` : "";
+    setInlineStatus(
+      "saveStatus",
+      `AI 润色稿已保存为 v${versionNo} · ${data.word_count || 0} 字${materialSuffix}`,
+      "success",
+    );
+    $("versionInfo").textContent = `正文版本 v${versionNo} · ${data.word_count || 0} 字`;
+    closePolishModal(true);
+    await loadChapters();
+    if (state.currentChapter && state.currentChapter.id === chapterId) {
+      await loadReviews(chapterId);
+      if (!$("versionHistoryPanel").classList.contains("hidden")) {
+        await loadVersionHistory();
+      }
+      updateReviewButtons();
+    }
+  } catch (error) {
+    $("polishModalError").textContent = error.message || "正文润色失败，请稍后重试。";
+  } finally {
+    state.polishRunning = false;
+    updatePolishModalUI();
+    updatePolishButton();
+  }
+}
+
+$("materialsContent").addEventListener("click", handleMaterialsContentClick);
+$("materialsSearchInput").addEventListener("input", () => {
+  state.materialsSearch = $("materialsSearchInput").value || "";
+  if (state.materials) renderMaterials();
+});
+$("refreshMaterialsBtn").addEventListener("click", () => {
+  void loadMaterials();
+});
+$("addMaterialBtn").addEventListener("click", () => {
+  void openMaterialModal();
+});
+$("materialKindSelect").addEventListener("change", () => {
+  syncMaterialStageSelect($("materialStageSelect").value);
+});
+$("materialModal").addEventListener("input", () => {
+  if ($("materialModalError").textContent) $("materialModalError").textContent = "";
+});
+$("materialModal").addEventListener("change", () => {
+  if ($("materialModalError").textContent) $("materialModalError").textContent = "";
+});
+$("polishModal").addEventListener("input", () => {
+  if ($("polishModalError").textContent) $("polishModalError").textContent = "";
+});
+$("closeMaterialModalBtn").addEventListener("click", () => closeMaterialModal());
+$("cancelMaterialBtn").addEventListener("click", () => closeMaterialModal());
+$("saveMaterialBtn").addEventListener("click", () => {
+  void saveMaterialFromModal();
+});
+$("closeMaterialDeleteModalBtn").addEventListener("click", () => closeMaterialDeleteModal());
+$("cancelDeleteMaterialBtn").addEventListener("click", () => closeMaterialDeleteModal());
+$("confirmDeleteMaterialBtn").addEventListener("click", () => {
+  void confirmDeleteMaterial();
+});
+$("polishDraftBtn").addEventListener("click", () => {
+  void openPolishModal();
+});
+$("closePolishModalBtn").addEventListener("click", () => closePolishModal());
+$("cancelPolishBtn").addEventListener("click", () => closePolishModal());
+$("runPolishBtn").addEventListener("click", () => {
+  void runPolish();
+});
+$("polishTemplateSelect").addEventListener("change", renderPolishTemplateInfo);
+
+/* ===== 投稿资料与投稿大纲 ===== */
+const SUBMISSION_TEXT_FIELDS = {
+  pen_name: "submissionPenName",
+  contact: "submissionContact",
+  target_platform: "submissionTargetPlatform",
+  genre_tags: "submissionGenreTags",
+  word_count_note: "submissionWordCountNote",
+  completion_status: "submissionCompletionStatus",
+  selling_points: "submissionSellingPoints",
+  synopsis: "submissionSynopsis",
+  outline_md: "submissionOutlineInput",
+  character_intro: "submissionCharacterIntro",
+  author_intro: "submissionAuthorIntro",
+  notes: "submissionNotes",
+};
+
+function resetSubmissionInputs() {
+  Object.values(SUBMISSION_TEXT_FIELDS).forEach((id) => {
+    const field = $(id);
+    if (field) field.value = "";
+  });
+  if ($("submissionInstruction")) $("submissionInstruction").value = "";
+  if ($("submissionContextChips")) $("submissionContextChips").innerHTML = "";
+  if ($("submissionProfileMeta")) $("submissionProfileMeta").textContent = "";
+  if ($("submissionSaveHint")) $("submissionSaveHint").textContent = "";
+  if ($("submissionGenerateHint")) $("submissionGenerateHint").textContent = "";
+  if ($("submissionOutlineMeta")) $("submissionOutlineMeta").textContent = "";
+  if ($("submissionNotice")) {
+    $("submissionNotice").classList.add("hidden");
+    $("submissionNotice").textContent = "";
+    $("submissionNotice").classList.remove("error");
+  }
+  if ($("submissionLoading")) $("submissionLoading").classList.add("hidden");
+  if ($("submissionContent")) $("submissionContent").classList.add("hidden");
+  if ($("submissionPreviewDirtyHint")) $("submissionPreviewDirtyHint").textContent = "";
+  if ($("submissionPreviewBody")) $("submissionPreviewBody").innerHTML = "";
+  if ($("submissionPreviewModal")) $("submissionPreviewModal").classList.add("hidden");
+}
+
+function showSubmissionNotice(message, type = "success") {
+  state.submissionNotice = message || "";
+  state.submissionNoticeType = type;
+  renderSubmissionNotice();
+}
+
+function renderSubmissionNotice() {
+  const el = $("submissionNotice");
+  if (!el) return;
+  if (!state.submissionNotice) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    el.classList.remove("error");
+    return;
+  }
+  el.textContent = state.submissionNotice;
+  el.classList.remove("hidden");
+  el.classList.toggle("error", state.submissionNoticeType === "error");
+}
+
+function fillSubmissionForm(profile, options = {}) {
+  const { preserveInstruction = false } = options;
+  const data = profile || {};
+  Object.entries(SUBMISSION_TEXT_FIELDS).forEach(([field, id]) => {
+    const input = $(id);
+    if (input) input.value = data[field] || "";
+  });
+  if (!preserveInstruction && $("submissionInstruction")) {
+    $("submissionInstruction").value = "";
+  }
+  const hasAiMeta = Boolean(data.ai_model_name || data.ai_generated_at);
+  state.submissionAiMeta = hasAiMeta
+    ? {
+        model_name: data.ai_model_name || "",
+        generated_at: data.ai_generated_at || "",
+      }
+    : null;
+  state.submissionDirty = false;
+  state.submissionFormProjectId = state.currentProject?.id || "";
+}
+
+function collectSubmissionForm() {
+  const payload = {};
+  Object.entries(SUBMISSION_TEXT_FIELDS).forEach(([field, id]) => {
+    payload[field] = ($(id)?.value || "").trim();
+  });
+  if (state.submissionAiMeta) {
+    payload.ai_model_name = state.submissionAiMeta.model_name || "";
+    payload.ai_generated_at = state.submissionAiMeta.generated_at || null;
+  }
+  return payload;
+}
+
+function submissionHasLocalContent() {
+  return Object.values(SUBMISSION_TEXT_FIELDS).some((id) => ($(id)?.value || "").trim().length > 0);
+}
+
+function renderSubmissionContextChips(stats) {
+  const el = $("submissionContextChips");
+  if (!el) return;
+  const source = stats || {};
+  const chips = [
+    {
+      text: `章节 ${source.written_chapter_count || 0}/${source.source_chapter_count || 0} 有正文`,
+      ready: Number(source.source_chapter_count || 0) > 0,
+    },
+    {
+      text: `设定 ${source.source_setting_count || 0} 条`,
+      ready: Number(source.source_setting_count || 0) > 0,
+    },
+    {
+      text: `分卷 ${source.source_volume_count || 0} 卷`,
+      ready: Number(source.source_volume_count || 0) > 0,
+    },
+    {
+      text: source.source_has_premise ? "总概要已写" : "总概要未写",
+      ready: Boolean(source.source_has_premise),
+    },
+  ];
+  el.innerHTML = chips
+    .map(
+      (chip) =>
+        `<span class="inspiration-context-chip ${chip.ready ? "ready" : ""}">${escapeHtml(chip.text)}</span>`,
+    )
+    .join("");
+}
+
+function updateSubmissionUI() {
+  if (!$("submissionContent")) return;
+  const busy = state.submissionBusy;
+  const dirty = state.submissionDirty;
+  const data = state.submission;
+  const profile = data?.profile || {};
+  const stats = data?.stats || {};
+  const outline = $("submissionOutlineInput")?.value || "";
+  const outlineChars = outline.replace(/\s+/g, "").length;
+  const localHasContent = submissionHasLocalContent();
+  const aiMeta = state.submissionAiMeta;
+
+  $("saveSubmissionProfileBtn").disabled = Boolean(busy);
+  $("saveSubmissionProfileBtn").textContent = busy === "save" ? "保存中…" : "保存投稿资料";
+  $("saveSubmissionOutlineBtn").disabled = Boolean(busy);
+  $("saveSubmissionOutlineBtn").textContent = busy === "save" ? "保存中…" : "保存大纲";
+  $("generateSubmissionOutlineBtn").disabled = Boolean(busy);
+  $("generateSubmissionOutlineBtn").textContent =
+    busy === "generate"
+      ? "AI 正在整理…"
+      : outline.trim()
+        ? "重新生成投稿大纲"
+        : "生成投稿大纲";
+  $("submissionInstruction").disabled = busy === "generate";
+  $("submissionOutlineInput").readOnly = busy === "generate";
+  $("submissionOutlineInput").disabled = false;
+
+  $("previewSubmissionBtn").disabled = Boolean(busy) || !localHasContent;
+  $("copySubmissionBtn").disabled = Boolean(busy) || !localHasContent;
+  $("exportSubmissionTxtBtn").disabled = Boolean(busy) || !localHasContent;
+
+  $("submissionProfileMeta").textContent = dirty
+    ? "有未保存修改"
+    : profile.updated_at
+      ? `已保存 · ${formatDateTime(profile.updated_at)}`
+      : "尚未保存";
+  $("submissionSaveHint").textContent =
+    busy === "save"
+      ? "正在保存投稿资料…"
+      : dirty
+        ? "有未保存修改；保存后才会写入本地备份，并用于排版预览、复制和导出。"
+        : profile.updated_at
+          ? `已保存于 ${formatDateTime(profile.updated_at)}，可复制或导出。`
+          : "尚未保存；填写后点“保存投稿资料”。";
+
+  const sourceEmpty =
+    !Number(stats.source_chapter_count || 0) &&
+    !Number(stats.source_volume_count || 0) &&
+    !Number(stats.source_setting_count || 0) &&
+    !stats.source_has_premise;
+  $("submissionGenerateHint").textContent =
+    busy === "generate"
+      ? "AI 正在读取作品资料并整理投稿大纲，请稍候…"
+      : sourceEmpty
+        ? "当前项目还没有章节、分卷、设定或总概要；先补一些作品资料，生成会更贴合。"
+        : `会参考：章节 ${stats.written_chapter_count || 0}/${stats.source_chapter_count || 0} 有正文 · 分卷 ${stats.source_volume_count || 0} 卷 · 设定 ${stats.source_setting_count || 0} 条 · 总概要${stats.source_has_premise ? "已写" : "未写"}`;
+
+  const metaParts = [];
+  if (outline.trim()) metaParts.push(`编辑区约 ${outlineChars} 字`);
+  else metaParts.push("尚未填写投稿大纲");
+  if (aiMeta?.generated_at) {
+    const modelText = aiMeta.model_name ? `（${aiMeta.model_name}）` : "";
+    metaParts.push(`AI 生成于 ${formatDateTime(aiMeta.generated_at)}${modelText}`);
+  }
+  if (dirty) metaParts.push("尚未保存");
+  $("submissionOutlineMeta").textContent = metaParts.join(" · ");
+}
+
+function renderSubmission(options = {}) {
+  const data = state.submission;
+  if (!data) return;
+  $("submissionLoading").classList.add("hidden");
+  $("submissionContent").classList.remove("hidden");
+  renderSubmissionContextChips(data.stats || {});
+  updateSubmissionUI();
+}
+
+async function loadSubmission(options = {}) {
+  const { notice = "", syncForm = false, quiet = false } = options;
+  if (!state.currentProject) return;
+  const pid = state.currentProject.id;
+  const token = ++state.submissionRequestToken;
+  const hasData = state.submission && state.submission.project_id === pid;
+  if (!hasData) {
+    $("submissionContent").classList.add("hidden");
+    $("submissionLoading").classList.remove("hidden");
+  }
+  if (!quiet) state.submissionBusy = "load";
+  try {
+    const data = await request(`/api/projects/${pid}/submission`);
+    if (token !== state.submissionRequestToken || !state.currentProject || state.currentProject.id !== pid) return;
+    const needFill =
+      syncForm ||
+      !hasData ||
+      state.submissionFormProjectId !== pid;
+    state.submission = data;
+    if (needFill) fillSubmissionForm(data.profile);
+    if (notice) showSubmissionNotice(notice, "success");
+    else if (!quiet) {
+      state.submissionNotice = "";
+      state.submissionNoticeType = "success";
+    }
+    renderSubmission();
+  } catch (error) {
+    if (token !== state.submissionRequestToken || !state.currentProject || state.currentProject.id !== pid) return;
+    showSubmissionNotice(error.message || "投稿资料读取失败。", "error");
+    if (hasData) renderSubmission();
+  } finally {
+    if (token === state.submissionRequestToken) {
+      state.submissionBusy = "";
+      $("submissionLoading").classList.add("hidden");
+      renderSubmissionNotice();
+      if ($("submissionContent")) updateSubmissionUI();
+    }
+  }
+}
+
+async function saveSubmissionProfile(options = {}) {
+  const { successMessage = "投稿资料已保存。", quiet = false } = options;
+  if (state.submissionBusy || !state.currentProject) return null;
+  const pid = state.currentProject.id;
+  const payload = collectSubmissionForm();
+  state.submissionBusy = "save";
+  updateSubmissionUI();
+  try {
+    const data = await request(`/api/projects/${pid}/submission/profile`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (!state.currentProject || state.currentProject.id !== pid) return null;
+    state.submission = data;
+    state.submissionBusy = "";
+    fillSubmissionForm(data.profile, { preserveInstruction: true });
+    renderSubmission();
+    if (!quiet) showSubmissionNotice(successMessage, "success");
+    return data;
+  } catch (error) {
+    state.submissionBusy = "";
+    updateSubmissionUI();
+    showSubmissionNotice(error.message || "保存投稿资料失败，请稍后重试。", "error");
+    return null;
+  } finally {
+    state.submissionBusy = "";
+    updateSubmissionUI();
+  }
+}
+
+async function generateSubmissionOutline() {
+  if (state.submissionBusy || !state.currentProject) return;
+  const existingOutline = $("submissionOutlineInput").value.trim();
+  if (
+    existingOutline &&
+    !window.confirm("重新生成会替换编辑区里现有的投稿大纲，原内容不会自动保存为版本；确定继续吗？")
+  ) {
+    return;
+  }
+  const pid = state.currentProject.id;
+  const instruction = $("submissionInstruction").value.trim();
+  state.submissionBusy = "generate";
+  state.submissionNotice = "";
+  renderSubmissionNotice();
+  updateSubmissionUI();
+  try {
+    const data = await request(`/api/projects/${pid}/submission/generate`, {
+      method: "POST",
+      body: JSON.stringify({ instruction }),
+    });
+    if (!state.currentProject || state.currentProject.id !== pid) return;
+    $("submissionOutlineInput").value = data.outline_md || "";
+    state.submissionAiMeta = {
+      model_name: data.model_name || "",
+      generated_at: data.generated_at || "",
+    };
+    state.submissionDirty = true;
+    showSubmissionNotice(
+      "AI 已生成投稿大纲提案，尚未保存；请核对人物、情节与正文一致，再点“保存大纲”或“保存投稿资料”。",
+      "success",
+    );
+    state.submissionBusy = "";
+    updateSubmissionUI();
+  } catch (error) {
+    state.submissionBusy = "";
+    updateSubmissionUI();
+    showSubmissionNotice(error.message || "AI 生成投稿大纲失败，请稍后重试。", "error");
+  } finally {
+    state.submissionBusy = "";
+    updateSubmissionUI();
+  }
+}
+
+function renderSubmissionInlineText(text) {
+  return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+}
+
+function renderSubmissionPreviewText(markdown) {
+  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  const html = [];
+  let listItems = [];
+  const flushList = () => {
+    if (!listItems.length) return;
+    html.push(`<ul class="submission-preview-list">${listItems.join("")}</ul>`);
+    listItems = [];
+  };
+  lines.forEach((rawLine) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList();
+      return;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      flushList();
+      const level = Math.min(4, heading[1].length);
+      html.push(
+        `<h${level} class="submission-preview-h${level}">${renderSubmissionInlineText(heading[2].trim())}</h${level}>`,
+      );
+      return;
+    }
+    const listItem = line.match(/^[-*]\s+(.*)$/);
+    if (listItem) {
+      listItems.push(`<li>${renderSubmissionInlineText(listItem[1].trim())}</li>`);
+      return;
+    }
+    flushList();
+    const quote = line.match(/^>\s?(.*)$/);
+    if (quote) {
+      html.push(`<blockquote class="submission-preview-quote">${renderSubmissionInlineText(quote[1].trim())}</blockquote>`);
+      return;
+    }
+    html.push(`<p class="submission-preview-p">${renderSubmissionInlineText(line)}</p>`);
+  });
+  flushList();
+  return html.join("");
+}
+
+async function ensureSubmissionSavedForOutput() {
+  if (state.submissionDirty) {
+    const saved = await saveSubmissionProfile({ quiet: true });
+    if (!saved) return null;
+  }
+  if (
+    !state.submission ||
+    !state.submission.project_id ||
+    !(Number(state.submission.stats?.filled_field_count || 0) > 0) ||
+    !String(state.submission.rendered_md || "").trim()
+  ) {
+    showSubmissionNotice("还没有可输出的投稿资料，请先填写并保存。", "error");
+    return null;
+  }
+  return state.submission;
+}
+
+async function writeClipboardText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-1000px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {
+    ok = false;
+  }
+  textarea.remove();
+  return ok;
+}
+
+async function copySubmissionText(fromPreview = false) {
+  if (state.submissionBusy) return;
+  const data = await ensureSubmissionSavedForOutput();
+  if (!data) return;
+  const text = data.rendered_md || "";
+  const ok = await writeClipboardText(text);
+  if (ok) {
+    showSubmissionNotice(
+      `已复制投稿资料文本（${text.replace(/\s+/g, "").length} 字），可直接粘贴到投稿系统或文档。`,
+      "success",
+    );
+    if (fromPreview) {
+      $("submissionPreviewDirtyHint").textContent = `已复制投稿资料文本（${text.replace(/\s+/g, "").length} 字）。`;
+    }
+  } else {
+    showSubmissionNotice("当前浏览器不允许自动复制，请打开“预览排版”后手动选择文本复制。", "error");
+  }
+}
+
+function downloadSubmissionTxt(text) {
+  const title = (state.currentProject?.title || "小说").replace(/[\\/:*?"<>|]/g, "_").trim() || "小说";
+  const filename = `${title}_投稿资料.txt`;
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
+async function exportSubmissionTxt(fromPreview = false) {
+  if (state.submissionBusy) return;
+  const data = await ensureSubmissionSavedForOutput();
+  if (!data) return;
+  const filename = downloadSubmissionTxt(data.rendered_md || "");
+  showSubmissionNotice(`已导出 TXT：${filename}`, "success");
+  if (fromPreview) {
+    $("submissionPreviewDirtyHint").textContent = `已导出 TXT：${filename}`;
+  }
+  return filename;
+}
+
+async function openSubmissionPreview() {
+  if (state.submissionBusy) return;
+  const data = await ensureSubmissionSavedForOutput();
+  if (!data) return;
+  $("submissionPreviewBody").innerHTML = renderSubmissionPreviewText(data.rendered_md || "");
+  const savedAt = data.profile?.updated_at
+    ? `预览的是最近保存的版本 · ${formatDateTime(data.profile.updated_at)}`
+    : "预览的是最近保存的版本";
+  $("submissionPreviewDirtyHint").textContent = savedAt;
+  $("submissionPreviewModal").classList.remove("hidden");
+}
+
+function closeSubmissionPreviewModal() {
+  if ($("submissionPreviewModal")) $("submissionPreviewModal").classList.add("hidden");
+}
+
+$("submissionContent").addEventListener("input", (event) => {
+  if (event.target.id === "submissionInstruction") return;
+  if (!event.target.matches("input, textarea, select")) return;
+  state.submissionDirty = true;
+  updateSubmissionUI();
+});
+$("refreshSubmissionBtn").addEventListener("click", () => {
+  if (
+    state.submissionDirty &&
+    !window.confirm("当前有未保存的投稿资料修改，刷新会丢弃这些修改，确定继续吗？")
+  ) {
+    return;
+  }
+  void loadSubmission({ syncForm: true });
+});
+$("saveSubmissionProfileBtn").addEventListener("click", () => {
+  void saveSubmissionProfile({ successMessage: "投稿资料已保存，排版预览、复制和导出都会使用这份内容。" });
+});
+$("saveSubmissionOutlineBtn").addEventListener("click", () => {
+  void saveSubmissionProfile({ successMessage: "投稿大纲已保存；可以预览排版、复制文本或导出 TXT。" });
+});
+$("generateSubmissionOutlineBtn").addEventListener("click", () => {
+  void generateSubmissionOutline();
+});
+$("previewSubmissionBtn").addEventListener("click", () => {
+  void openSubmissionPreview();
+});
+$("copySubmissionBtn").addEventListener("click", () => {
+  void copySubmissionText(false);
+});
+$("exportSubmissionTxtBtn").addEventListener("click", () => {
+  void exportSubmissionTxt(false);
+});
+$("closeSubmissionPreviewBtn").addEventListener("click", () => {
+  closeSubmissionPreviewModal();
+});
+$("closeSubmissionPreviewBottomBtn").addEventListener("click", () => {
+  closeSubmissionPreviewModal();
+});
+$("previewCopySubmissionBtn").addEventListener("click", () => {
+  void copySubmissionText(true);
+});
+$("previewExportSubmissionBtn").addEventListener("click", () => {
+  void exportSubmissionTxt(true);
+});
+
+$("tabMaterials").addEventListener("click", () => switchProjectTab("materials"));
+$("tabSubmission").addEventListener("click", () => switchProjectTab("submission"));
 
 $("tabOverview").addEventListener("click", () => switchProjectTab("overview"));
 $("tabStructure").addEventListener("click", () => switchProjectTab("structure"));

@@ -18,12 +18,14 @@ from app.models import (
     InspirationRevision,
     Job,
     JobEvent,
+    MaterialItem,
     ModelTrace,
     Outline,
     Project,
     ReverseAnalysisReport,
     SettingEntry,
     SettingRelationship,
+    SubmissionProfile,
     Volume,
     VolumeGoal,
     WritingGoal,
@@ -166,6 +168,16 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(VolumeGoal.project_id == project.id)
         .order_by(VolumeGoal.order_index.asc(), VolumeGoal.created_at.asc())
     ).all()
+    material_items = session.exec(
+        select(MaterialItem)
+        .where(MaterialItem.project_id == project.id)
+        .order_by(MaterialItem.created_at.asc())
+    ).all()
+    submission_profiles = session.exec(
+        select(SubmissionProfile)
+        .where(SubmissionProfile.project_id == project.id)
+        .order_by(SubmissionProfile.created_at.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -181,6 +193,8 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "inspiration_profiles": _jsonable_rows(inspiration_profiles),
         "inspiration_revisions": _jsonable_rows(inspiration_revisions),
         "volume_goals": _jsonable_rows(volume_goals),
+        "material_items": _jsonable_rows(material_items),
+        "submission_profiles": _jsonable_rows(submission_profiles),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),

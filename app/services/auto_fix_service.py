@@ -151,8 +151,12 @@ async def run_auto_fix_loop(
 
     try:
         with Session(engine) as session:
+            initial_chapter = session.get(Chapter, chapter_id)
             continuity_context = fact_service.build_continuity_context(
-                session, project_id, session.get(Chapter, chapter_id)
+                session, project_id, initial_chapter
+            )
+            fix_continuity_context = fact_service.build_continuity_context(
+                session, project_id, initial_chapter, purpose="polish"
             )
 
             for fix_round in range(max_fix_rounds + 1):
@@ -252,7 +256,7 @@ async def run_auto_fix_loop(
                     draft=draft_text,
                     blueprint=blueprint,
                     review=actionable_review_data,
-                    continuity_context=continuity_context,
+                    continuity_context=fix_continuity_context,
                 )
 
                 yield "fix_start", {

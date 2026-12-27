@@ -650,3 +650,149 @@ class SettingRelationshipRead(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class MaterialItemCreate(BaseModel):
+    kind: Literal["template", "sample"] = "template"
+    stage: Literal["inspiration", "draft", "polish", "general", "sample"] = "draft"
+    title: str = Field(min_length=1, max_length=160)
+    content: str = Field(min_length=1, max_length=30000)
+    note: str = Field(default="", max_length=1000)
+    tags: str = Field(default="", max_length=300)
+    is_active: bool = False
+
+
+class MaterialItemUpdate(BaseModel):
+    kind: Literal["template", "sample"] | None = None
+    stage: Literal["inspiration", "draft", "polish", "general", "sample"] | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    content: str | None = Field(default=None, min_length=1, max_length=30000)
+    note: str | None = Field(default=None, max_length=1000)
+    tags: str | None = Field(default=None, max_length=300)
+    is_active: bool | None = None
+
+
+class MaterialItemRead(BaseModel):
+    id: str
+    project_id: str
+    kind: str
+    kind_label: str
+    stage: str
+    stage_label: str
+    title: str
+    content: str
+    note: str
+    tags: str
+    is_active: bool
+    char_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class MaterialStageInfo(BaseModel):
+    key: str
+    label: str
+    kind: str
+    description: str
+
+
+class MaterialStatsRead(BaseModel):
+    total_count: int
+    template_count: int
+    sample_count: int
+    active_count: int
+    total_chars: int
+    by_stage: dict[str, int] = Field(default_factory=dict)
+    active_by_stage: dict[str, MaterialItemRead] = Field(default_factory=dict)
+
+
+class MaterialLibraryRead(BaseModel):
+    project_id: str
+    items: list[MaterialItemRead] = Field(default_factory=list)
+    stats: MaterialStatsRead
+    stages: list[MaterialStageInfo] = Field(default_factory=list)
+
+
+class ChapterPolishRequest(BaseModel):
+    material_id: str | None = None
+    instruction: str | None = Field(default=None, max_length=3000)
+
+
+class ChapterPolishResponse(BaseModel):
+    version: ChapterVersionRead
+    content_md: str
+    word_count: int
+    material_title: str | None = None
+    material_stage: str | None = None
+
+
+class SubmissionProfileUpdate(BaseModel):
+    pen_name: str | None = Field(default=None, max_length=120)
+    contact: str | None = Field(default=None, max_length=300)
+    target_platform: str | None = Field(default=None, max_length=200)
+    genre_tags: str | None = Field(default=None, max_length=300)
+    word_count_note: str | None = Field(default=None, max_length=200)
+    completion_status: str | None = Field(default=None, max_length=100)
+    selling_points: str | None = Field(default=None, max_length=8000)
+    synopsis: str | None = Field(default=None, max_length=12000)
+    outline_md: str | None = Field(default=None, max_length=50000)
+    character_intro: str | None = Field(default=None, max_length=12000)
+    author_intro: str | None = Field(default=None, max_length=4000)
+    notes: str | None = Field(default=None, max_length=6000)
+    ai_model_name: str | None = Field(default=None, max_length=120)
+    ai_generated_at: datetime | None = None
+
+
+class SubmissionProfileRead(BaseModel):
+    project_id: str
+    pen_name: str = ""
+    contact: str = ""
+    target_platform: str = ""
+    genre_tags: str = ""
+    word_count_note: str = ""
+    completion_status: str = ""
+    selling_points: str = ""
+    synopsis: str = ""
+    outline_md: str = ""
+    character_intro: str = ""
+    author_intro: str = ""
+    notes: str = ""
+    ai_model_name: str = ""
+    ai_generated_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class SubmissionStatsRead(BaseModel):
+    has_profile: bool
+    has_outline: bool
+    has_synopsis: bool
+    has_selling_points: bool
+    filled_field_count: int
+    total_chars: int
+    source_chapter_count: int
+    written_chapter_count: int
+    source_volume_count: int
+    source_setting_count: int
+    source_has_premise: bool
+
+
+class SubmissionPayloadRead(BaseModel):
+    project_id: str
+    profile: SubmissionProfileRead
+    stats: SubmissionStatsRead
+    rendered_md: str
+
+
+class SubmissionGenerateRequest(BaseModel):
+    instruction: str | None = Field(default=None, max_length=2000)
+
+
+class SubmissionGenerateResponse(BaseModel):
+    outline_md: str
+    model_name: str = ""
+    prompt_version: str
+    generated_at: str
+    source_chapter_count: int = 0
+    source_volume_count: int = 0
+    source_setting_count: int = 0

@@ -15,12 +15,14 @@ from app.models import (
     InspirationRevision,
     Job,
     JobEvent,
+    MaterialItem,
     ModelTrace,
     Outline,
     Project,
     ReverseAnalysisReport,
     SettingEntry,
     SettingRelationship,
+    SubmissionProfile,
     Volume,
     VolumeGoal,
     WritingGoal,
@@ -75,6 +77,8 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     inspiration_profile_rows = _rows(payload, "inspiration_profiles")
     inspiration_revision_rows = _rows(payload, "inspiration_revisions")
     volume_goal_rows = _rows(payload, "volume_goals")
+    material_item_rows = _rows(payload, "material_items")
+    submission_profile_rows = _rows(payload, "submission_profiles")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -253,6 +257,50 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             )
         )
         imported_volume_goal_count += 1
+
+    imported_material_count = 0
+    active_material_stages: set[str] = set()
+    for row in material_item_rows:
+        kind = str(row.get("kind") or "template")
+        stage = str(row.get("stage") or ("sample" if kind == "sample" else "draft"))
+        if kind == "sample":
+            stage = "sample"
+        if stage == "sample" and kind != "sample":
+            stage = "draft"
+        is_active = bool(row.get("is_active")) and stage not in active_material_stages
+        if is_active:
+            active_material_stages.add(stage)
+        content = str(row.get("content") or "").strip()
+        title = str(row.get("title") or "").strip()
+        if not content or not title:
+            continue
+        objects.append(
+            _instantiate(
+                MaterialItem,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "kind": kind,
+                    "stage": stage,
+                    "title": title[:160],
+                    "content": content[:30000],
+                    "is_active": is_active,
+                },
+            )
+        )
+        imported_material_count += 1
+
+    imported_submission_count = 0
+    for row in submission_profile_rows[:1]:
+        objects.append(
+            _instantiate(
+                SubmissionProfile,
+                row,
+                {"id": new_id(), "project_id": new_project_id},
+            )
+        )
+        imported_submission_count = 1
 
     for row in outline_rows:
         objects.append(
@@ -435,6 +483,8 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "inspiration_profiles": imported_profile_count,
             "inspiration_revisions": imported_revision_count,
             "volume_goals": imported_volume_goal_count,
+            "material_items": imported_material_count,
+            "submission_profiles": imported_submission_count,
             "jobs": len(job_rows),
             "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),
