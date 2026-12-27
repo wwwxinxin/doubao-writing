@@ -49,6 +49,14 @@ const state = {
   settingsSearch: "",
   editingSettingId: "",
   editingRelationshipId: "",
+  foreshadows: null,
+  foreshadowFilter: "all",
+  foreshadowSearch: "",
+  foreshadowModalMode: "plant",
+  foreshadowTargetKey: "",
+  foreshadowTargetTitle: "",
+  foreshadowDefaultChapterId: "",
+  foreshadowNotice: "",
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -678,11 +686,13 @@ function switchTab(tab) {
   $("tabOverview").classList.toggle("active", tab === "overview");
   $("tabStructure").classList.toggle("active", tab === "structure");
   $("tabSettings").classList.toggle("active", tab === "settings");
+  $("tabForeshadows").classList.toggle("active", tab === "foreshadows");
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
   $("structurePanel").classList.toggle("hidden", tab !== "structure");
   $("settingsPanel").classList.toggle("hidden", tab !== "settings");
+  $("foreshadowsPanel").classList.toggle("hidden", tab !== "foreshadows");
   $("outlinePanel").classList.toggle("hidden", tab !== "outline");
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
 }
@@ -698,6 +708,8 @@ async function switchProjectTab(tab) {
   } else if (tab === "settings") {
     if (!state.settingsLibrary) await loadSettingsLibrary();
     else renderSettingsLibrary();
+  } else if (tab === "foreshadows") {
+    await loadForeshadowTracker();
   }
 }
 
@@ -1052,11 +1064,21 @@ async function selectProject(projectId) {
   state.settingsSearch = "";
   state.editingSettingId = "";
   state.editingRelationshipId = "";
+  state.foreshadows = null;
+  state.foreshadowFilter = "all";
+  state.foreshadowSearch = "";
+  state.foreshadowTargetKey = "";
+  state.foreshadowTargetTitle = "";
+  state.foreshadowDefaultChapterId = "";
+  state.foreshadowNotice = "";
   closeSettingEntryModal();
   closeRelationshipModal();
   closeSettingsContextModal();
+  closeForeshadowModal();
   const settingsSearch = document.getElementById("settingsSearchInput");
   if (settingsSearch) settingsSearch.value = "";
+  const foreshadowSearch = document.getElementById("foreshadowSearchInput");
+  if (foreshadowSearch) foreshadowSearch.value = "";
   state.reverseAnalysisReportId = "";
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisTitle = "";
@@ -4640,6 +4662,13 @@ async function openProjectFactsModal() {
 
 function closeProjectFactsModal() {
   $("projectFactsModal").classList.add("hidden");
+  state.foreshadows = null;
+  state.continuityOverview = null;
+  if (state.currentProject && state.activeTab === "foreshadows") {
+    void loadForeshadowTracker();
+  } else if (state.currentProject && state.activeTab === "overview" && state.projectOverview) {
+    void loadProjectOverview({ silent: true });
+  }
 }
 
 async function loadProjectFacts() {
@@ -5058,6 +5087,7 @@ function renderProjectOverview() {
   $("overviewContinueBtn").textContent = next && next.word_count > 0 ? "继续检查/写作" : "开始写这一章";
 
   const continuity = data.continuity || {};
+  const staleForeshadow = continuity.stale_foreshadow_count || 0;
   const statCards = [
     {
       label: "全书目标字数",
@@ -5095,10 +5125,13 @@ function renderProjectOverview() {
       action: "writing",
     },
     {
-      label: "连续性",
-      value: `${continuity.open_foreshadow_count || 0} 条未回收伏笔`,
-      hint: `实体 ${continuity.entity_count || 0} 个 · 伏笔共 ${continuity.foreshadow_count || 0} 条`,
-      action: "continuity",
+      label: "伏笔",
+      value: `${continuity.open_foreshadow_count || 0} 条未回收`,
+      hint:
+        staleForeshadow > 0
+          ? `⚠ ${staleForeshadow} 条长期未推进 · 点击查看`
+          : `已回收 ${Math.max(0, (continuity.foreshadow_count || 0) - (continuity.open_foreshadow_count || 0))} 条 · 共 ${continuity.foreshadow_count || 0} 条`,
+      action: "foreshadows",
     },
     {
       label: "设定资料",
@@ -5195,7 +5228,9 @@ function renderOverviewTodos(data) {
   $("overviewTodosList").innerHTML = todos
     .map((todo) => {
       const openAction =
-        todo.key === "facts"
+        todo.key === "foreshadows"
+          ? `<button class="ghost ov-todo-open" type="button" data-overview-open="foreshadows">打开伏笔追踪</button>`
+          : todo.key === "facts"
           ? `<button class="ghost ov-todo-open" type="button" data-overview-open="facts">打开全书事实账本</button>`
           : todo.key === "failed_jobs"
             ? `<button class="ghost ov-todo-open" type="button" data-overview-open="jobs">打开任务记录</button>`
@@ -5279,6 +5314,8 @@ function handleOverviewClick(event) {
   if (openButton) {
     if (openButton.dataset.overviewOpen === "facts") {
       void openProjectFactsModal();
+    } else if (openButton.dataset.overviewOpen === "foreshadows") {
+      void switchProjectTab("foreshadows");
     } else if (openButton.dataset.overviewOpen === "jobs") {
       void openProjectJobsModal();
     } else if (openButton.dataset.overviewOpen === "settings") {
@@ -5293,6 +5330,7 @@ function handleOverviewClick(event) {
     else if (action === "structure") void switchProjectTab("structure");
     else if (action === "writing") void switchProjectTab("writing");
     else if (action === "settings") void switchProjectTab("settings");
+    else if (action === "foreshadows") void switchProjectTab("foreshadows");
     else if (action === "continuity") {
       const firstChapter = state.chapters[0];
       if (firstChapter) {
@@ -5814,6 +5852,447 @@ async function handleStructureClick(event) {
     } catch (error) {
       window.alert(error.message || "移动章节失败。");
     }
+  }
+}
+
+const FORESHADOW_STATUS_META = {
+  open: { label: "待推进", className: "open" },
+  advanced: { label: "待回收", className: "advanced" },
+  recovered: { label: "已回收", className: "recovered" },
+};
+
+function foreshadowOperationLabel(operation) {
+  return { plant: "埋设", advance: "推进", recover: "回收" }[operation] || operation || "记录";
+}
+
+function defaultForeshadowChapterId(item) {
+  const events = item?.events || [];
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index].chapter_id) return events[index].chapter_id;
+  }
+  return state.currentChapter?.id || state.projectOverview?.next_chapter?.id || state.chapters?.[0]?.id || "";
+}
+
+async function loadForeshadowTracker(options = {}) {
+  if (!state.currentProject) return;
+  const projectId = state.currentProject.id;
+  state.foreshadowNotice = options.notice || "";
+  if (!state.foreshadows) {
+    $("foreshadowsSummary").textContent = "正在加载伏笔追踪…";
+    $("foreshadowTrackerList").innerHTML = '<p class="hint foreshadow-loading">正在整理伏笔埋设、推进和回收记录…</p>';
+    $("foreshadowStats").innerHTML = "";
+    $("foreshadowReminder").classList.add("hidden");
+    $("foreshadowProposedSection").classList.remove("hidden");
+  }
+  try {
+    const data = await request(`/api/projects/${projectId}/foreshadows`);
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.foreshadows = data;
+    renderForeshadowTracker();
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    $("foreshadowsSummary").textContent = `伏笔追踪加载失败：${error.message || "请稍后重试"}`;
+    $("foreshadowTrackerList").innerHTML = `<p class="hint foreshadow-loading">${escapeHtml(error.message || "加载失败")}</p>`;
+  }
+}
+
+async function refreshForeshadowRelated(options = {}) {
+  await loadForeshadowTracker(options);
+  if (state.projectOverview) {
+    try {
+      await loadProjectOverview({ silent: true });
+    } catch (_) {}
+  }
+}
+
+function setForeshadowFilter(filter) {
+  state.foreshadowFilter = filter || "all";
+  renderForeshadowTracker();
+}
+
+function renderForeshadowTracker() {
+  const data = state.foreshadows;
+  if (!data) return;
+  const stats = data.stats || {};
+  const items = data.foreshadows || [];
+  const proposed = data.proposed || [];
+  const filter = state.foreshadowFilter || "all";
+
+  $("foreshadowsSummary").textContent =
+    `共 ${stats.total || 0} 条伏笔 · 待推进 ${stats.open || 0} · 待回收 ${stats.advanced || 0} · 已回收 ${stats.recovered || 0} · 回收率 ${stats.recovery_rate || 0}% · 当前已写到第 ${data.progress_chapter_no || 0} 章`;
+
+  const statCards = [
+    { key: "all", label: "全部伏笔", value: `${stats.total || 0} 条`, hint: "埋设 + 推进 + 回收" },
+    { key: "open", label: "待推进", value: `${stats.open || 0} 条`, hint: "已埋下，还没推进" },
+    { key: "advanced", label: "待回收", value: `${stats.advanced || 0} 条`, hint: "推进过，还没回收" },
+    { key: "recovered", label: "已回收", value: `${stats.recovered || 0} 条`, hint: `回收率 ${stats.recovery_rate || 0}%` },
+    {
+      key: "reminder",
+      label: "需要提醒",
+      value: `${stats.needs_reminder || 0} 条`,
+      hint: stats.needs_reminder ? `超过 ${data.stale_chapter_gap || 8} 章没动作` : "目前没有长期搁置的伏笔",
+      warn: Number(stats.needs_reminder || 0) > 0,
+    },
+    { key: "proposed", label: "待确认线索", value: `${proposed.length} 条`, hint: "AI 从正文识别，等你确认" },
+  ];
+  $("foreshadowStats").innerHTML = statCards
+    .map(
+      (card) => `
+      <button class="foreshadow-stat ${card.warn ? "warn" : ""} ${filter === card.key ? "active" : ""}" type="button" data-foreshadow-filter="${card.key}">
+        <span class="foreshadow-stat-label">${escapeHtml(card.label)}</span>
+        <strong class="foreshadow-stat-value">${escapeHtml(card.value)}</strong>
+        <span class="foreshadow-stat-hint">${escapeHtml(card.hint)}</span>
+      </button>`
+    )
+    .join("");
+
+  const reminder = $("foreshadowReminder");
+  if (Number(stats.needs_reminder || 0) > 0) {
+    const reminderItems = items.filter((item) => item.needs_reminder);
+    reminder.classList.remove("hidden");
+    reminder.innerHTML = `
+      <div class="foreshadow-reminder-title">⚠ 有 ${stats.needs_reminder} 条伏笔需要你处理</div>
+      <p class="hint">要么后面的剧情先推进一下，要么这一章把它们回收掉；点击下方“需要提醒”只看这些。</p>
+      <div class="foreshadow-reminder-list">
+        ${reminderItems
+          .slice(0, 6)
+          .map((item) => `<span class="foreshadow-reminder-chip">${escapeHtml(item.title)} · ${escapeHtml(item.reminder_reason || "长期未推进")}</span>`)
+          .join("")}
+      </div>`;
+  } else {
+    reminder.classList.add("hidden");
+    reminder.innerHTML = "";
+  }
+
+  const notice = $("foreshadowNotice");
+  if (state.foreshadowNotice) {
+    notice.classList.remove("hidden");
+    notice.textContent = state.foreshadowNotice;
+  } else {
+    notice.classList.add("hidden");
+    notice.textContent = "";
+  }
+
+  document.querySelectorAll("[data-foreshadow-filter]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.foreshadowFilter === filter);
+  });
+
+  const keyword = (state.foreshadowSearch || "").trim().toLowerCase();
+  const filtered = items.filter((item) => {
+    if (filter === "reminder") {
+      if (!item.needs_reminder) return false;
+    } else if (["open", "advanced", "recovered"].includes(filter)) {
+      if (item.status !== filter) return false;
+    } else if (filter === "proposed") {
+      return false;
+    }
+    if (!keyword) return true;
+    const haystack = [
+      item.title,
+      item.plant_content,
+      item.latest_content,
+      item.reminder_reason,
+      ...(item.events || []).map((event) => `${event.content || ""} ${event.chapter_title || ""}`),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+
+  const listEl = $("foreshadowTrackerList");
+  if (!items.length) {
+    listEl.innerHTML = `
+      <div class="foreshadow-empty">
+        <p class="hint">还没有伏笔记录。先把你已经埋下的坑记进来，后续写正文和审稿时会自动提醒 AI 别忘了回收。</p>
+        <div class="foreshadow-empty-actions">
+          <button class="primary" type="button" data-foreshadow-add-empty="1">新增第一条伏笔</button>
+          <button class="ghost" type="button" data-foreshadow-open-facts="1">去事实账本看 AI 线索</button>
+        </div>
+      </div>`;
+  } else if (!filtered.length) {
+    const filterLabel = filter === "proposed" ? "待确认线索" : filter === "all" ? "全部" : filter === "reminder" ? "需要提醒" : FORESHADOW_STATUS_META[filter]?.label || filter;
+    listEl.innerHTML = `
+      <div class="foreshadow-empty">
+        <p class="hint">${keyword ? `没有找到包含“${escapeHtml(state.foreshadowSearch.trim())}”的${escapeHtml(filterLabel)}伏笔。` : `当前没有“${escapeHtml(filterLabel)}”的伏笔。`}</p>
+        <button class="secondary" type="button" data-foreshadow-reset-filter="1">查看全部伏笔</button>
+      </div>`;
+  } else {
+    listEl.innerHTML = filtered.map(renderForeshadowCard).join("");
+  }
+
+  $("foreshadowProposedCount").textContent = `${proposed.length} 条`;
+  if (!proposed.length) {
+    $("foreshadowProposedList").innerHTML =
+      '<p class="hint foreshadow-proposed-empty">暂无待确认的伏笔线索。写完正文后点“提取事实”，AI 识别出的伏笔会出现在这里。</p>';
+  } else {
+    $("foreshadowProposedList").innerHTML = proposed
+      .map((item) => {
+        const chapterText = item.chapter_no
+          ? `第 ${item.chapter_no} 章${item.chapter_title ? ` · ${item.chapter_title}` : ""}`
+          : "未绑定章节";
+        return `
+          <div class="foreshadow-proposed-row">
+            <div class="foreshadow-proposed-main">
+              <span class="foreshadow-op-badge op-${escapeHtml(item.operation || "plant")}">${escapeHtml(item.operation_label || foreshadowOperationLabel(item.operation))}</span>
+              <strong>${escapeHtml(item.title)}</strong>
+              <span class="hint">${escapeHtml(chapterText)}</span>
+            </div>
+            <p class="foreshadow-proposed-content">${escapeHtml(item.content || "")}</p>
+            <div class="foreshadow-proposed-actions">
+              <button class="secondary" type="button" data-foreshadow-confirm="${item.id}">确认进入追踪</button>
+              <button class="ghost" type="button" data-foreshadow-reject="${item.id}">忽略</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+}
+
+function renderForeshadowCard(item) {
+  const meta = FORESHADOW_STATUS_META[item.status] || { label: item.status || "未知", className: "open" };
+  const chapterText = (no, title) => (no ? `第 ${no} 章${title ? `《${title}》` : ""}` : "未绑定章节");
+  const plantedText = item.planted_chapter_no
+    ? `埋于 ${chapterText(item.planted_chapter_no, item.planted_chapter_title)}`
+    : "未记录埋设章节";
+  const latestText = item.latest_chapter_no
+    ? `最近 ${chapterText(item.latest_chapter_no, item.latest_chapter_title)}`
+    : "";
+  const gapText =
+    item.status !== "recovered" && item.chapter_gap != null
+      ? `已过 ${item.chapter_gap} 章`
+      : "";
+  const metaLine = [plantedText, latestText, gapText].filter(Boolean).join(" · ");
+  const events = item.events || [];
+  const eventsHtml = events
+    .map((event) => {
+      const chapterLabel = event.chapter_no
+        ? `第 ${event.chapter_no} 章${event.chapter_title ? ` · ${event.chapter_title}` : ""}`
+        : "未绑定章节";
+      return `
+        <div class="foreshadow-event op-${escapeHtml(event.operation || "plant")}">
+          <div class="foreshadow-event-head">
+            <span class="foreshadow-op-badge op-${escapeHtml(event.operation || "plant")}">${escapeHtml(event.operation_label || foreshadowOperationLabel(event.operation))}</span>
+            <span class="foreshadow-event-chapter">${escapeHtml(chapterLabel)}</span>
+          </div>
+          <p class="foreshadow-event-content">${escapeHtml(event.content || "")}</p>
+        </div>`;
+    })
+    .join("");
+  const chapterId = defaultForeshadowChapterId(item);
+  const actions = [];
+  if (item.status !== "recovered") {
+    actions.push(
+      `<button class="secondary" type="button" data-foreshadow-action="advance" data-foreshadow-key="${escapeHtml(item.key)}">记录推进</button>`,
+      `<button class="primary" type="button" data-foreshadow-action="recover" data-foreshadow-key="${escapeHtml(item.key)}">标记回收</button>`
+    );
+  }
+  if (chapterId) {
+    actions.push(
+      `<button class="ghost" type="button" data-foreshadow-chapter-id="${escapeHtml(chapterId)}">跳到对应章节</button>`
+    );
+  }
+  return `
+    <article class="foreshadow-card status-${escapeHtml(meta.className)} ${item.needs_reminder ? "needs-reminder" : ""}">
+      <div class="foreshadow-card-head">
+        <div class="foreshadow-card-badges">
+          <span class="foreshadow-status-badge status-${escapeHtml(meta.className)}">${escapeHtml(meta.label)}</span>
+          ${item.needs_reminder ? '<span class="foreshadow-reminder-badge">⚠ 需要关注</span>' : ""}
+        </div>
+        <span class="foreshadow-event-count">${events.length} 条记录</span>
+      </div>
+      <h4 class="foreshadow-card-title">${escapeHtml(item.title || "未命名伏笔")}</h4>
+      <p class="foreshadow-card-meta">${escapeHtml(metaLine)}</p>
+      ${item.reminder_reason ? `<p class="foreshadow-card-reminder">⚠ ${escapeHtml(item.reminder_reason)}</p>` : ""}
+      <p class="foreshadow-card-latest">${escapeHtml(item.latest_content || item.plant_content || "暂无内容说明")}</p>
+      <details class="foreshadow-events" ${item.needs_reminder ? "open" : ""}>
+        <summary>进展记录（${events.length}）</summary>
+        <div class="foreshadow-events-body">${eventsHtml || '<p class="hint">暂无事件记录</p>'}</div>
+      </details>
+      <div class="foreshadow-card-actions">${actions.join("")}</div>
+    </article>`;
+}
+
+function populateForeshadowChapterSelect(selectedId = "") {
+  const chapters = [...(state.chapters || [])].sort((a, b) => (a.chapter_no || 0) - (b.chapter_no || 0));
+  const select = $("foreshadowChapterSelect");
+  select.innerHTML =
+    '<option value="">未绑定章节（只记录）</option>' +
+    chapters
+      .map((chapter) => `<option value="${escapeHtml(chapter.id)}">第 ${chapter.chapter_no} 章${chapter.title ? ` · ${escapeHtml(chapter.title)}` : ""}</option>`)
+      .join("");
+  const hasSelected = selectedId && chapters.some((chapter) => chapter.id === selectedId);
+  select.value = hasSelected ? selectedId : "";
+}
+
+function updateForeshadowModalCopy() {
+  const operation = $("foreshadowOperationSelect").value;
+  const hasTarget = Boolean(state.foreshadowTargetKey);
+  $("foreshadowModalTitle").textContent = hasTarget
+    ? `${operation === "recover" ? "标记回收" : "记录推进"}`
+    : "新增伏笔";
+  const targetInfo = $("foreshadowTargetInfo");
+  if (hasTarget) {
+    targetInfo.classList.remove("hidden");
+    targetInfo.textContent = `正在给已有伏笔「${state.foreshadowTargetTitle || state.foreshadowTargetKey}」追加记录，保存后会合并到同一条伏笔。`;
+  } else {
+    targetInfo.classList.add("hidden");
+    targetInfo.textContent = "";
+  }
+  $("saveForeshadowBtn").textContent =
+    operation === "recover" ? "确认已回收" : operation === "advance" ? "保存推进记录" : "保存伏笔";
+  $("foreshadowContentInput").placeholder =
+    operation === "recover"
+      ? "写清楚这一章是怎么回收的，读者能看到什么结果。"
+      : operation === "advance"
+        ? "写清楚这一章对这条伏笔推进了什么。"
+        : "写清楚埋下了什么线索、读者先看到什么。";
+}
+
+function openForeshadowModal(options = {}) {
+  if (!state.currentProject) return;
+  const operation = options.operation || "plant";
+  const targetKey = options.targetKey || "";
+  const title = options.title || "";
+  state.foreshadowTargetKey = targetKey;
+  state.foreshadowTargetTitle = title;
+  state.foreshadowDefaultChapterId = options.defaultChapterId || "";
+
+  const operationSelect = $("foreshadowOperationSelect");
+  [...operationSelect.options].forEach((option) => {
+    option.disabled = Boolean(targetKey) && option.value === "plant";
+  });
+  operationSelect.value = targetKey && operation === "plant" ? "advance" : operation;
+  $("foreshadowTitleInput").value = title;
+  $("foreshadowContentInput").value = "";
+  $("foreshadowModalHint").textContent = "";
+  $("foreshadowModalHint").style.color = "";
+
+  let selectedChapterId = options.defaultChapterId || "";
+  if (!selectedChapterId && !targetKey) {
+    selectedChapterId = state.currentChapter?.id || state.projectOverview?.next_chapter?.id || "";
+  }
+  populateForeshadowChapterSelect(selectedChapterId);
+  updateForeshadowModalCopy();
+  $("foreshadowModal").classList.remove("hidden");
+  if (targetKey) $("foreshadowContentInput").focus();
+  else $("foreshadowTitleInput").focus();
+}
+
+function closeForeshadowModal() {
+  $("foreshadowModal").classList.add("hidden");
+  $("foreshadowModalHint").textContent = "";
+  state.foreshadowTargetKey = "";
+  state.foreshadowTargetTitle = "";
+  state.foreshadowDefaultChapterId = "";
+}
+
+async function saveForeshadowFromModal() {
+  if (!state.currentProject) return;
+  const title = $("foreshadowTitleInput").value.trim();
+  const operation = $("foreshadowOperationSelect").value;
+  const content = $("foreshadowContentInput").value.trim();
+  const chapterId = $("foreshadowChapterSelect").value || null;
+  if (!state.foreshadowTargetKey && !title) {
+    $("foreshadowModalHint").textContent = "请填写伏笔标题。";
+    $("foreshadowModalHint").style.color = "#b91c1c";
+    return;
+  }
+  if (!content) {
+    $("foreshadowModalHint").textContent = "请填写这次伏笔的内容说明。";
+    $("foreshadowModalHint").style.color = "#b91c1c";
+    return;
+  }
+  const button = $("saveForeshadowBtn");
+  button.disabled = true;
+  $("foreshadowModalHint").textContent = "正在保存…";
+  $("foreshadowModalHint").style.color = "";
+  try {
+    await request(`/api/projects/${state.currentProject.id}/foreshadows`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: title || null,
+        operation,
+        content,
+        chapter_id: chapterId,
+        target_key: state.foreshadowTargetKey || null,
+      }),
+    });
+    const notice =
+      operation === "recover"
+        ? `已标记伏笔「${title || state.foreshadowTargetTitle}」为已回收`
+        : operation === "advance"
+          ? `已为伏笔「${title || state.foreshadowTargetTitle}」记录推进`
+          : `已新增伏笔「${title}」`;
+    closeForeshadowModal();
+    await refreshForeshadowRelated({ notice });
+  } catch (error) {
+    $("foreshadowModalHint").textContent = error.message || "保存失败。";
+    $("foreshadowModalHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function handleForeshadowProposed(factId, action, button) {
+  if (!state.currentProject || !factId) return;
+  if (button) button.disabled = true;
+  try {
+    await request(`/api/facts/${factId}/${action}`, { method: "POST" });
+    await refreshForeshadowRelated({
+      notice: action === "confirm" ? "已确认这条伏笔线索，已加入上方追踪。" : "已忽略这条伏笔线索，不再提示。",
+    });
+  } catch (error) {
+    if (button) button.disabled = false;
+    window.alert(error.message || "操作失败，请稍后重试。");
+  }
+}
+
+async function handleForeshadowTrackerClick(event) {
+  const addButton = event.target.closest("[data-foreshadow-add-empty]");
+  if (addButton) {
+    openForeshadowModal();
+    return;
+  }
+  const factsButton = event.target.closest("[data-foreshadow-open-facts]");
+  if (factsButton) {
+    void openProjectFactsModal();
+    return;
+  }
+  const resetButton = event.target.closest("[data-foreshadow-reset-filter]");
+  if (resetButton) {
+    state.foreshadowFilter = "all";
+    state.foreshadowSearch = "";
+    $("foreshadowSearchInput").value = "";
+    renderForeshadowTracker();
+    return;
+  }
+  const proposedConfirm = event.target.closest("[data-foreshadow-confirm]");
+  if (proposedConfirm) {
+    void handleForeshadowProposed(proposedConfirm.dataset.foreshadowConfirm, "confirm", proposedConfirm);
+    return;
+  }
+  const proposedReject = event.target.closest("[data-foreshadow-reject]");
+  if (proposedReject) {
+    void handleForeshadowProposed(proposedReject.dataset.foreshadowReject, "reject", proposedReject);
+    return;
+  }
+  const actionButton = event.target.closest("[data-foreshadow-action]");
+  if (actionButton) {
+    const key = actionButton.dataset.foreshadowKey;
+    const item = (state.foreshadows?.foreshadows || []).find((entry) => entry.key === key);
+    if (!item) return;
+    openForeshadowModal({
+      operation: actionButton.dataset.foreshadowAction,
+      targetKey: item.key,
+      title: item.title,
+      defaultChapterId: defaultForeshadowChapterId(item),
+    });
+    return;
+  }
+  const chapterButton = event.target.closest("[data-foreshadow-chapter-id]");
+  if (chapterButton) {
+    void openChapterFromOverview(chapterButton.dataset.foreshadowChapterId);
   }
 }
 
@@ -6565,6 +7044,7 @@ window.addEventListener("beforeunload", () => {
 $("tabOverview").addEventListener("click", () => switchProjectTab("overview"));
 $("tabStructure").addEventListener("click", () => switchProjectTab("structure"));
 $("tabSettings").addEventListener("click", () => switchProjectTab("settings"));
+$("tabForeshadows").addEventListener("click", () => switchProjectTab("foreshadows"));
 $("tabOutline").addEventListener("click", () => switchProjectTab("outline"));
 $("tabWriting").addEventListener("click", () => switchProjectTab("writing"));
 $("addSettingBtn").addEventListener("click", () => {
@@ -6617,6 +7097,36 @@ $("closeSettingsContextBtn").addEventListener("click", closeSettingsContextModal
 $("closeSettingsContextBtnBottom").addEventListener("click", closeSettingsContextModal);
 $("settingsContextModal").addEventListener("click", (event) => {
   if (event.target === $("settingsContextModal")) closeSettingsContextModal();
+});
+$("addForeshadowBtn").addEventListener("click", () => openForeshadowModal());
+$("foreshadowSearchInput").addEventListener("input", (event) => {
+  state.foreshadowSearch = event.target.value;
+  renderForeshadowTracker();
+});
+const handleForeshadowFilterClick = (event) => {
+  const button = event.target.closest("[data-foreshadow-filter]");
+  if (!button) return;
+  const filter = button.dataset.foreshadowFilter;
+  if (filter === "proposed") {
+    $("foreshadowProposedSection").scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  setForeshadowFilter(filter);
+};
+$("foreshadowStats").addEventListener("click", handleForeshadowFilterClick);
+$("foreshadowFilters").addEventListener("click", handleForeshadowFilterClick);
+$("foreshadowTrackerList").addEventListener("click", (event) => {
+  void handleForeshadowTrackerClick(event);
+});
+$("foreshadowProposedList").addEventListener("click", (event) => {
+  void handleForeshadowTrackerClick(event);
+});
+$("closeForeshadowModalBtn").addEventListener("click", closeForeshadowModal);
+$("cancelForeshadowBtn").addEventListener("click", closeForeshadowModal);
+$("saveForeshadowBtn").addEventListener("click", saveForeshadowFromModal);
+$("foreshadowOperationSelect").addEventListener("change", updateForeshadowModalCopy);
+$("foreshadowModal").addEventListener("click", (event) => {
+  if (event.target === $("foreshadowModal")) closeForeshadowModal();
 });
 $("overviewContinueBtn").addEventListener("click", () => {
   const next = state.projectOverview?.next_chapter;

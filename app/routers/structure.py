@@ -222,6 +222,9 @@ def get_project_overview(
     open_foreshadows = [
         item for item in continuity.get("foreshadows", []) if item.get("status") != "recovered"
     ]
+    stale_foreshadows = [
+        item for item in open_foreshadows if item.get("needs_reminder")
+    ]
     chapter_by_no = {item["chapter_no"]: item for item in chapter_items}
     foreshadow_items = []
     for item in open_foreshadows[:8]:
@@ -280,7 +283,10 @@ def get_project_overview(
             "key": "foreshadows",
             "title": "未回收伏笔",
             "count": len(open_foreshadows),
-            "hint": "已确认伏笔中尚未回收或需要提醒的条目",
+            "hint": (
+                f"尚有 {len(open_foreshadows)} 条伏笔未回收"
+                + (f"，其中 {len(stale_foreshadows)} 条长期未推进，点开伏笔追踪处理" if stale_foreshadows else "，可点开伏笔追踪查看进度")
+            ),
             "items": foreshadow_items,
         },
         {

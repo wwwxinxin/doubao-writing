@@ -12,6 +12,7 @@ from app.schemas import (
     FactManualCreateRequest,
     FactRead,
     FactUpdateRequest,
+    ForeshadowManualCreateRequest,
     JobRead,
 )
 from app.services import (
@@ -99,6 +100,41 @@ def get_continuity_overview(
     session: Session = Depends(get_session),
 ):
     return fact_service.build_continuity_overview(session, project_id)
+
+
+@router.get("/projects/{project_id}/foreshadows")
+def get_project_foreshadows(
+    project_id: str,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return fact_service.build_foreshadow_tracker(session, project_id)
+
+
+@router.post("/projects/{project_id}/foreshadows", status_code=201)
+def create_project_foreshadow(
+    project_id: str,
+    payload: ForeshadowManualCreateRequest,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    try:
+        fact_service.create_manual_foreshadow_event(
+            session,
+            project_id=project_id,
+            title=payload.title,
+            operation=payload.operation,
+            content=payload.content,
+            chapter_id=payload.chapter_id,
+            target_key=payload.target_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return fact_service.build_foreshadow_tracker(session, project_id)
 
 
 @router.get("/chapters/{chapter_id}/facts", response_model=list[FactRead])

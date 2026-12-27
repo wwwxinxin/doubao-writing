@@ -80,6 +80,7 @@
                 <button id="tabOverview" class="tab active" type="button">项目总览</button>
                 <button id="tabStructure" class="tab" type="button">结构管理</button>
                 <button id="tabSettings" class="tab" type="button">设定资料</button>
+                <button id="tabForeshadows" class="tab" type="button">伏笔追踪</button>
                 <button id="tabOutline" class="tab" type="button">大纲设定</button>
                 <button id="tabWriting" class="tab" type="button">章节写作</button>
               </div>
@@ -222,6 +223,49 @@
               </div>
               <div id="settingsGraph" class="settings-graph"></div>
               <div id="settingsRelationList" class="settings-relation-list"></div>
+            </section>
+          </section>
+
+          <section id="foreshadowsPanel" class="foreshadows-panel hidden">
+            <div class="foreshadow-toolbar card">
+              <div>
+                <span class="ov-eyebrow">伏笔追踪</span>
+                <h3>埋设 · 推进 · 回收</h3>
+                <p id="foreshadowsSummary" class="hint">把每条伏笔从埋下到回收盯住：长期没推进的会提醒你，AI 抽出的伏笔线索确认后自动进入追踪。</p>
+              </div>
+              <div class="foreshadow-toolbar-actions">
+                <button id="addForeshadowBtn" class="primary" type="button">新增伏笔</button>
+              </div>
+            </div>
+
+            <div id="foreshadowStats" class="foreshadow-stats"></div>
+            <div id="foreshadowReminder" class="foreshadow-reminder-banner hidden"></div>
+            <div id="foreshadowNotice" class="foreshadow-notice hidden"></div>
+
+            <div class="foreshadow-controls card">
+              <div class="foreshadow-search-wrap">
+                <input id="foreshadowSearchInput" type="search" placeholder="搜索伏笔标题、埋设内容、进展或回收记录…" autocomplete="off" />
+              </div>
+              <div id="foreshadowFilters" class="foreshadow-filters">
+                <button class="chip active" data-foreshadow-filter="all" type="button">全部</button>
+                <button class="chip" data-foreshadow-filter="open" type="button">待推进</button>
+                <button class="chip" data-foreshadow-filter="advanced" type="button">待回收</button>
+                <button class="chip" data-foreshadow-filter="recovered" type="button">已回收</button>
+                <button class="chip" data-foreshadow-filter="reminder" type="button">需要提醒</button>
+              </div>
+            </div>
+
+            <div id="foreshadowTrackerList" class="foreshadow-list"></div>
+
+            <section id="foreshadowProposedSection" class="card foreshadow-proposed-card">
+              <div class="foreshadow-section-head">
+                <div>
+                  <h4>待确认的伏笔线索</h4>
+                  <p class="hint">AI 从正文里识别出的伏笔事件；确认后进入上方追踪，忽略后不再提示。</p>
+                </div>
+                <span id="foreshadowProposedCount" class="foreshadow-count-pill">0 条</span>
+              </div>
+              <div id="foreshadowProposedList" class="foreshadow-proposed-list"></div>
             </section>
           </section>
 
@@ -569,6 +613,46 @@
         </div>
       </section>
     </main>
+
+    <div id="foreshadowModal" class="modal-overlay hidden">
+      <div class="modal-card foreshadow-modal-card">
+        <div class="modal-head">
+          <div>
+            <h3 id="foreshadowModalTitle">新增伏笔</h3>
+            <p id="foreshadowTargetInfo" class="hint hidden"></p>
+          </div>
+          <button id="closeForeshadowModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <label for="foreshadowTitleInput">伏笔标题</label>
+        <input id="foreshadowTitleInput" maxlength="200" placeholder="例如：旧铜钥匙上的“宁”字" autocomplete="off" />
+
+        <div class="form-row-2">
+          <div>
+            <label for="foreshadowOperationSelect">这次做什么</label>
+            <select id="foreshadowOperationSelect">
+              <option value="plant">埋设新伏笔</option>
+              <option value="advance">推进已有伏笔</option>
+              <option value="recover">回收伏笔</option>
+            </select>
+          </div>
+          <div>
+            <label for="foreshadowChapterSelect">发生在哪一章</label>
+            <select id="foreshadowChapterSelect">
+              <option value="">未绑定章节（只记录）</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="foreshadowContentInput">内容说明</label>
+        <textarea id="foreshadowContentInput" rows="5" maxlength="4000" placeholder="写清楚这一章埋了什么、推进了什么，或者怎么回收的。"></textarea>
+        <p id="foreshadowModalHint" class="hint"></p>
+
+        <div class="modal-actions">
+          <button id="cancelForeshadowBtn" class="ghost" type="button">取消</button>
+          <button id="saveForeshadowBtn" class="primary" type="button">保存伏笔</button>
+        </div>
+      </div>
+    </div>
 
     <div id="settingEntryModal" class="modal-overlay hidden">
       <div class="modal-card setting-entry-card">

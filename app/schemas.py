@@ -311,6 +311,14 @@ class FactUpdateRequest(BaseModel):
     foreshadow_title: str | None = None
 
 
+class ForeshadowManualCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    operation: str = Field(default="plant")
+    content: str = Field(min_length=1, max_length=4000)
+    chapter_id: str | None = None
+    target_key: str | None = Field(default=None, max_length=200)
+
+
 class ContinuityOverviewRead(BaseModel):
     progress_chapter_no: int
     entity_count: int
