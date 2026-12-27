@@ -60,7 +60,7 @@ async def _run_review(
         response_content, usage = await llm_gateway.chat(
             messages,
             temperature=0.25,
-            max_tokens=4000,
+            max_tokens=6000,
             json_mode=True,
         )
     except Exception as exc:  # noqa: BLE001 - 需要写入 Trace 后转成 SSE 错误
@@ -269,7 +269,9 @@ async def run_auto_fix_loop(
 
                 started = time.perf_counter()
                 chunks: list[str] = []
-                async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
+                async for delta in llm_gateway.chat_stream(
+                    messages, temperature=0.7, max_tokens=12000
+                ):
                     if cancel_token is not None:
                         cancel_token.raise_if_cancelled()
                     chunks.append(delta)

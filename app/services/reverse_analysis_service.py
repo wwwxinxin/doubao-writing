@@ -208,7 +208,7 @@ async def generate_reverse_analysis(
         content, usage = await llm_gateway.chat(
             messages,
             temperature=0.3,
-            max_tokens=5000,
+            max_tokens=10000,
         )
     except Exception as exc:  # noqa: BLE001 - 记录模型调用失败并转成接口错误
         record_model_trace(
@@ -236,6 +236,14 @@ async def generate_reverse_analysis(
         raise ReverseAnalysisError("模型未返回有效的拆书报告")
 
     latency_ms = int((time.perf_counter() - started) * 1000)
+    truncated = (usage or {}).get("finish_reason") == "length"
+    if truncated:
+        stats = dict(stats)
+        stats["truncated"] = True
+        markdown += (
+            "\n\n---\n\n> ⚠️ 本报告达到模型单次输出上限，内容可能未写完。"
+            "建议缩短资料范围后重新生成。"
+        )
     record_model_trace(
         project_id=project.id,
         agent_name=ReverseAnalysisAgent.name,

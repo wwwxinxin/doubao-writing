@@ -879,7 +879,7 @@ async def stream_ai_draft(
             )
 
         try:
-            async for delta in llm_gateway.chat_stream(messages, temperature=0.85):
+            async for delta in llm_gateway.chat_stream(messages, temperature=0.85, max_tokens=12000):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
                 hub_session.append_content(delta)
@@ -1055,7 +1055,7 @@ async def review_chapter(
         response_content, usage = await llm_gateway.chat(
             messages,
             temperature=0.25,
-            max_tokens=4000,
+            max_tokens=6000,
             json_mode=True,
         )
     except Exception as exc:
@@ -1239,7 +1239,7 @@ async def fix_chapter_stream(
             )
 
         try:
-            async for delta in llm_gateway.chat_stream(messages, temperature=0.7):
+            async for delta in llm_gateway.chat_stream(messages, temperature=0.7, max_tokens=12000):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
                 hub_session.append_content(delta)

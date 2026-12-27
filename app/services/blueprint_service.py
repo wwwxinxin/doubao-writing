@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from typing import Any
 
 from sqlmodel import Session, desc, select
@@ -142,9 +143,15 @@ def run_blueprint_job(job_id: str) -> None:
         )
 
         job_service.mark_progress(session, job, 35, "模型正在生成施工蓝图")
+        started_at = time.perf_counter()
         try:
             content, usage = asyncio.run(
-                llm_gateway.chat(messages, temperature=0.55, json_mode=True)
+                llm_gateway.chat(
+                    messages,
+                    temperature=0.55,
+                    max_tokens=8000,
+                    json_mode=True,
+                )
             )
         except Exception as exc:  # noqa: BLE001 - 后台任务需要落库所有模型异常
             record_model_trace(
@@ -154,6 +161,7 @@ def run_blueprint_job(job_id: str) -> None:
                 agent_name=BlueprintAgent.name,
                 prompt_version=BlueprintAgent.prompt_version,
                 messages=messages,
+                latency_ms=int((time.perf_counter() - started_at) * 1000),
                 status="failed",
                 error_message=str(exc),
             )
@@ -169,6 +177,7 @@ def run_blueprint_job(job_id: str) -> None:
             messages=messages,
             response_content=content,
             usage=usage,
+            latency_ms=int((time.perf_counter() - started_at) * 1000),
             status="success",
         )
 

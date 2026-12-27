@@ -36,7 +36,7 @@ async def extract_and_persist_chapter_facts(
         response_content, usage = await llm_gateway.chat(
             messages,
             temperature=0.15,
-            max_tokens=3000,
+            max_tokens=6000,
             json_mode=True,
         )
     except Exception as exc:  # noqa: BLE001 - 统一记录后交给路由/批处理决定

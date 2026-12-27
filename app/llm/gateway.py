@@ -217,6 +217,22 @@ class LLMGateway:
             "Content-Type": "application/json",
         }
 
+    def _reasoning_effort(self) -> str:
+        """返回本次请求应发送的 reasoning_effort（未配置且非已知思考模型时为空）。
+
+        MiniMax M3 系列强制开启自适应思考且拒绝 `none`，默认力度会把大量 token 花在
+        思考上（实测 L1 提纲单次可消耗 4000+ 推理 token，直接把 max_tokens 吃满），
+        因此对 M3 系列默认使用 minimal，并允许用 MODEL_REASONING_EFFORT 覆盖。
+        """
+        explicit = (settings.model_reasoning_effort or "").strip()
+        if explicit:
+            return explicit
+        model_l = (self.model or "").lower()
+        base_l = (self.base_url or "").lower()
+        if ("minimax" in base_l or "minimax" in model_l) and "m3" in model_l:
+            return "minimal"
+        return ""
+
     async def chat(
         self,
         messages: list[dict[str, str]],
@@ -236,6 +252,9 @@ class LLMGateway:
             payload["max_tokens"] = max_tokens
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        reasoning_effort = self._reasoning_effort()
+        if reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
 
         last_error: Exception | None = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -295,8 +314,12 @@ class LLMGateway:
                             )
                         raise ModelResponseError("模型返回了空正文，请更换模型、调整提示词或稍后重试。")
 
-                    usage = data.get("usage", {}) if isinstance(data, dict) else {}
-                    return str(content), usage if isinstance(usage, dict) else {}
+                    usage_raw = data.get("usage", {}) if isinstance(data, dict) else {}
+                    usage = dict(usage_raw) if isinstance(usage_raw, dict) else {}
+                    finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+                    if finish_reason:
+                        usage["finish_reason"] = finish_reason
+                    return str(content), usage
                 except Exception as exc:  # noqa: BLE001 - 需要按类型决定是否重试
                     last_error = exc
                     can_retry = (
@@ -338,11 +361,15 @@ class LLMGateway:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        reasoning_effort = self._reasoning_effort()
+        if reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
 
         last_error: Exception | None = None
 
         for attempt in range(1, self.max_attempts + 1):
             emitted = False
+            stream_finish_reason: str | None = None
             response: httpx.Response | None = None
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -382,6 +409,9 @@ class LLMGateway:
                             delta = (choice.get("delta") or {}).get("content")
                             finish_reason = choice.get("finish_reason")
 
+                            if finish_reason:
+                                stream_finish_reason = finish_reason
+
                             if delta:
                                 emitted = True
                                 yield delta
@@ -395,6 +425,11 @@ class LLMGateway:
                                 )
                 if not emitted:
                     raise ModelResponseError("模型流式响应结束但没有返回正文，请检查模型名、提示词或供应商兼容性。")
+                if stream_finish_reason == "length":
+                    raise ModelResponseError(
+                        "模型输出达到长度上限（finish_reason=length），正文可能不完整；"
+                        "请缩短单章目标字数、调大 max_tokens 后重试，或从检查点续写。"
+                    )
                 return
             except Exception as exc:  # noqa: BLE001 - 输出前按类型重试
                 last_error = exc
