@@ -277,7 +277,11 @@ def cancel_job(job_id: str, session: Session = Depends(get_session)) -> Job:
         }
         if job.job_type in cancellable_batch_types:
             if job_control.request_cancel(job.id):
-                job.stage_message = "正在停止，将在当前章节结束后退出"
+                job.stage_message = (
+                    "正在停止，将在当前步骤结束后退出"
+                    if job.job_type == reverse_analysis_service.REVERSE_ANALYSIS_JOB_TYPE
+                    else "正在停止，将在当前章节结束后退出"
+                )
                 session.add(job)
                 session.commit()
                 session.refresh(job)
