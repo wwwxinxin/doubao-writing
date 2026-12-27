@@ -81,6 +81,14 @@ class ReverseAnalysisResponse(ReverseAnalysisReportRead):
     usage: dict[str, Any] = {}
 
 
+class ReverseAnalysisReportPage(BaseModel):
+    items: list[ReverseAnalysisReportSummary] = []
+    total: int = 0
+    offset: int = 0
+    limit: int = 10
+    query: str = ""
+
+
 class ChapterCreate(BaseModel):
     chapter_no: int | None = Field(default=None, ge=1)
     title: str | None = None
@@ -192,6 +200,7 @@ class VersionCompareVersionInfo(BaseModel):
     created_at: datetime
     word_count: int
     char_count: int
+    content_md: str = ""
 
 
 class VersionCompareStats(BaseModel):
@@ -685,6 +694,7 @@ class MaterialItemRead(BaseModel):
     tags: str
     is_active: bool
     char_count: int
+    variables_used: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -711,6 +721,7 @@ class MaterialLibraryRead(BaseModel):
     items: list[MaterialItemRead] = Field(default_factory=list)
     stats: MaterialStatsRead
     stages: list[MaterialStageInfo] = Field(default_factory=list)
+    variables: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ChapterPolishRequest(BaseModel):

@@ -822,6 +822,35 @@ def delete_volume_goal(
     session.commit()
 
 
+def build_project_volume_goals_context(
+    session: Session, project_id: str, *, max_chars: int = 1200
+) -> str:
+    """汇总已确认的卷目标，供大纲/章节规划等上游规划环节联动参考。"""
+    goals = session.exec(
+        select(VolumeGoal)
+        .where(VolumeGoal.project_id == project_id)
+        .order_by(VolumeGoal.order_index, VolumeGoal.created_at)
+    ).all()
+    confirmed = [goal for goal in goals if (goal.status or "") == "confirmed"]
+    if not confirmed:
+        return ""
+    lines = ["作者已确认的卷目标（章节规划与蓝图必须服务这些目标）："]
+    for goal in confirmed:
+        volume = session.get(Volume, goal.volume_id) if goal.volume_id else None
+        title = volume.title if volume is not None else (goal.title or "未命名分卷")
+        parts = [f"- 《{title}》"]
+        if goal.goal and goal.goal.strip():
+            parts.append(f"目标：{goal.goal.strip()}")
+        if goal.plot_direction and goal.plot_direction.strip():
+            parts.append(f"情节方向：{goal.plot_direction.strip()}")
+        if goal.progression and goal.progression.strip():
+            parts.append(f"推进安排：{goal.progression.strip()}")
+        if goal.ending_hook and goal.ending_hook.strip():
+            parts.append(f"卷末钩子：{goal.ending_hook.strip()}")
+        lines.append("；".join(parts))
+    return "\n".join(lines)[:max_chars]
+
+
 def build_chapter_volume_goal_context(session: Session, chapter: Chapter) -> str:
     """为属于某个分卷的章节提供已确认的卷目标，作为正文/审稿/修复参考。"""
     if not chapter.volume_id:

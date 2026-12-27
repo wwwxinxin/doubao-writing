@@ -44,6 +44,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "repair_view_chars": 12000,
     "context_max_entities": 30,
     "context_max_foreshadows": 40,
+    "context_semantic_enabled": False,
     "precheck_enabled": True,
     "precheck_forbidden_words": list(DEFAULT_FORBIDDEN_WORDS),
     "precheck_meta_phrases": list(DEFAULT_META_PHRASES),
@@ -93,6 +94,7 @@ FRIENDLY_NAMES = {
     "precheck_title_max_chars": "标题最大长度",
     "precheck_foreshadow_plant_quota": "新埋伏笔配额",
     "precheck_enabled": "启用本地前置检查",
+    "context_semantic_enabled": "启用 AI 语义上下文召回",
     "precheck_forbidden_words": "禁用词",
     "precheck_meta_phrases": "元叙述 / 提示词泄漏词",
 }
@@ -265,6 +267,10 @@ def normalize_config(raw: Any) -> dict[str, Any]:
             config[key] = _to_int(raw[key], key, low, high)
     if "timeout_seconds" in raw:
         config["timeout_seconds"] = _normalize_timeout(raw["timeout_seconds"])
+    if "context_semantic_enabled" in raw:
+        config["context_semantic_enabled"] = _normalize_bool(
+            raw["context_semantic_enabled"], "context_semantic_enabled"
+        )
     if "precheck_enabled" in raw:
         config["precheck_enabled"] = _normalize_bool(raw["precheck_enabled"], "precheck_enabled")
     for key, limit in LIST_RULES.items():
@@ -435,6 +441,13 @@ def get_repair_view_chars() -> int:
         return max(1000, min(100000, value))
     except Exception:  # noqa: BLE001
         return 12000
+
+
+def is_context_semantic_enabled() -> bool:
+    try:
+        return bool(get_effective_generation_config().get("context_semantic_enabled", False))
+    except Exception:  # noqa: BLE001 - 参数读取失败时保持本地关键词召回
+        return False
 
 
 def get_precheck_config() -> dict[str, Any]:

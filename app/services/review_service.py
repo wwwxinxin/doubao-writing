@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from sqlmodel import Session, desc, select
@@ -81,6 +82,9 @@ def normalize_review(
         if not isinstance(item, dict):
             continue
         description = str(item.get("description") or "").strip()
+        evidence = str(item.get("evidence") or "").strip()
+        if not description:
+            description = evidence
         if not description:
             continue
 
@@ -103,12 +107,14 @@ def normalize_review(
                 "severity": severity,
                 "category": category,
                 "description": description,
-                "evidence": str(item.get("evidence") or "").strip(),
+                "evidence": evidence,
                 "suggestion": str(item.get("suggestion") or "").strip(),
             }
         )
 
     model_passed = bool(data.get("passed"))
+    issues, _removed = dedupe_issues(issues)
+    has_major = any(issue.get("severity") in {"blocker", "major"} for issue in issues)
     passed = model_passed and score >= 80 and not has_major
 
     return {
@@ -117,6 +123,77 @@ def normalize_review(
         "summary": str(data.get("summary") or "").strip(),
         "issues": issues,
     }
+
+
+def _normalize_issue_text(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip().lower()
+    text = re.sub(r"[，。！？、；：,.!?;:（）()【】\[\]“”\"'‘’]", "", text)
+    # 中文描述中空格差异不应造成去重失败；英文也按紧凑形式比较。
+    return re.sub(r"\s+", "", text)
+
+
+def issue_fingerprint(issue: dict[str, Any]) -> str:
+    """生成跨轮次稳定的问题指纹，用于去重与自动修复收敛判断。"""
+    severity = str(issue.get("severity") or "minor").strip().lower()
+    category = str(issue.get("category") or "other").strip().lower()
+    description = _normalize_issue_text(issue.get("description"))[:160]
+    if not description:
+        description = _normalize_issue_text(issue.get("evidence"))[:160]
+    return f"{severity}|{category}|{description}"
+
+
+def dedupe_issues(
+    issues: list[Any] | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """按指纹去重，保留第一次出现的问题。"""
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    removed = 0
+    for item in issues or []:
+        if not isinstance(item, dict):
+            continue
+        fingerprint = issue_fingerprint(item)
+        if fingerprint in seen:
+            removed += 1
+            continue
+        seen.add(fingerprint)
+        result.append(item)
+    return result, removed
+
+
+def count_blocking_issues(issues: list[Any] | None) -> int:
+    return sum(
+        1
+        for item in issues or []
+        if isinstance(item, dict) and item.get("severity") in {"blocker", "major"}
+    )
+
+
+def build_unresolved_issue_view(
+    issues: list[Any] | None,
+    *,
+    limit: int = 12,
+) -> list[dict[str, str]]:
+    """把仍未解决的问题裁剪成适合任务结果 / 前端提示的结构。"""
+    unique, _ = dedupe_issues(issues)
+    priority = {"blocker": 0, "major": 1, "minor": 2}
+    ordered = sorted(
+        unique,
+        key=lambda item: priority.get(str(item.get("severity") or "minor"), 3),
+    )
+    view: list[dict[str, str]] = []
+    for item in ordered[:limit]:
+        view.append(
+            {
+                "severity": str(item.get("severity") or "minor"),
+                "category": str(item.get("category") or "other"),
+                "description": _trim_text(item.get("description"), 300),
+                "evidence": _trim_text(item.get("evidence"), 180),
+                "suggestion": _trim_text(item.get("suggestion"), 240),
+                "fingerprint": issue_fingerprint(item),
+            }
+        )
+    return view
 
 
 def select_actionable_issues(
@@ -145,6 +222,7 @@ def merge_precheck_issues(
     merged = dict(normalized)
     issues = list(normalized.get("issues") or [])
     issues.extend(extra)
+    issues, _removed = dedupe_issues(issues)
     has_major = any(
         isinstance(issue, dict) and issue.get("severity") in {"blocker", "major"}
         for issue in issues

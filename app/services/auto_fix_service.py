@@ -154,6 +154,8 @@ async def run_auto_fix_loop(
     if fix_scope not in review_service.FIX_SCOPE_LEVELS:
         fix_scope = "blocker_major"
     fix_count = 0
+    persistent_counts: dict[str, int] = {}
+    stalled_fingerprints: list[str] = []
 
     yield "start", {
         "chapter_id": chapter_id,
@@ -164,10 +166,10 @@ async def run_auto_fix_loop(
     try:
         with Session(engine) as session:
             initial_chapter = session.get(Chapter, chapter_id)
-            continuity_context = fact_service.build_continuity_context(
+            continuity_context = await fact_service.build_continuity_context_async(
                 session, project_id, initial_chapter
             )
-            fix_continuity_context = fact_service.build_continuity_context(
+            fix_continuity_context = await fact_service.build_continuity_context_async(
                 session, project_id, initial_chapter, purpose="polish"
             )
 
@@ -210,6 +212,33 @@ async def run_auto_fix_loop(
                     "version_id": latest_version.id if latest_version else None,
                     "version_no": latest_version.version_no if latest_version else None,
                 }
+                unresolved_issues = review_service.build_unresolved_issue_view(
+                    review_data.get("issues") or []
+                )
+                unresolved_blocking_count = review_service.count_blocking_issues(
+                    review_data.get("issues") or []
+                )
+                current_blocking_fps = {
+                    review_service.issue_fingerprint(issue)
+                    for issue in (review_data.get("issues") or [])
+                    if isinstance(issue, dict)
+                    and issue.get("severity") in {"blocker", "major"}
+                }
+                persistent_counts = {
+                    fp: persistent_counts.get(fp, 0) + 1
+                    for fp in current_blocking_fps
+                }
+                stalled_fingerprints = sorted(
+                    fp for fp, count in persistent_counts.items() if count >= 3
+                )
+                convergence_payload = {
+                    "unresolved_issues": unresolved_issues,
+                    "unresolved_issue_count": len(review_data.get("issues") or []),
+                    "unresolved_blocking_count": unresolved_blocking_count,
+                    "needs_attention": unresolved_blocking_count > 0,
+                    "persistent_issue_count": len(stalled_fingerprints),
+                    "stalled": bool(stalled_fingerprints),
+                }
 
                 if review.passed or not review_data["issues"]:
                     yield "done", {
@@ -219,6 +248,12 @@ async def run_auto_fix_loop(
                         "fix_count": fix_count,
                         "actionable_issue_count": len(actionable_issues),
                         "skipped_issue_count": skipped_issue_count,
+                        "unresolved_issues": [],
+                        "unresolved_issue_count": 0,
+                        "unresolved_blocking_count": 0,
+                        "needs_attention": False,
+                        "persistent_issue_count": 0,
+                        "stalled": False,
                         **version_payload,
                     }
                     return
@@ -239,11 +274,28 @@ async def run_auto_fix_loop(
                         "fix_count": fix_count,
                         "actionable_issue_count": 0,
                         "skipped_issue_count": skipped_issue_count,
+                        **convergence_payload,
                         **version_payload,
+                        "message": (
+                            f"剩余 {len(review_data.get('issues') or [])} 个问题不在自动修复范围内"
+                            f"（其中阻断/重要 {unresolved_blocking_count} 个），已保留给人工处理。"
+                        ),
                     }
                     return
 
                 if fix_round >= max_fix_rounds:
+                    if stalled_fingerprints:
+                        yield "convergence", {
+                            "chapter_id": chapter_id,
+                            "round_no": review.round_no,
+                            "fix_round": fix_count,
+                            "stalled": True,
+                            "message": (
+                                f"连续 {fix_count} 轮修复后仍有 {len(stalled_fingerprints)} 个问题反复出现，"
+                                "已达到最大修复轮数，建议人工介入。"
+                            ),
+                            **convergence_payload,
+                        }
                     yield "done", {
                         "reason": "max_fix_rounds_reached",
                         "review": review_data,
@@ -251,8 +303,41 @@ async def run_auto_fix_loop(
                         "fix_count": fix_count,
                         "actionable_issue_count": len(actionable_issues),
                         "skipped_issue_count": skipped_issue_count,
+                        **convergence_payload,
                         **version_payload,
-                        "message": f"已达到最大修复轮数 {max_fix_rounds}，仍有问题待处理。",
+                        "message": (
+                            f"已达到最大修复轮数 {max_fix_rounds}，仍有 "
+                            f"{len(review_data.get('issues') or [])} 个问题待处理"
+                            f"（其中阻断/重要 {unresolved_blocking_count} 个）。"
+                        ),
+                    }
+                    return
+
+                if fix_count >= 2 and stalled_fingerprints:
+                    yield "convergence", {
+                        "chapter_id": chapter_id,
+                        "round_no": review.round_no,
+                        "fix_round": fix_count,
+                        "stalled": True,
+                        "message": (
+                            f"连续 2 轮修复后仍有 {len(stalled_fingerprints)} 个问题反复出现，"
+                            "判定为修复收敛停滞，已提前停止以节省调用；剩余问题保留给人工处理。"
+                        ),
+                        **convergence_payload,
+                    }
+                    yield "done", {
+                        "reason": "stalled_issue",
+                        "review": review_data,
+                        "round_no": review.round_no,
+                        "fix_count": fix_count,
+                        "actionable_issue_count": len(actionable_issues),
+                        "skipped_issue_count": skipped_issue_count,
+                        **convergence_payload,
+                        **version_payload,
+                        "message": (
+                            f"自动修复收敛停滞：连续 2 轮修复后仍有 {len(stalled_fingerprints)} 个问题未解决，"
+                            "已提前停止并保留给人工处理。"
+                        ),
                     }
                     return
 
@@ -304,6 +389,31 @@ async def run_auto_fix_loop(
                 content = "".join(chunks).strip()
                 if not content:
                     raise AutoFixLoopError("模型未返回有效修复稿")
+
+                if content == draft_text.strip():
+                    yield "convergence", {
+                        "chapter_id": chapter_id,
+                        "round_no": review.round_no,
+                        "fix_round": fix_count + 1,
+                        "stalled": True,
+                        "message": "模型返回的修复稿与当前正文完全一致，未保存新版本，已停止自动修复。",
+                        **convergence_payload,
+                    }
+                    yield "done", {
+                        "reason": "no_content_change",
+                        "review": review_data,
+                        "round_no": review.round_no,
+                        "fix_count": fix_count,
+                        "actionable_issue_count": len(actionable_issues),
+                        "skipped_issue_count": skipped_issue_count,
+                        **convergence_payload,
+                        **version_payload,
+                        "message": (
+                            "修复稿与当前正文完全一致，已跳过保存并停止自动修复；"
+                            f"仍有 {len(review_data.get('issues') or [])} 个问题待人工确认。"
+                        ),
+                    }
+                    return
 
                 version = draft_service.save_ai_fix(
                     session,

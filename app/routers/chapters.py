@@ -851,7 +851,7 @@ def _generation_stream_response(session: GenerationSession) -> StreamingResponse
 
 
 @router.get("/{chapter_id}/context")
-def get_chapter_context(
+async def get_chapter_context(
     chapter_id: str,
     session: Session = Depends(get_session),
 ):
@@ -859,7 +859,7 @@ def get_chapter_context(
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
 
-    bundle = fact_service.build_continuity_bundle(
+    bundle = await fact_service.build_continuity_bundle_async(
         session, chapter.project_id, chapter, purpose="draft"
     )
     return {
@@ -894,7 +894,7 @@ async def stream_ai_draft(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    continuity_context = fact_service.build_continuity_context(
+    continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter, purpose="draft"
     )
 
@@ -1141,7 +1141,7 @@ async def review_chapter(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    continuity_context = fact_service.build_continuity_context(
+    continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter
     )
     messages = ReviewAgent.build_review_messages(
@@ -1266,7 +1266,7 @@ async def fix_chapter_stream(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    continuity_context = fact_service.build_continuity_context(
+    continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter, purpose="polish"
     )
     (
@@ -1515,12 +1515,13 @@ async def polish_chapter(
                 chapter.project_id,
                 material_id=material_id,
                 max_chars=1800,
+                chapter=chapter,
             )
         )
     except materials_service.MaterialError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    continuity_context = fact_service.build_continuity_context(
+    continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter
     )
     blueprint_version = _latest_blueprint_version(session, chapter_id)
@@ -1876,6 +1877,7 @@ def compare_chapter_versions(
             "created_at": version.created_at,
             "word_count": count_words(content),
             "char_count": len(content),
+            "content_md": content,
         }
 
     return {

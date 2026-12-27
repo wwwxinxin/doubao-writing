@@ -1,12 +1,31 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlmodel import Session, desc, select
 
-from app.models import MaterialItem
+from app.models import Chapter, MaterialItem, Project, Volume, VolumeGoal
 from app.services.draft_service import count_words
+
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
+MATERIAL_VARIABLES: list[dict[str, str]] = [
+    {"key": "project_title", "label": "书名", "description": "项目书名"},
+    {"key": "genre", "label": "题材", "description": "项目题材"},
+    {"key": "sub_genre", "label": "子题材", "description": "项目子类型"},
+    {"key": "logline", "label": "一句话简介", "description": "项目一句话故事"},
+    {"key": "style_guide", "label": "文风指南", "description": "项目文风指南"},
+    {"key": "chapter_no", "label": "章节序号", "description": "当前章节序号"},
+    {"key": "chapter_title", "label": "章节标题", "description": "当前章节标题"},
+    {"key": "chapter_summary", "label": "章节规划摘要", "description": "当前章节摘要"},
+    {"key": "chapter_target_words", "label": "本章目标字数", "description": "章节目标字数"},
+    {"key": "chapter_function", "label": "章节功能", "description": "蓝图章节功能类型（推进章/呼吸章等）"},
+    {"key": "volume_title", "label": "所属卷名", "description": "当前章节所属分卷名称"},
+    {"key": "volume_goal", "label": "卷目标", "description": "当前分卷关联的卷目标"},
+    {"key": "today", "label": "今天日期", "description": "生成当天日期 YYYY-MM-DD"},
+]
+MATERIAL_VARIABLE_KEYS = {item["key"] for item in MATERIAL_VARIABLES}
 
 MATERIAL_KIND_LABELS = {"template": "风格模板", "sample": "个人范文"}
 MATERIAL_STAGE_ORDER = ["inspiration", "draft", "polish", "general", "sample"]
@@ -81,6 +100,118 @@ def _clean(value: str, field: str, limit: int, *, required: bool = False) -> str
     return text
 
 
+def extract_template_variables(text: str | None) -> list[str]:
+    seen: list[str] = []
+    for match in _TEMPLATE_VAR_RE.finditer(text or ""):
+        key = match.group(1)
+        if key not in seen:
+            seen.append(key)
+    return seen
+
+
+def unsupported_template_variables(text: str | None) -> list[str]:
+    return [key for key in extract_template_variables(text) if key not in MATERIAL_VARIABLE_KEYS]
+
+
+def validate_template_variables(text: str | None) -> None:
+    unknown = unsupported_template_variables(text)
+    if unknown:
+        allowed = "、".join(f"{{{{{key}}}}}" for key in sorted(MATERIAL_VARIABLE_KEYS))
+        bad = "、".join(f"{{{{{key}}}}}" for key in unknown)
+        raise MaterialError(
+            f"模板包含不支持的变量：{bad}。可用变量：{allowed}。",
+            400,
+        )
+
+
+def render_template_text(
+    text: str | None, variables: dict[str, str] | None = None
+) -> tuple[str, list[str]]:
+    """替换 {{变量名}} 占位符；返回 (渲染文本, 实际使用变量列表)。"""
+    used: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in variables:
+            return match.group(0)
+        if key not in used:
+            used.append(key)
+        value = str(variables.get(key) or "").strip()
+        return value
+
+    return _TEMPLATE_VAR_RE.sub(replace, text or ""), used
+
+
+def build_material_variables(
+    session: Session,
+    project_id: str,
+    *,
+    chapter: Chapter | None = None,
+    chapter_id: str | None = None,
+) -> dict[str, str]:
+    """构造模板渲染变量：项目信息 + 可选章节/分卷/卷目标。"""
+    project = session.get(Project, project_id)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    variables: dict[str, str] = {
+        "project_title": getattr(project, "title", "") or "",
+        "genre": getattr(project, "genre", "") or "",
+        "sub_genre": getattr(project, "sub_genre", "") or "",
+        "logline": getattr(project, "logline", "") or "",
+        "style_guide": getattr(project, "style_guide", "") or "",
+        "today": today,
+    }
+    if chapter is None and chapter_id:
+        candidate = session.get(Chapter, chapter_id)
+        if candidate is not None and candidate.project_id == project_id:
+            chapter = candidate
+    if chapter is not None:
+        variables.update(
+            {
+                "chapter_no": str(chapter.chapter_no or ""),
+                "chapter_title": chapter.title or "",
+                "chapter_summary": chapter.summary or "",
+                "chapter_target_words": str(
+                    chapter.target_words
+                    or getattr(project, "chapter_target_words", None)
+                    or ""
+                ),
+                "chapter_function": "",
+                "volume_title": "",
+                "volume_goal": "",
+            }
+        )
+        try:
+            from app.services import rhythm_service
+
+            function_type = rhythm_service.get_chapter_function_type(chapter)
+            if function_type:
+                variables["chapter_function"] = rhythm_service.label_for(function_type)
+        except Exception:  # noqa: BLE001 - 变量缺失不应阻塞生成
+            pass
+        if chapter.volume_id:
+            volume = session.get(Volume, chapter.volume_id)
+            if volume is not None and volume.project_id == project_id:
+                variables["volume_title"] = volume.title or ""
+            goal = session.exec(
+                select(VolumeGoal).where(
+                    VolumeGoal.project_id == project_id,
+                    VolumeGoal.volume_id == chapter.volume_id,
+                )
+            ).first()
+            if goal is not None:
+                goal_text = "；".join(
+                    part
+                    for part in (
+                        (goal.title or "").strip(),
+                        (goal.goal or "").strip(),
+                        (goal.plot_direction or "").strip(),
+                    )
+                    if part
+                )
+                variables["volume_goal"] = goal_text
+    return variables
+
+
 def _normalize_kind_stage(
     kind: str,
     stage: str,
@@ -118,6 +249,7 @@ def _item_dict(item: MaterialItem) -> dict[str, Any]:
         "tags": item.tags or "",
         "is_active": bool(item.is_active),
         "char_count": count_words(item.content),
+        "variables_used": extract_template_variables(item.content),
         "created_at": item.created_at,
         "updated_at": item.updated_at,
     }
@@ -195,6 +327,7 @@ def build_library(session: Session, project_id: str) -> dict[str, Any]:
         "items": [_item_dict(row) for row in rows],
         "stats": stats,
         "stages": MATERIAL_STAGES,
+        "variables": MATERIAL_VARIABLES,
     }
 
 
@@ -209,7 +342,9 @@ def create_item(session: Session, project_id: str, payload: Any) -> dict[str, An
     )
     title = _clean(getattr(payload, "title", ""), "标题", _TITLE_MAX, required=True)
     content = _clean(getattr(payload, "content", ""), "模板正文", _CONTENT_MAX, required=True)
+    validate_template_variables(content)
     note = _clean(getattr(payload, "note", "") or "", "适用说明", _NOTE_MAX)
+    validate_template_variables(note)
     tags = _clean(getattr(payload, "tags", "") or "", "标签", _TAGS_MAX)
     is_active = bool(getattr(payload, "is_active", False))
     now = _utcnow()
@@ -269,8 +404,10 @@ def update_item(
         item.content = _clean(
             getattr(payload, "content", ""), "模板正文", _CONTENT_MAX, required=True
         )
+        validate_template_variables(item.content)
     if "note" in provided:
         item.note = _clean(getattr(payload, "note", None) or "", "适用说明", _NOTE_MAX)
+        validate_template_variables(item.note)
     if "tags" in provided:
         item.tags = _clean(getattr(payload, "tags", None) or "", "标签", _TAGS_MAX)
     if "is_active" in provided:
@@ -340,16 +477,30 @@ def _truncate(text: str, limit: int) -> str:
     return text[:cut].rstrip() + marker
 
 
-def _render_block(item: MaterialItem, limit: int) -> str:
-    header = f"【{MATERIAL_STAGE_LABELS.get(item.stage, item.stage)}】{item.title}"
+def _render_block(
+    item: MaterialItem,
+    limit: int,
+    variables: dict[str, str] | None = None,
+) -> tuple[str, list[str]]:
+    """渲染单条素材模板；未传入上下文变量时也执行项目级变量替换。"""
+    variables = variables or {}
+    used: list[str] = []
+    title, title_used = render_template_text(item.title, variables)
+    used.extend(key for key in title_used if key not in used)
+    note, note_used = render_template_text(item.note or "", variables)
+    used.extend(key for key in note_used if key not in used)
+    content, content_used = render_template_text(item.content or "", variables)
+    used.extend(key for key in content_used if key not in used)
+
+    header = f"【{MATERIAL_STAGE_LABELS.get(item.stage, item.stage)}】{title}"
     lines = [header]
-    if (item.note or "").strip():
-        lines.append(f"适用说明：{item.note.strip()}")
+    if note.strip():
+        lines.append(f"适用说明：{note.strip()}")
     lines.append("内容：")
     prefix_len = sum(len(line) + 1 for line in lines)
     body_budget = max(160, limit - prefix_len)
-    lines.append(_truncate(item.content.strip(), body_budget))
-    return "\n".join(lines)
+    lines.append(_truncate(content.strip(), body_budget))
+    return "\n".join(lines), used
 
 
 def _collect_context_items(
@@ -388,8 +539,15 @@ def build_stage_materials_context(
     include_sample: bool = True,
     max_chars: int = 1800,
     material_id: str | None = None,
+    chapter: Chapter | None = None,
+    chapter_id: str | None = None,
+    variables: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """构造注入提示词的素材上下文，返回 (文本, 统计信息)。"""
+    """构造注入提示词的素材上下文，返回 (文本, 统计信息)。
+
+    模板支持 {{project_title}}、{{chapter_title}} 等变量；未传 chapter 时也会自动
+    注入项目级变量（书名、题材、简介、文风指南、当天日期）。
+    """
     if stage not in MATERIAL_STAGE_LABELS or stage == "sample":
         return "", {"included": False, "chars": 0, "titles": [], "stages": [], "warnings": []}
     explicit: MaterialItem | None = None
@@ -413,10 +571,22 @@ def build_stage_materials_context(
             "stages": [],
             "warnings": warnings,
         }
+    render_variables = (
+        dict(variables)
+        if variables is not None
+        else build_material_variables(
+            session, project_id, chapter=chapter, chapter_id=chapter_id
+        )
+    )
     header = _CONTEXT_HEADERS.get(stage, _CONTEXT_HEADERS["draft"])
     available = max(300, max_chars - len(header) - 8)
     per_item = max(180, available // len(items))
-    blocks = [_render_block(item, per_item) for item in items]
+    blocks: list[str] = []
+    variables_used: list[str] = []
+    for item in items:
+        block, used = _render_block(item, per_item, render_variables)
+        blocks.append(block)
+        variables_used.extend(key for key in used if key not in variables_used)
     section = header + "\n\n" + "\n\n".join(blocks)
     return section, {
         "included": True,
@@ -424,30 +594,108 @@ def build_stage_materials_context(
         "titles": [item.title for item in items],
         "stages": [item.stage for item in items],
         "warnings": warnings,
+        "variables_used": variables_used,
+    }
+
+
+def preview_template(
+    session: Session,
+    project_id: str,
+    *,
+    content: str,
+    title: str = "",
+    note: str = "",
+    stage: str = "draft",
+    chapter_id: str | None = None,
+) -> dict[str, Any]:
+    """预览素材模板变量替换效果，不要求先保存。"""
+    chapter = None
+    if chapter_id:
+        chapter = session.get(Chapter, chapter_id)
+        if chapter is not None and chapter.project_id != project_id:
+            raise MaterialError("章节不属于当前项目。", 400)
+    variables = build_material_variables(
+        session, project_id, chapter=chapter, chapter_id=chapter_id
+    )
+    rendered_title, used_title = render_template_text(title, variables)
+    rendered_note, used_note = render_template_text(note, variables)
+    rendered_content, used_content = render_template_text(content, variables)
+    used: list[str] = []
+    for key in [*used_title, *used_note, *used_content]:
+        if key not in used:
+            used.append(key)
+    return {
+        "rendered_title": rendered_title,
+        "rendered_note": rendered_note,
+        "rendered_content": rendered_content,
+        "variables_used": used,
+        "unknown_variables": unsupported_template_variables(
+            f"{title}\n{note}\n{content}"
+        ),
+        "stage_label": MATERIAL_STAGE_LABELS.get(stage, stage),
+        "chapter": (
+            {
+                "id": chapter.id,
+                "chapter_no": chapter.chapter_no,
+                "title": chapter.title or "未命名",
+            }
+            if chapter is not None
+            else None
+        ),
+        "variables": MATERIAL_VARIABLES,
     }
 
 
 def build_draft_materials_context(
-    session: Session, project_id: str, *, max_chars: int = 1800
+    session: Session,
+    project_id: str,
+    *,
+    max_chars: int = 1800,
+    chapter: Chapter | None = None,
+    chapter_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     return build_stage_materials_context(
-        session, project_id, "draft", include_sample=True, max_chars=max_chars
+        session,
+        project_id,
+        "draft",
+        include_sample=True,
+        max_chars=max_chars,
+        chapter=chapter,
+        chapter_id=chapter_id,
     )
 
 
 def build_repair_materials_context(
-    session: Session, project_id: str, *, max_chars: int = 1800
+    session: Session,
+    project_id: str,
+    *,
+    max_chars: int = 1800,
+    chapter: Chapter | None = None,
+    chapter_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     return build_stage_materials_context(
-        session, project_id, "polish", include_sample=True, max_chars=max_chars
+        session,
+        project_id,
+        "polish",
+        include_sample=True,
+        max_chars=max_chars,
+        chapter=chapter,
+        chapter_id=chapter_id,
     )
 
 
 def build_inspiration_materials_context(
-    session: Session, project_id: str, *, max_chars: int = 1400
+    session: Session,
+    project_id: str,
+    *,
+    max_chars: int = 1400,
 ) -> tuple[str, dict[str, Any]]:
     return build_stage_materials_context(
-        session, project_id, "inspiration", include_sample=False, max_chars=max_chars
+        session,
+        project_id,
+        "inspiration",
+        include_sample=False,
+        max_chars=max_chars,
     )
 
 
@@ -457,6 +705,8 @@ def build_polish_materials_context(
     *,
     material_id: str | None = None,
     max_chars: int = 1800,
+    chapter: Chapter | None = None,
+    chapter_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     return build_stage_materials_context(
         session,
@@ -465,6 +715,8 @@ def build_polish_materials_context(
         include_sample=True,
         max_chars=max_chars,
         material_id=material_id,
+        chapter=chapter,
+        chapter_id=chapter_id,
     )
 
 

@@ -5,18 +5,20 @@ from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlmodel import Session, func, select
 
 from app.database import get_session
-from app.models import Chapter, Project, Volume
+from app.models import Chapter, Job, Project, Volume
 from app.schemas import (
+    JobRead,
     ProjectCreate,
     ProjectRead,
     ProjectUpdate,
     ReviewConfigRead,
     ReviewConfigUpdate,
+    ReverseAnalysisReportPage,
     ReverseAnalysisReportRead,
     ReverseAnalysisReportSummary,
     ReverseAnalysisReportUpdate,
@@ -25,6 +27,7 @@ from app.schemas import (
 from app.services import (
     export_service,
     import_service,
+    job_service,
     manuscript_import_service,
     review_config_service,
     reverse_analysis_service,
@@ -109,8 +112,8 @@ async def import_project(
 
 def _validate_manuscript_upload(filename: str, raw: bytes) -> str:
     safe_filename = filename or "稿件.txt"
-    if not safe_filename.lower().endswith((".md", ".markdown", ".txt")):
-        raise HTTPException(status_code=400, detail="请选择 Markdown 或 TXT 稿件文件")
+    if not safe_filename.lower().endswith((".md", ".markdown", ".txt", ".docx", ".epub")):
+        raise HTTPException(status_code=400, detail="请选择 Markdown、TXT、DOCX 或 EPUB 稿件文件")
     if not raw:
         raise HTTPException(status_code=400, detail="稿件文件为空")
     if len(raw) > 50 * 1024 * 1024:
@@ -322,6 +325,94 @@ def list_reverse_analysis_reports(
         reverse_analysis_service.report_to_dict(report, include_content=False)
         for report in reports
     ]
+
+
+@router.post(
+    "/{project_id}/reverse-analysis/jobs",
+    response_model=JobRead,
+    status_code=202,
+)
+def start_reverse_analysis_job(
+    project_id: str,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+):
+    """后台生成 AI 拆书报告；进度和取消走通用任务接口。"""
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    _context, stats = reverse_analysis_service.build_analysis_context(session, project)
+    if not reverse_analysis_service.has_analysis_material(stats):
+        raise HTTPException(
+            status_code=400,
+            detail="暂无可分析资料：请先生成章节回顾、规划摘要或确认事实后再试。",
+        )
+
+    active_job = session.exec(
+        select(Job).where(
+            Job.project_id == project_id,
+            Job.job_type == reverse_analysis_service.REVERSE_ANALYSIS_JOB_TYPE,
+            Job.status.in_(["queued", "running"]),
+        )
+    ).first()
+    if active_job is not None:
+        raise HTTPException(status_code=409, detail="该项目已有正在生成的拆书报告任务")
+
+    job = job_service.create_job(
+        session,
+        project_id=project_id,
+        job_type=reverse_analysis_service.REVERSE_ANALYSIS_JOB_TYPE,
+        input_data={},
+        max_attempts=1,
+    )
+    background_tasks.add_task(reverse_analysis_service.run_reverse_analysis_job, job.id)
+    return job
+
+
+@router.get(
+    "/{project_id}/reverse-analysis/reports/paged",
+    response_model=ReverseAnalysisReportPage,
+)
+def list_reverse_analysis_reports_paged(
+    project_id: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=10, ge=1, le=50),
+    q: str = Query(default="", max_length=120),
+    session: Session = Depends(get_session),
+):
+    if not session.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    reports, total = reverse_analysis_service.list_reports_page(
+        session, project_id, offset=offset, limit=limit, query=q
+    )
+    return {
+        "items": [
+            reverse_analysis_service.report_to_dict(report, include_content=False)
+            for report in reports
+        ],
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "query": q.strip(),
+    }
+
+
+@router.get("/{project_id}/reverse-analysis/reports/compare")
+def compare_reverse_analysis_reports(
+    project_id: str,
+    left_id: str = Query(..., min_length=1),
+    right_id: str = Query(..., min_length=1),
+    session: Session = Depends(get_session),
+):
+    if not session.get(Project, project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    try:
+        return reverse_analysis_service.compare_reports(
+            session, project_id, left_id, right_id
+        )
+    except reverse_analysis_service.ReverseAnalysisError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.get(

@@ -21,6 +21,7 @@ from app.schemas import (
     OutlineRead,
     OutlineUpdate,
 )
+from app.services import inspiration_service
 from app.services.trace_service import record_model_trace
 
 router = APIRouter()
@@ -253,7 +254,14 @@ async def generate_l2_outline(
         raise HTTPException(status_code=404, detail="项目不存在")
 
     l1 = require_approved(get_latest_outline(session, project_id, "L1"), "L1 总纲")
-    messages = PlanningAgent.build_l2_messages(project, l1.content_md or "", payload.instruction)
+    messages = PlanningAgent.build_l2_messages(
+        project,
+        l1.content_md or "",
+        payload.instruction,
+        volume_goal_context=inspiration_service.build_project_volume_goals_context(
+            session, project_id
+        ),
+    )
 
     data, markdown, content, usage, latency = await generate_structured_outline(
         project_id=project_id,
@@ -316,6 +324,9 @@ async def generate_chapter_plan(
         l2.content_md or "",
         payload.chapter_count,
         payload.instruction,
+        volume_goal_context=inspiration_service.build_project_volume_goals_context(
+            session, project_id
+        ),
     )
 
     data, markdown, content, usage, latency = await generate_structured_outline(

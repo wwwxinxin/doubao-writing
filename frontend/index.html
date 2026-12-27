@@ -84,6 +84,7 @@
                 <button id="tabStructure" class="tab" type="button">结构管理</button>
                 <button id="tabSettings" class="tab" type="button">设定资料</button>
                 <button id="tabCharacters" class="tab" type="button">角色状态</button>
+                <button id="tabStoryTimeline" class="tab" type="button">故事时间线</button>
                 <button id="tabForeshadows" class="tab" type="button">伏笔追踪</button>
                 <button id="tabConsistency" class="tab" type="button">一致性检查</button>
                 <button id="tabWritingStats" class="tab" type="button">写作统计</button>
@@ -553,6 +554,43 @@
             <div id="characterStateList" class="character-list"></div>
           </section>
 
+          <section id="storyTimelinePanel" class="story-timeline-panel hidden">
+            <div class="character-toolbar card">
+              <div>
+                <span class="ov-eyebrow">统一故事时间线</span>
+                <h3>角色状态 · 伏笔脉络 · 人物关系</h3>
+                <p id="storyTimelineSummary" class="hint">把角色随章状态、伏笔埋设/推进/回收和设定关系放在同一条时间轴上查看；关系按双方设定中的首次登场章节定位，未填写时归入“未绑定章节”。</p>
+              </div>
+              <div class="character-toolbar-actions">
+                <button id="reloadStoryTimelineBtn" class="ghost" type="button">刷新</button>
+              </div>
+            </div>
+            <div id="storyTimelineStats" class="story-timeline-stats"></div>
+            <div class="card story-timeline-controls">
+              <div id="storyTimelineFilters" class="story-timeline-filters">
+                <button class="chip active" data-story-type="all" type="button">全部事件</button>
+                <button class="chip" data-story-type="character" type="button">角色状态</button>
+                <button class="chip" data-story-type="foreshadow" type="button">伏笔</button>
+                <button class="chip" data-story-type="relationship" type="button">人物关系</button>
+              </div>
+              <div class="story-timeline-filter-row">
+                <input id="storyTimelineSearchInput" type="search" placeholder="搜索人物、伏笔标题、关系或内容…" autocomplete="off" />
+                <label>起始章<input id="storyTimelineFrom" type="number" min="1" step="1" placeholder="不限" /></label>
+                <label>结束章<input id="storyTimelineTo" type="number" min="1" step="1" placeholder="不限" /></label>
+                <label class="story-timeline-check"><input id="storyTimelineIncludeProposed" type="checkbox" /><span>包含待确认伏笔</span></label>
+                <button id="storyTimelineApplyBtn" class="primary" type="button">应用筛选</button>
+                <button id="storyTimelineResetBtn" class="ghost" type="button">重置</button>
+              </div>
+            </div>
+            <div id="storyTimelineNotice" class="hint"></div>
+            <div id="storyTimelineList" class="story-timeline-list"></div>
+            <div class="story-timeline-pagination">
+              <button id="storyTimelinePrevBtn" class="ghost" type="button" disabled>上一页</button>
+              <span id="storyTimelinePageInfo" class="hint"></span>
+              <button id="storyTimelineNextBtn" class="ghost" type="button" disabled>下一页</button>
+            </div>
+          </section>
+
           <section id="foreshadowsPanel" class="foreshadows-panel hidden">
             <div class="foreshadow-toolbar card">
               <div>
@@ -776,8 +814,8 @@
               </form>
 
               <div class="manuscript-import-box">
-                <button id="importManuscriptBtn" class="ghost" type="button">导入小说稿件（MD/TXT）</button>
-                <input id="importManuscriptInput" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+                <button id="importManuscriptBtn" class="ghost" type="button">导入小说稿件（MD/TXT/DOCX/EPUB）</button>
+                <input id="importManuscriptInput" type="file" accept=".md,.markdown,.txt,.docx,.epub,text/markdown,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/epub+zip" hidden />
                 <div id="importManuscriptMessage" class="hint"></div>
                 <div id="importManuscriptPreview" class="manuscript-preview hidden">
                   <div class="manuscript-preview-head">
@@ -873,6 +911,10 @@
                       <select id="versionCompareRight" aria-label="选择右侧新版本"></select>
                     </label>
                     <button id="compareVersionsBtn" class="secondary version-compare-run" type="button">对比差异</button>
+                    <div class="version-compare-mode" role="group" aria-label="版本对比视图模式">
+                      <button id="versionCompareModeUnified" class="ghost is-active" type="button" data-version-compare-mode="unified">统一视图</button>
+                      <button id="versionCompareModeSide" class="ghost" type="button" data-version-compare-mode="side">并排对照</button>
+                    </div>
                   </div>
                   <div id="versionCompareSummary" class="version-compare-summary hidden" aria-live="polite"></div>
                   <div id="versionCompareView" class="version-compare-view hidden"></div>
@@ -1422,6 +1464,14 @@
           模板正文 / 范文内容
           <textarea id="materialContentInput" rows="10" maxlength="30000" placeholder="粘贴范文段落，或写清模板要参考的风格要点，例如：多用短句，少用形容词，对话短促，环境描写要冷……"></textarea>
         </label>
+        <div class="material-variable-bar">
+          <div class="material-variable-head">
+            <span class="hint">可用模板变量（点击插入到模板正文光标位置；注入提示词时会自动替换为当前项目/章节内容）：</span>
+            <button id="previewMaterialTemplateBtn" class="ghost" type="button">预览变量效果</button>
+          </div>
+          <div id="materialVariableChips" class="material-variable-chips"></div>
+          <pre id="materialTemplatePreview" class="material-template-preview hidden"></pre>
+        </div>
         <div class="form-row-2">
           <label>
             适用说明（可选）
@@ -1651,9 +1701,37 @@
             <button id="deleteReverseAnalysisReportBtn" class="ghost danger" type="button" disabled>删除</button>
           </span>
         </div>
+        <div class="reverse-analysis-pagination">
+          <button id="reverseAnalysisPrevBtn" class="ghost" type="button" disabled>上一页</button>
+          <span id="reverseAnalysisPageInfo" class="hint">第 0 / 0 页</span>
+          <button id="reverseAnalysisNextBtn" class="ghost" type="button" disabled>下一页</button>
+          <input id="reverseAnalysisSearchInput" type="search" placeholder="按标题搜索报告" />
+          <button id="reverseAnalysisSearchBtn" class="ghost" type="button">搜索</button>
+          <button id="reverseAnalysisClearSearchBtn" class="ghost hidden" type="button">清除</button>
+          <span id="reverseAnalysisTotalInfo" class="hint"></span>
+        </div>
+        <div class="reverse-analysis-compare-row">
+          <label>
+            对比基准（旧）
+            <select id="reverseAnalysisCompareLeft" disabled></select>
+          </label>
+          <span class="reverse-analysis-arrow">→</span>
+          <label>
+            对比报告（新）
+            <select id="reverseAnalysisCompareRight" disabled></select>
+          </label>
+          <button id="compareReverseAnalysisBtn" class="secondary" type="button" disabled>对比报告</button>
+          <button id="closeReverseAnalysisCompareBtn" class="ghost hidden" type="button">返回报告</button>
+        </div>
+        <div id="reverseAnalysisJobStatus" class="hint reverse-analysis-job-status"></div>
         <p id="reverseAnalysisMeta" class="hint"></p>
+        <div id="reverseAnalysisComparePanel" class="reverse-analysis-compare hidden">
+          <div id="reverseAnalysisCompareSummary" class="hint"></div>
+          <div id="reverseAnalysisCompareView" class="reverse-analysis-content"></div>
+        </div>
         <pre id="reverseAnalysisContent" class="reverse-analysis-content">点击“生成新报告”后，将基于章节回顾、事实和伏笔资料生成分析。</pre>
         <div class="modal-actions">
+          <button id="cancelReverseAnalysisJobBtn" class="ghost danger hidden" type="button">取消生成</button>
           <button id="downloadReverseAnalysisReportBtn" class="secondary" type="button" disabled>下载 Markdown</button>
           <button id="regenerateReverseAnalysisBtn" class="primary" type="button">生成新报告</button>
         </div>
@@ -1878,6 +1956,13 @@
           <label>上下文实体上限<input id="gsContextMaxEntities" type="number" min="1" max="100" step="1" /></label>
           <label>上下文伏笔上限<input id="gsContextMaxForeshadows" type="number" min="1" max="120" step="1" /></label>
         </div>
+        <fieldset class="precheck-fieldset">
+          <legend>上下文增强</legend>
+          <label class="prompt-enabled-row">
+            <input id="gsContextSemanticEnabled" type="checkbox" />
+            <span>启用 AI 语义上下文召回（正文 / 审稿 / 修复 / 润色 / 自动修复前额外调用一次模型，按语义召回相关前文；失败自动回退本地关键词）</span>
+          </label>
+        </fieldset>
         <fieldset class="precheck-fieldset">
           <legend>审稿前置检查</legend>
           <label class="prompt-enabled-row">

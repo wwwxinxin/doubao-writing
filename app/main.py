@@ -24,6 +24,7 @@ from app.routers import (
     projects,
     prompts,
     settings_library,
+    story_timeline,
     structure,
     submission,
     traces,
@@ -85,6 +86,7 @@ app.include_router(model.router, prefix="/api/model", tags=["model"])
 app.include_router(generation_settings.router, prefix="/api/generation-settings", tags=["generation-settings"])
 app.include_router(prompts.router, prefix="/api/prompts", tags=["prompts"])
 app.include_router(traces.router, prefix="/api", tags=["traces"])
+app.include_router(story_timeline.router, prefix="/api", tags=["story-timeline"])
 
 
 @app.get("/api/health")

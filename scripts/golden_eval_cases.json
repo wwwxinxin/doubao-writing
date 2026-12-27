@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "description": "豆包写作质量黄金评估集：覆盖审稿归一化/去重与自动修复收敛判定；所有用例为离线可复现基准。",
+  "review_cases": [
+    {
+      "id": "review_dedupe_exact",
+      "title": "完全重复的 blocker 只保留一条",
+      "passed": false,
+      "raw_issues": [
+        {"severity": "blocker", "category": "setting", "description": "角色死亡状态被写活", "evidence": "周砚已经死了又站起来", "suggestion": "改为回忆或删除"},
+        {"severity": "blocker", "category": "setting", "description": "  角色死亡状态被写活  ", "evidence": "另一处重复", "suggestion": "改为回忆"}
+      ],
+      "expected": {"normalized_count": 1, "blocking_count": 1, "duplicate_removed": 1}
+    },
+    {
+      "id": "review_case_and_space",
+      "title": "大小写/空白差异视为同一问题",
+      "passed": false,
+      "raw_issues": [
+        {"severity": "Major", "category": "Logic", "description": "时间线 冲突：夜里突然 变成白天", "evidence": "a", "suggestion": "x"},
+        {"severity": "major", "category": "logic", "description": "时间线冲突：夜里突然变成白天！", "evidence": "b", "suggestion": "y"}
+      ],
+      "expected": {"normalized_count": 1, "blocking_count": 1, "duplicate_removed": 1}
+    },
+    {
+      "id": "review_mixed_severity_kept",
+      "title": "同描述不同级别视为不同指纹",
+      "passed": false,
+      "raw_issues": [
+        {"severity": "major", "category": "pacing", "description": "中段节奏拖沓", "evidence": "e1", "suggestion": "s1"},
+        {"severity": "minor", "category": "pacing", "description": "中段节奏拖沓", "evidence": "e2", "suggestion": "s2"}
+      ],
+      "expected": {"normalized_count": 2, "blocking_count": 1, "duplicate_removed": 0}
+    },
+    {
+      "id": "review_minor_only",
+      "title": "只有 minor 不算阻断问题",
+      "passed": true,
+      "raw_issues": [
+        {"severity": "minor", "category": "style", "description": "个别句子略冗长", "evidence": "e", "suggestion": "s"}
+      ],
+      "expected": {"normalized_count": 1, "blocking_count": 0, "duplicate_removed": 0}
+    },
+    {
+      "id": "review_missing_fields",
+      "title": "缺少级别/类别的脏数据可归一化且不崩溃",
+      "passed": false,
+      "raw_issues": [
+        {"description": "未知分类问题"},
+        {"severity": "major", "category": "dialogue", "description": "", "evidence": "对话不符合人物身份"},
+        "not-a-dict"
+      ],
+      "expected": {"normalized_count": 2, "blocking_count": 1, "duplicate_removed": 0}
+    },
+    {
+      "id": "review_foreshadow_pairing",
+      "title": "伏笔未回收作为 major 阻断保留",
+      "passed": false,
+      "raw_issues": [
+        {"severity": "major", "category": "foreshadow", "description": "旧钟伏笔尚未回收", "evidence": "前文第3章埋设旧钟", "suggestion": "本章补一句呼应"},
+        {"severity": "minor", "category": "style", "description": "比喻略多", "evidence": "e", "suggestion": "s"}
+      ],
+      "expected": {"normalized_count": 2, "blocking_count": 1, "duplicate_removed": 0}
+    }
+  ],
+  "convergence_cases": [
+    {
+      "id": "conv_converges_after_two_fixes",
+      "title": "两轮修复后通过",
+      "max_fix_rounds": 3,
+      "rounds": [
+        {"issues": [{"severity": "major", "category": "logic", "description": "因果链断裂"}], "passed": false},
+        {"issues": [{"severity": "minor", "category": "style", "description": "句子略长"}], "passed": true, "score": 88},
+        {"issues": [], "passed": true}
+      ],
+      "expected": {"reason": "passed", "round_no": 2, "fix_count": 1, "needs_attention": false}
+    },
+    {
+      "id": "conv_stalled_three_rounds",
+      "title": "同一 major 连续三轮仍存在则提前停止",
+      "max_fix_rounds": 5,
+      "rounds": [
+        {"issues": [{"severity": "major", "category": "logic", "description": "主角动机前后矛盾"}], "passed": false},
+        {"issues": [{"severity": "major", "category": "logic", "description": "主角动机前后矛盾"}], "passed": false},
+        {"issues": [{"severity": "major", "category": "logic", "description": "  主角动机前后矛盾！"}], "passed": false}
+      ],
+      "expected": {"reason": "stalled_issue", "round_no": 3, "fix_count": 2, "needs_attention": true}
+    },
+    {
+      "id": "conv_no_content_change",
+      "title": "修复稿与当前正文一致则停止且不重复保存",
+      "max_fix_rounds": 4,
+      "rounds": [
+        {"issues": [{"severity": "major", "category": "setting", "description": "人物状态冲突"}], "passed": false},
+        {"issues": [{"severity": "major", "category": "setting", "description": "人物状态冲突"}], "passed": false, "content_unchanged": true}
+      ],
+      "expected": {"reason": "no_content_change", "round_no": 2, "fix_count": 1, "needs_attention": true}
+    },
+    {
+      "id": "conv_max_rounds_reached",
+      "title": "达到最大轮数仍遗留阻断问题并标记需关注",
+      "max_fix_rounds": 2,
+      "rounds": [
+        {"issues": [{"severity": "major", "category": "pacing", "description": "章节推进过快"}], "passed": false},
+        {"issues": [{"severity": "major", "category": "pacing", "description": "章节推进过快"}], "passed": false},
+        {"issues": [{"severity": "blocker", "category": "foreshadow", "description": "核心伏笔断裂"}], "passed": false}
+      ],
+      "expected": {"reason": "max_fix_rounds_reached", "round_no": 3, "fix_count": 2, "needs_attention": true}
+    }
+  ]
+}

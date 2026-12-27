@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlmodel import Session, desc, select
 
-from app.models import Chapter, ChapterVersion, FactEvent
+from app.models import Chapter, ChapterVersion, FactEvent, Project
 from app.services import setting_service
 from app.services.review_service import get_latest_content_version
 
@@ -1158,6 +1158,7 @@ def build_continuity_bundle(
             include_sample=True,
             max_chars=min(1800, max(600, max_chars // 3)),
             material_id=material_id if purpose == "polish" else None,
+            chapter=chapter,
         )
 
     overview = build_continuity_overview(
@@ -1356,3 +1357,202 @@ def build_continuity_context(
         purpose=purpose,
         material_id=material_id,
     )["context"]
+
+
+def _semantic_recall_query(chapter: Chapter, blueprint_text: str) -> str:
+    parts = [
+        chapter.title or "",
+        chapter.summary or "",
+        chapter.recap or "",
+        blueprint_text or "",
+    ]
+    text = "\n".join(part.strip() for part in parts if part and part.strip())
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:1200]
+
+
+async def _build_semantic_recall_section(
+    session: Session,
+    project_id: str,
+    chapter: Chapter,
+    *,
+    max_chars: int,
+) -> tuple[str, dict[str, Any]]:
+    """使用现有 AI 语义检索召回当前章之前的相关正文片段。
+
+    任何失败都返回空片段并记录到 stats，不阻断正文生成 / 审稿 / 修复主流程。
+    """
+    meta: dict[str, Any] = {
+        "enabled": True,
+        "applied": False,
+        "fallback": False,
+        "cached": False,
+        "included": 0,
+        "chars": 0,
+        "notice": "",
+    }
+    try:
+        project = session.get(Project, project_id)
+        if project is None:
+            meta["notice"] = "项目不存在，跳过语义召回。"
+            return "", meta
+        blueprint_text = _latest_blueprint_text(session, chapter.id)
+        query = _semantic_recall_query(chapter, blueprint_text)
+        if not query:
+            meta["notice"] = "当前章节缺少标题、摘要和蓝图，跳过语义召回。"
+            return "", meta
+        meta["query_chars"] = len(query)
+
+        from app.services import search_service
+
+        result = await search_service.search_project_content_semantic(
+            session,
+            project,
+            query,
+            scope="current",
+            limit=8,
+        )
+        semantic = result.get("semantic") or {}
+        meta["applied"] = bool(semantic.get("applied"))
+        meta["fallback"] = bool(semantic.get("fallback"))
+        meta["cached"] = bool(semantic.get("cached"))
+        meta["notice"] = str(semantic.get("notice") or "")[:240]
+        if semantic.get("interpretation"):
+            meta["interpretation"] = str(semantic["interpretation"])[:240]
+        if semantic.get("keywords"):
+            meta["keywords"] = list(semantic["keywords"])[:8]
+
+        selected: list[str] = []
+        seen_signatures: set[tuple[str, str]] = set()
+        for item in result.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("chapter_id") == chapter.id:
+                continue
+            chapter_no = item.get("chapter_no")
+            if chapter_no is not None and chapter.chapter_no is not None:
+                if int(chapter_no) >= int(chapter.chapter_no):
+                    continue
+            snippet = re.sub(r"\s+", " ", str(item.get("snippet") or "")).strip()
+            if not snippet:
+                continue
+            signature = (str(item.get("chapter_id") or ""), snippet[:80])
+            if signature in seen_signatures:
+                continue
+            seen_signatures.add(signature)
+            title = str(item.get("chapter_title") or "未命名")
+            selected.append(f"- 第 {chapter_no if chapter_no is not None else '?'} 章《{title}》：「{snippet}」")
+            if len(selected) >= 4:
+                break
+
+        if not selected:
+            meta["notice"] = meta["notice"] or "语义召回未命中当前章之前的正文片段。"
+            return "", meta
+
+        header = "AI 语义召回的相关前文（按语义相关度排序，仅作参考；如与当前蓝图或设定冲突，以当前蓝图与设定为准）："
+        body_lines: list[str] = []
+        used = len(header)
+        for line in selected:
+            if len(line) > 420:
+                line = line[:419].rstrip() + "…"
+            if used + len(line) + 1 > max_chars:
+                break
+            body_lines.append(line)
+            used += len(line) + 1
+        if not body_lines:
+            meta["notice"] = "语义召回预算不足，未注入片段。"
+            return "", meta
+        section = header + "\n" + "\n".join(body_lines)
+        meta["included"] = len(body_lines)
+        meta["chars"] = len(section)
+        return section, meta
+    except Exception as exc:  # noqa: BLE001 - 语义召回失败必须回退本地上下文
+        meta["notice"] = f"语义召回失败，已回退本地上下文：{exc}"[:240]
+        return "", meta
+
+
+async def build_continuity_bundle_async(
+    session: Session,
+    project_id: str,
+    chapter: Chapter,
+    *,
+    max_chars: int = 6000,
+    purpose: str | None = None,
+    material_id: str | None = None,
+) -> dict[str, Any]:
+    """连续性上下文异步版本：可选叠加 AI 语义召回，失败自动回退本地关键词。"""
+    try:
+        from app.services import generation_settings_service
+
+        semantic_enabled = generation_settings_service.is_context_semantic_enabled()
+    except Exception:  # noqa: BLE001
+        semantic_enabled = False
+
+    if not semantic_enabled:
+        bundle = build_continuity_bundle(
+            session,
+            project_id,
+            chapter,
+            max_chars=max_chars,
+            purpose=purpose,
+            material_id=material_id,
+        )
+        bundle["stats"]["semantic_recall"] = {"enabled": False, "included": 0, "chars": 0}
+        return bundle
+
+    total_budget = max(800, int(max_chars))
+    semantic_budget = min(1500, max(500, total_budget // 4))
+    base_budget = max(800, total_budget - semantic_budget - 2)
+    bundle = build_continuity_bundle(
+        session,
+        project_id,
+        chapter,
+        max_chars=base_budget,
+        purpose=purpose,
+        material_id=material_id,
+    )
+    section, semantic_meta = await _build_semantic_recall_section(
+        session,
+        project_id,
+        chapter,
+        max_chars=semantic_budget,
+    )
+    context = bundle["context"]
+    if section:
+        combined = f"{context}\n\n{section}" if context else section
+        if len(combined) > total_budget:
+            combined = combined[: total_budget - 1].rstrip() + "…"
+            bundle["stats"]["truncated"] = True
+        context = combined
+    bundle["context"] = context
+    bundle["stats"]["total_chars"] = len(context)
+    bundle["stats"]["semantic_recall"] = semantic_meta
+    if section:
+        bundle["stats"]["truncated"] = bool(bundle["stats"].get("truncated")) or len(context) >= total_budget
+    return bundle
+
+
+async def build_continuity_context_async(
+    session: Session,
+    project_id: str,
+    chapter: Chapter,
+    *,
+    purpose: str | None = None,
+    material_id: str | None = None,
+) -> str:
+    max_chars = 6000
+    try:
+        from app.services import generation_settings_service
+
+        max_chars = generation_settings_service.get_runtime_context_chars()
+    except Exception:  # noqa: BLE001
+        pass
+    bundle = await build_continuity_bundle_async(
+        session,
+        project_id,
+        chapter,
+        max_chars=max_chars,
+        purpose=purpose,
+        material_id=material_id,
+    )
+    return bundle["context"]

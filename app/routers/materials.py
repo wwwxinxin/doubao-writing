@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from app.database import get_session
@@ -34,6 +35,36 @@ def get_materials(
 ):
     _require_project(session, project_id)
     return materials_service.build_library(session, project_id)
+
+
+class MaterialPreviewPayload(BaseModel):
+    title: str = Field(default="", max_length=160)
+    content: str = Field(min_length=1, max_length=30000)
+    note: str = Field(default="", max_length=1000)
+    stage: str = Field(default="draft", max_length=32)
+    chapter_id: str | None = None
+
+
+@router.post("/projects/{project_id}/materials/preview")
+def preview_material_template(
+    project_id: str,
+    payload: MaterialPreviewPayload,
+    session: Session = Depends(get_session),
+):
+    """预览素材模板变量替换效果（按当前项目/指定章节）。"""
+    _require_project(session, project_id)
+    try:
+        return materials_service.preview_template(
+            session,
+            project_id,
+            content=payload.content,
+            title=payload.title,
+            note=payload.note,
+            stage=payload.stage,
+            chapter_id=payload.chapter_id,
+        )
+    except MaterialError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.post(

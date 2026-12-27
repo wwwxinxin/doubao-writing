@@ -45,8 +45,14 @@ class PlanningAgent:
         project: Project,
         l1_markdown: str,
         instruction: str | None = None,
+        volume_goal_context: str = "",
     ) -> list[dict[str, str]]:
         extra = instruction.strip() if instruction and instruction.strip() else "请基于已批准 L1 生成第一卷 L2 卷弧线。"
+        goal_block = (
+            f"\n{volume_goal_context.strip()}\n生成卷纲时请优先承接已确认的卷目标，不要偏离或与之冲突。\n"
+            if volume_goal_context.strip()
+            else ""
+        )
 
         system = get_prompt("planning_l2_system", DEFAULT_L2_SYSTEM_PROMPT)
 
@@ -56,7 +62,7 @@ class PlanningAgent:
 
 已批准 L1：
 {l1_markdown}
-
+{goal_block}
 额外要求：
 {extra}
 
@@ -113,8 +119,14 @@ class PlanningAgent:
         l2_markdown: str,
         chapter_count: int,
         instruction: str | None = None,
+        volume_goal_context: str = "",
     ) -> list[dict[str, str]]:
         extra = instruction.strip() if instruction and instruction.strip() else "请生成节奏紧凑、每章有推进和章末钩子的章节规划。"
+        goal_block = (
+            f"\n{volume_goal_context.strip()}\n章节规划必须逐章服务以上卷目标，避免与已确认目标冲突。\n"
+            if volume_goal_context.strip()
+            else ""
+        )
 
         system = get_prompt(
             "planning_chapter_plan_system", DEFAULT_CHAPTER_PLAN_SYSTEM_PROMPT
@@ -129,7 +141,7 @@ L1 总纲：
 
 L2 卷纲：
 {l2_markdown}
-
+{goal_block}
 额外要求：
 {extra}
 

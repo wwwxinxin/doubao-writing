@@ -16,6 +16,7 @@ from app.services import (
     fact_batch_service,
     job_control,
     job_service,
+    reverse_analysis_service,
 )
 
 router = APIRouter(tags=["jobs"])
@@ -272,6 +273,7 @@ def cancel_job(job_id: str, session: Session = Depends(get_session)) -> Job:
         cancellable_batch_types = {
             batch_recap_service.BATCH_RECAP_JOB_TYPE,
             fact_batch_service.BATCH_FACT_JOB_TYPE,
+            reverse_analysis_service.REVERSE_ANALYSIS_JOB_TYPE,
         }
         if job.job_type in cancellable_batch_types:
             if job_control.request_cancel(job.id):

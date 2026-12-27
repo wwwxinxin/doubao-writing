@@ -138,7 +138,26 @@ const state = {
   factLoading: false,
   continuityOverview: null,
   overviewOpen: false,
+  storyTimeline: {
+    data: null,
+    loading: false,
+    error: "",
+    type: "all",
+    query: "",
+    from: "",
+    to: "",
+    includeProposed: false,
+    offset: 0,
+    limit: 100,
+  },
   reverseAnalysisLoading: false,
+  reverseAnalysisJobId: null,
+  reverseAnalysisPage: 0,
+  reverseAnalysisPageSize: 10,
+  reverseAnalysisTotal: 0,
+  reverseAnalysisQuery: "",
+  reverseAnalysisCompareOpen: false,
+  reverseAnalysisCompareData: null,
   reverseAnalysisMarkdown: "",
   reverseAnalysisReportId: "",
   reverseAnalysisTitle: "",
@@ -156,11 +175,13 @@ const state = {
   versionCompareResult: null,
   versionCompareExpanded: [],
   versionCompareLoading: false,
+  versionCompareMode: "unified",
 };
 
 let blueprintPollTimer = null;
 let batchRecapEventSource = null;
 let factBatchEventSource = null;
+let reverseAnalysisEventSource = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -755,6 +776,7 @@ function switchTab(tab) {
   $("tabStructure").classList.toggle("active", tab === "structure");
   $("tabSettings").classList.toggle("active", tab === "settings");
   $("tabCharacters").classList.toggle("active", tab === "characters");
+  $("tabStoryTimeline").classList.toggle("active", tab === "storyTimeline");
   $("tabForeshadows").classList.toggle("active", tab === "foreshadows");
   $("tabConsistency").classList.toggle("active", tab === "consistency");
   $("tabWritingStats").classList.toggle("active", tab === "writingStats");
@@ -767,6 +789,7 @@ function switchTab(tab) {
   $("structurePanel").classList.toggle("hidden", tab !== "structure");
   $("settingsPanel").classList.toggle("hidden", tab !== "settings");
   $("charactersPanel").classList.toggle("hidden", tab !== "characters");
+  $("storyTimelinePanel").classList.toggle("hidden", tab !== "storyTimeline");
   $("foreshadowsPanel").classList.toggle("hidden", tab !== "foreshadows");
   $("consistencyPanel").classList.toggle("hidden", tab !== "consistency");
   $("writingStatsPanel").classList.toggle("hidden", tab !== "writingStats");
@@ -793,6 +816,9 @@ async function switchProjectTab(tab) {
     else renderSettingsLibrary();
   } else if (tab === "characters") {
     await loadCharacterStates();
+  } else if (tab === "storyTimeline") {
+    syncStoryTimelineFilterControls();
+    await loadStoryTimeline();
   } else if (tab === "foreshadows") {
     await loadForeshadowTracker();
   } else if (tab === "consistency") {
@@ -849,11 +875,580 @@ function downloadReverseAnalysisExport() {
   link.remove();
 }
 
+/* ---------- 统一故事时间线 ---------- */
+
+const STORY_TYPE_LABELS = {
+  character: "角色状态",
+  foreshadow: "伏笔",
+  relationship: "关系",
+};
+
+function renderStoryTimeline() {
+  const st = state.storyTimeline;
+  const data = st.data;
+  const listEl = $("storyTimelineList");
+  const noticeEl = $("storyTimelineNotice");
+  if (!listEl || !noticeEl) return;
+  noticeEl.textContent = st.error
+    ? st.error
+    : st.loading
+      ? "正在加载统一故事时间线…"
+      : data
+        ? `共 ${data.total || 0} 条事件；当前显示第 ${(data.offset || 0) + (data.items?.length ? 1 : 0)}–${(data.offset || 0) + (data.items?.length || 0)} 条。`
+        : "";
+  noticeEl.classList.toggle("error-text", Boolean(st.error));
+
+  const stats = data?.stats || {};
+  $("storyTimelineStats").innerHTML = [
+    ["事件总数", stats.total || 0],
+    ["角色状态", stats.character || 0],
+    ["伏笔事件", stats.foreshadow || 0],
+    ["关系条目", stats.relationship || 0],
+    ["涉及章节", stats.chapter_count || 0],
+    ["提醒/异常", stats.warning_count || 0],
+  ]
+    .map(
+      ([label, value]) => `
+        <div class="story-timeline-stat">
+          <strong>${escapeHtml(value)}</strong>
+          <span>${escapeHtml(label)}</span>
+        </div>`
+    )
+    .join("");
+
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (!items.length) {
+    if (!st.loading) {
+      listEl.innerHTML =
+        '<div class="story-timeline-empty">当前筛选条件下没有事件。可先记录角色状态、新增伏笔，或在设定资料里维护关系与首次登场章节。</div>';
+    }
+    $("storyTimelinePageInfo").textContent = "";
+    $("storyTimelinePrevBtn").disabled = true;
+    $("storyTimelineNextBtn").disabled = true;
+    return;
+  }
+
+  const groups = [];
+  const groupMap = new Map();
+  for (const item of items) {
+    const key = item.chapter_no === null || item.chapter_no === undefined ? "unbound" : `chapter-${item.chapter_no}`;
+    let group = groupMap.get(key);
+    if (!group) {
+      group = {
+        key,
+        chapter_no: item.chapter_no,
+        chapter_title: item.chapter_title || "",
+        items: [],
+      };
+      groupMap.set(key, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+
+  listEl.innerHTML = groups
+    .map((group) => {
+      const heading =
+        group.chapter_no === null || group.chapter_no === undefined
+          ? "未绑定章节"
+          : `第 ${group.chapter_no} 章${group.chapter_title ? `《${escapeHtml(group.chapter_title)}》` : ""}`;
+      const eventsHtml = group.items
+        .map((item) => {
+          const type = item.type || "character";
+          const jumpButton = item.chapter_id
+            ? `<button class="ghost story-jump-btn" type="button" data-story-jump-chapter="${escapeHtml(item.chapter_id)}">去写作页</button>`
+            : "";
+          const basisNote =
+            item.chapter_basis === "setting_first_appearance"
+              ? '<span class="story-event-label">按设定首次登场章节定位</span>'
+              : item.chapter_basis === "unbound"
+                ? '<span class="story-event-label">未绑定章节</span>'
+                : "";
+          return `
+            <div class="story-event ${escapeHtml(type)}">
+              <span class="story-event-dot"></span>
+              <div class="story-event-body">
+                <div class="story-event-head">
+                  <span class="story-event-type">${escapeHtml(item.type_label || STORY_TYPE_LABELS[type] || type)}</span>
+                  ${item.event_label ? `<span class="story-event-label">${escapeHtml(item.event_label)}</span>` : ""}
+                  <span class="story-event-title">${escapeHtml(item.title || "")}</span>
+                </div>
+                ${item.content ? `<p class="story-event-content">${escapeHtml(item.content)}</p>` : ""}
+                <div class="story-event-meta">
+                  ${basisNote}
+                  ${item.fact_status === "proposed" ? '<span class="story-event-label">待确认</span>' : ""}
+                  ${item.created_at ? `<span>${escapeHtml(formatDateTime(item.created_at))}</span>` : ""}
+                  ${jumpButton}
+                </div>
+              </div>
+            </div>`;
+        })
+        .join("");
+      return `
+        <div class="story-chapter-group" data-story-group="${escapeHtml(group.key)}">
+          <div class="story-chapter-head">
+            <h4>${group.chapter_no === null || group.chapter_no === undefined ? heading : `第 ${group.chapter_no} 章${group.chapter_title ? `《${escapeHtml(group.chapter_title)}》` : ""}`}</h4>
+            <span class="hint">${group.items.length} 条</span>
+          </div>
+          ${eventsHtml}
+        </div>`;
+    })
+    .join("");
+
+  const total = Number(data.total || 0);
+  const offset = Number(data.offset || 0);
+  const limit = Number(data.limit || st.limit || 100);
+  const shown = items.length;
+  $("storyTimelinePageInfo").textContent =
+    total > 0 ? `第 ${offset + 1}–${offset + shown} 条 / 共 ${total} 条` : "";
+  $("storyTimelinePrevBtn").disabled = st.loading || offset <= 0;
+  $("storyTimelineNextBtn").disabled = st.loading || offset + limit >= total;
+  $("storyTimelineSummary").textContent =
+    `共 ${stats.total || 0} 条统一事件：角色状态 ${stats.character || 0}、伏笔 ${stats.foreshadow || 0}、关系 ${stats.relationship || 0}，涉及 ${stats.chapter_count || 0} 个章节。`;
+}
+
+async function loadStoryTimeline() {
+  if (!state.currentProject) return;
+  const st = state.storyTimeline;
+  st.loading = true;
+  st.error = "";
+  renderStoryTimeline();
+  const params = new URLSearchParams({
+    type: st.type || "all",
+    offset: String(st.offset || 0),
+    limit: String(st.limit || 100),
+  });
+  if (st.query) params.set("q", st.query);
+  if (st.from) params.set("chapter_from", String(st.from));
+  if (st.to) params.set("chapter_to", String(st.to));
+  if (st.includeProposed) params.set("include_proposed", "true");
+  try {
+    st.data = await request(
+      `/api/projects/${state.currentProject.id}/story-timeline?${params.toString()}`,
+    );
+  } catch (error) {
+    st.error = error.message || "加载统一故事时间线失败";
+    st.data = null;
+  } finally {
+    st.loading = false;
+    renderStoryTimeline();
+  }
+}
+
+function syncStoryTimelineFilterControls() {
+  const st = state.storyTimeline;
+  document.querySelectorAll("[data-story-type]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.storyType === st.type);
+  });
+  if ($("storyTimelineSearchInput")) $("storyTimelineSearchInput").value = st.query;
+  if ($("storyTimelineFrom")) $("storyTimelineFrom").value = st.from;
+  if ($("storyTimelineTo")) $("storyTimelineTo").value = st.to;
+  if ($("storyTimelineIncludeProposed")) $("storyTimelineIncludeProposed").checked = Boolean(st.includeProposed);
+}
+
 function reverseAnalysisStatsText(stats = {}) {
   return (
     `基于 ${stats.chapter_count || 0} 章、${stats.recap_count || 0} 条回顾、` +
     `${stats.summary_count || 0} 条规划摘要、${stats.foreshadow_count || 0} 条伏笔生成。`
   );
+}
+
+function closeReverseAnalysisEventSource() {
+  if (reverseAnalysisEventSource) {
+    reverseAnalysisEventSource.close();
+    reverseAnalysisEventSource = null;
+  }
+}
+
+function setReverseAnalysisJobStatus(text, type = "") {
+  const el = $("reverseAnalysisJobStatus");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("error-hint", type === "error");
+  el.classList.toggle("warning", type === "warning");
+  el.classList.toggle("success", type === "success");
+}
+
+function renderReverseAnalysisPagination() {
+  const size = state.reverseAnalysisPageSize || 10;
+  const total = state.reverseAnalysisTotal || 0;
+  const page = state.reverseAnalysisPage || 0;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  $("reverseAnalysisPageInfo").textContent = `第 ${total ? page + 1 : 0} / ${totalPages} 页`;
+  $("reverseAnalysisTotalInfo").textContent = total ? `共 ${total} 份报告` : "暂无报告";
+  $("reverseAnalysisPrevBtn").disabled = state.reverseAnalysisLoading || page <= 0;
+  $("reverseAnalysisNextBtn").disabled =
+    state.reverseAnalysisLoading || (page + 1) * size >= total;
+  $("reverseAnalysisClearSearchBtn").classList.toggle(
+    "hidden",
+    !state.reverseAnalysisQuery,
+  );
+  const searchInput = $("reverseAnalysisSearchInput");
+  if (document.activeElement !== searchInput) {
+    searchInput.value = state.reverseAnalysisQuery || "";
+  }
+}
+
+function populateReverseAnalysisCompareSelects() {
+  const reports = state.reverseAnalysisReports || [];
+  const leftSelect = $("reverseAnalysisCompareLeft");
+  const rightSelect = $("reverseAnalysisCompareRight");
+  const previousLeft = leftSelect.value;
+  const previousRight = rightSelect.value;
+  const optionsHtml = reports
+    .map(
+      (report) =>
+        `<option value="${escapeHtml(report.id)}">${escapeHtml(
+          `${report.title || "AI 拆书报告"} · ${formatDateTime(report.created_at)}`
+        )}</option>`
+    )
+    .join("");
+  leftSelect.innerHTML = optionsHtml;
+  rightSelect.innerHTML = optionsHtml;
+  if (reports.length) {
+    leftSelect.value =
+      reports.some((item) => item.id === previousLeft)
+        ? previousLeft
+        : (reports[1] || reports[0]).id;
+    rightSelect.value =
+      reports.some((item) => item.id === previousRight)
+        ? previousRight
+        : reports[0].id;
+  }
+  const disabled = reports.length < 2 || !state.currentProject;
+  leftSelect.disabled = disabled;
+  rightSelect.disabled = disabled;
+  $("compareReverseAnalysisBtn").disabled = disabled || state.reverseAnalysisLoading;
+}
+
+function closeReverseAnalysisComparePanel() {
+  state.reverseAnalysisCompareOpen = false;
+  state.reverseAnalysisCompareData = null;
+  $("reverseAnalysisComparePanel").classList.add("hidden");
+  $("reverseAnalysisContent").classList.remove("hidden");
+  $("closeReverseAnalysisCompareBtn").classList.add("hidden");
+  $("reverseAnalysisCompareView").innerHTML = "";
+  $("reverseAnalysisCompareSummary").textContent = "";
+}
+
+function renderReverseAnalysisCompareDiff(diff = {}) {
+  const parts = [];
+  for (const block of diff.blocks || []) {
+    if (block.type === "equal") {
+      for (const line of block.lines || []) {
+        parts.push(`<span class="diff-line diff-equal">  ${escapeHtml(line || " ")}</span>`);
+      }
+    } else if (block.type === "delete") {
+      for (const line of block.lines || []) {
+        parts.push(`<span class="diff-line diff-del">- ${escapeHtml(line || " ")}</span>`);
+      }
+    } else if (block.type === "insert") {
+      for (const line of block.lines || []) {
+        parts.push(`<span class="diff-line diff-add">+ ${escapeHtml(line || " ")}</span>`);
+      }
+    } else if (block.type === "replace") {
+      const oldHtml = (block.old_segments || [])
+        .map((segment) =>
+          segment.op === "delete"
+            ? `<span class="diff-del-seg">${escapeHtml(segment.text)}</span>`
+            : escapeHtml(segment.text)
+        )
+        .join("");
+      const newHtml = (block.new_segments || [])
+        .map((segment) =>
+          segment.op === "insert"
+            ? `<span class="diff-add-seg">${escapeHtml(segment.text)}</span>`
+            : escapeHtml(segment.text)
+        )
+        .join("");
+      parts.push(`<span class="diff-line diff-del">- ${oldHtml}</span>`);
+      parts.push(`<span class="diff-line diff-add">+ ${newHtml}</span>`);
+    }
+  }
+  return `<div class="reverse-analysis-diff">${
+    parts.length ? parts.join("") : '<span class="diff-line diff-equal">两份报告内容一致</span>'
+  }</div>`;
+}
+
+function renderReverseAnalysisCompare(data) {
+  const summary = data?.summary || {};
+  const stats = data?.diff?.stats || {};
+  const headingBits = [];
+  if ((summary.added_headings || []).length) {
+    headingBits.push(`新增章节标题：${summary.added_headings.join("、")}`);
+  }
+  if ((summary.removed_headings || []).length) {
+    headingBits.push(`移除章节标题：${summary.removed_headings.join("、")}`);
+  }
+  const statChanges = Object.entries(summary.stats_changes || {}).map(([key, value]) => {
+    const delta = value.delta === null || value.delta === undefined
+      ? `${value.left ?? "—"} → ${value.right ?? "—"}`
+      : `${value.left} → ${value.right}（${value.delta > 0 ? "+" : ""}${value.delta}）`;
+    return `${key} ${delta}`;
+  });
+  $("reverseAnalysisCompareSummary").textContent =
+    `对比「${summary.left_title || "旧报告"}」→「${summary.right_title || "新报告"}」：` +
+    `相似度 ${stats.similarity ?? "—"}%，新增 ${stats.added_chars ?? 0} 字，删除 ${stats.removed_chars ?? 0} 字，` +
+    `变化块 ${stats.changed_blocks ?? 0} 个。` +
+    (headingBits.length ? ` ${headingBits.join("；")}。` : "") +
+    (statChanges.length ? ` 指标变化：${statChanges.join("；")}。` : "");
+  $("reverseAnalysisCompareView").innerHTML = renderReverseAnalysisCompareDiff(data?.diff || {});
+  $("reverseAnalysisComparePanel").classList.remove("hidden");
+  $("reverseAnalysisContent").classList.add("hidden");
+  $("closeReverseAnalysisCompareBtn").classList.remove("hidden");
+  state.reverseAnalysisCompareOpen = true;
+  state.reverseAnalysisCompareData = data;
+}
+
+async function compareReverseAnalysisReports() {
+  if (!state.currentProject || state.reverseAnalysisLoading) return;
+  const leftId = $("reverseAnalysisCompareLeft").value;
+  const rightId = $("reverseAnalysisCompareRight").value;
+  if (!leftId || !rightId) {
+    window.alert("请先生成至少两份报告再对比。");
+    return;
+  }
+  setReverseAnalysisLoading(true);
+  try {
+    const params = new URLSearchParams({ left_id: leftId, right_id: rightId });
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/reverse-analysis/reports/compare?${params}`,
+    );
+    state.reverseAnalysisMarkdown = data?.right?.markdown || state.reverseAnalysisMarkdown;
+    renderReverseAnalysisCompare(data);
+    setReverseAnalysisJobStatus("报告对比已生成：绿色为新增内容，红色为删除内容。", "success");
+  } catch (error) {
+    setReverseAnalysisJobStatus(error.message || "对比报告失败", "error");
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
+}
+
+function closeReverseAnalysisCompare() {
+  closeReverseAnalysisComparePanel();
+  setReverseAnalysisJobStatus("");
+}
+
+function setReverseAnalysisJobActive(jobId) {
+  state.reverseAnalysisJobId = jobId || null;
+  $("cancelReverseAnalysisJobBtn").classList.toggle("hidden", !state.reverseAnalysisJobId);
+  $("cancelReverseAnalysisJobBtn").disabled = false;
+  $("cancelReverseAnalysisJobBtn").textContent = "取消生成";
+}
+
+async function finishReverseAnalysisJob(jobId, status, message = "") {
+  closeReverseAnalysisEventSource();
+  if (state.reverseAnalysisJobId !== jobId) return;
+  const projectId = state.currentProject?.id;
+  state.reverseAnalysisJobId = null;
+  $("cancelReverseAnalysisJobBtn").classList.add("hidden");
+
+  try {
+    if (status === "succeeded") {
+      const job = await request(`/api/jobs/${jobId}`);
+      let result = {};
+      try {
+        result = JSON.parse(job.result_json || "{}");
+      } catch {
+        result = {};
+      }
+      const reportId = result.report_id;
+      if (reportId && state.currentProject?.id === projectId) {
+        state.reverseAnalysisPage = 0;
+        state.reverseAnalysisQuery = "";
+        await refreshReverseAnalysisHistory(reportId);
+        await loadReverseAnalysisReport(reportId);
+        setReverseAnalysisJobStatus("AI 拆书报告已在后台生成并保存。", "success");
+      } else {
+        setReverseAnalysisJobStatus("任务已完成，但未找到报告编号，请刷新历史报告。", "warning");
+      }
+    } else if (status === "cancelled") {
+      setReverseAnalysisJobStatus(message || "拆书报告生成已取消，未保存新报告。", "warning");
+      if (!state.reverseAnalysisReportId) {
+        $("reverseAnalysisContent").textContent = "已取消生成。可重新点击“生成新报告”。";
+      }
+    } else {
+      setReverseAnalysisJobStatus(message || "拆书报告生成失败。", "error");
+      $("reverseAnalysisContent").textContent = message || "拆书报告生成失败。";
+    }
+  } catch (error) {
+    setReverseAnalysisJobStatus(error.message || "读取拆书任务结果失败", "error");
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
+}
+
+function attachReverseAnalysisJob(jobId) {
+  if (!jobId || !state.currentProject) return;
+  if (state.reverseAnalysisJobId === jobId && reverseAnalysisEventSource) return;
+  closeReverseAnalysisEventSource();
+  setReverseAnalysisJobActive(jobId);
+  setReverseAnalysisLoading(true);
+  setReverseAnalysisJobStatus("拆书任务已提交，正在连接进度…");
+
+  let receivedDone = false;
+  const eventSource = new EventSource(`/api/jobs/${jobId}/events`);
+  reverseAnalysisEventSource = eventSource;
+
+  eventSource.addEventListener("start", () => {
+    setReverseAnalysisJobStatus("任务已开始：正在整理章节资料…");
+  });
+  eventSource.addEventListener("progress", (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      const progress = data.progress ? `${data.progress}% · ` : "";
+      setReverseAnalysisJobStatus(`${progress}${data.message || "正在生成拆书报告…"}`);
+      $("reverseAnalysisMeta").textContent = `后台生成中：${progress}${data.message || "正在生成拆书报告…"}`;
+    } catch {
+      // 忽略不完整事件
+    }
+  });
+  eventSource.addEventListener("done", (event) => {
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      data = {};
+    }
+    receivedDone = true;
+    if (data.cancelled) {
+      void finishReverseAnalysisJob(jobId, "cancelled", data.message || "拆书报告生成已取消");
+    } else {
+      void finishReverseAnalysisJob(jobId, "succeeded");
+    }
+  });
+  eventSource.addEventListener("error", (event) => {
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      data = {};
+    }
+    if (data.message || data.code) {
+      setReverseAnalysisJobStatus(data.message || data.code, "error");
+    }
+  });
+  eventSource.addEventListener("end", (event) => {
+    if (receivedDone) return;
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      data = {};
+    }
+    const status = data.status || "failed";
+    const message =
+      data.status === "cancelled"
+        ? data.stage_message || "拆书报告生成已取消。"
+        : data.error_message || data.stage_message || "拆书任务已中断，请稍后重试。";
+    void finishReverseAnalysisJob(jobId, status, message);
+  });
+  eventSource.onerror = () => {
+    if (eventSource.readyState === EventSource.CLOSED) return;
+    setReverseAnalysisJobStatus("进度连接中断，浏览器正在自动重连并回放进度…", "warning");
+  };
+}
+
+async function resumeActiveReverseAnalysisJob() {
+  if (!state.currentProject || state.reverseAnalysisJobId) return;
+  try {
+    for (const status of ["running", "queued"]) {
+      const jobs = await request(
+        `/api/jobs?project_id=${state.currentProject.id}` +
+          `&job_type=reverse_analysis_generate&status=${status}&limit=1`,
+      );
+      if (jobs.length) {
+        attachReverseAnalysisJob(jobs[0].id);
+        return;
+      }
+    }
+  } catch {
+    // 恢复失败不阻塞历史报告加载
+  }
+}
+
+async function cancelReverseAnalysisJob() {
+  const jobId = state.reverseAnalysisJobId;
+  if (!jobId) return;
+  const button = $("cancelReverseAnalysisJobBtn");
+  button.disabled = true;
+  button.textContent = "正在停止…";
+  try {
+    await request(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+    setReverseAnalysisJobStatus("已请求取消：模型调用结束后会丢弃结果，不保存新报告。", "warning");
+  } catch (error) {
+    window.alert(error.message || "取消任务失败");
+    button.disabled = false;
+    button.textContent = "取消生成";
+  }
+}
+
+async function changeReverseAnalysisPage(delta) {
+  if (!state.currentProject || state.reverseAnalysisLoading) return;
+  const nextPage = Math.max(0, (state.reverseAnalysisPage || 0) + delta);
+  if (nextPage === state.reverseAnalysisPage) return;
+  const previousPage = state.reverseAnalysisPage;
+  const previousQuery = state.reverseAnalysisQuery;
+  const previousReports = state.reverseAnalysisReports;
+  const previousTotal = state.reverseAnalysisTotal;
+  state.reverseAnalysisPage = nextPage;
+  closeReverseAnalysisComparePanel();
+  setReverseAnalysisLoading(true);
+  try {
+    await refreshReverseAnalysisHistory();
+    const selectedId = $("reverseAnalysisHistorySelect").value;
+    if (selectedId) {
+      await loadReverseAnalysisReport(selectedId);
+    } else {
+      state.reverseAnalysisReportId = "";
+      state.reverseAnalysisMarkdown = "";
+      $("reverseAnalysisMeta").textContent = "";
+      $("reverseAnalysisContent").textContent = state.reverseAnalysisQuery
+        ? "当前搜索没有匹配的拆书报告。"
+        : "当前页暂无拆书报告。";
+      $("downloadReverseAnalysisReportBtn").disabled = true;
+    }
+  } catch (error) {
+    state.reverseAnalysisPage = previousPage;
+    state.reverseAnalysisQuery = previousQuery;
+    state.reverseAnalysisReports = previousReports;
+    state.reverseAnalysisTotal = previousTotal;
+    window.alert(error.message || "翻页加载失败。");
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
+}
+
+async function searchReverseAnalysisReports(clear = false) {
+  if (!state.currentProject || state.reverseAnalysisLoading) return;
+  if (clear) {
+    state.reverseAnalysisQuery = "";
+    $("reverseAnalysisSearchInput").value = "";
+  } else {
+    state.reverseAnalysisQuery = $("reverseAnalysisSearchInput").value.trim();
+  }
+  state.reverseAnalysisPage = 0;
+  closeReverseAnalysisComparePanel();
+  setReverseAnalysisLoading(true);
+  try {
+    await refreshReverseAnalysisHistory();
+    const selectedId = $("reverseAnalysisHistorySelect").value;
+    if (selectedId) {
+      await loadReverseAnalysisReport(selectedId);
+    } else {
+      state.reverseAnalysisReportId = "";
+      state.reverseAnalysisMarkdown = "";
+      $("reverseAnalysisMeta").textContent = "";
+      $("reverseAnalysisContent").textContent = state.reverseAnalysisQuery
+        ? `没有找到标题包含“${state.reverseAnalysisQuery}”的拆书报告。`
+        : "暂无已保存报告。点击“生成新报告”后，将基于章节回顾、事实和伏笔资料生成分析。";
+      $("downloadReverseAnalysisReportBtn").disabled = true;
+    }
+  } catch (error) {
+    window.alert(error.message || "搜索报告失败。");
+  } finally {
+    setReverseAnalysisLoading(false);
+  }
 }
 
 function renderReverseAnalysisHistory(selectedId = "") {
@@ -884,12 +1479,15 @@ function renderReverseAnalysisHistory(selectedId = "") {
     state.reverseAnalysisLoading || !hasReport;
   $("deleteReverseAnalysisReportBtn").disabled =
     state.reverseAnalysisLoading || !hasReport;
+  populateReverseAnalysisCompareSelects();
+  renderReverseAnalysisPagination();
 }
 
 function resetReverseAnalysisView(message) {
   state.reverseAnalysisReportId = "";
   state.reverseAnalysisTitle = "";
   state.reverseAnalysisMarkdown = "";
+  closeReverseAnalysisComparePanel();
   $("reverseAnalysisMeta").textContent = "";
   $("reverseAnalysisContent").textContent = message;
   $("downloadReverseAnalysisReportBtn").disabled = true;
@@ -900,6 +1498,7 @@ function applyReverseAnalysisReport(report) {
   state.reverseAnalysisReportId = report.id;
   state.reverseAnalysisTitle = report.title || "AI 拆书报告";
   state.reverseAnalysisMarkdown = report.markdown || "";
+  closeReverseAnalysisComparePanel();
   $("reverseAnalysisMeta").textContent =
     `${state.reverseAnalysisTitle} · ${formatDateTime(report.created_at)} · ${reverseAnalysisStatsText(report.stats)}`;
   $("reverseAnalysisContent").textContent = state.reverseAnalysisMarkdown;
@@ -911,6 +1510,11 @@ function setReverseAnalysisLoading(loading) {
   state.reverseAnalysisLoading = loading;
   $("generateReverseAnalysisBtn").disabled = loading || !state.currentProject;
   $("regenerateReverseAnalysisBtn").disabled = loading || !state.currentProject;
+  $("regenerateReverseAnalysisBtn").textContent = loading
+    ? state.reverseAnalysisJobId
+      ? "后台生成中…"
+      : "处理中…"
+    : "生成新报告";
   $("closeReverseAnalysisBtn").disabled = false;
   $("reverseAnalysisHistorySelect").disabled =
     loading || !(state.reverseAnalysisReports || []).length;
@@ -920,14 +1524,44 @@ function setReverseAnalysisLoading(loading) {
     loading || !state.reverseAnalysisReportId;
   $("downloadReverseAnalysisReportBtn").disabled =
     loading || !state.reverseAnalysisMarkdown;
+  $("reverseAnalysisPrevBtn").disabled =
+    loading || (state.reverseAnalysisPage || 0) <= 0;
+  $("reverseAnalysisNextBtn").disabled =
+    loading ||
+    (state.reverseAnalysisPage + 1) * state.reverseAnalysisPageSize >=
+      (state.reverseAnalysisTotal || 0);
+  $("reverseAnalysisSearchBtn").disabled = loading || !state.currentProject;
+  $("compareReverseAnalysisBtn").disabled =
+    loading || (state.reverseAnalysisReports || []).length < 2;
+  $("cancelReverseAnalysisJobBtn").classList.toggle(
+    "hidden",
+    !state.reverseAnalysisJobId,
+  );
+  if (!loading) {
+    populateReverseAnalysisCompareSelects();
+    renderReverseAnalysisPagination();
+  }
 }
 
 async function refreshReverseAnalysisHistory(selectedId = "") {
   if (!state.currentProject) return;
-  const reports = await request(
-    `/api/projects/${state.currentProject.id}/reverse-analysis/reports`,
+  const params = new URLSearchParams({
+    offset: String((state.reverseAnalysisPage || 0) * state.reverseAnalysisPageSize),
+    limit: String(state.reverseAnalysisPageSize),
+  });
+  if (state.reverseAnalysisQuery) params.set("q", state.reverseAnalysisQuery);
+  const data = await request(
+    `/api/projects/${state.currentProject.id}/reverse-analysis/reports/paged?${params}`,
   );
-  state.reverseAnalysisReports = Array.isArray(reports) ? reports : [];
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const total = Number(data?.total || 0);
+  const totalPages = Math.max(1, Math.ceil(total / state.reverseAnalysisPageSize));
+  if (!items.length && state.reverseAnalysisPage > 0 && total > 0) {
+    state.reverseAnalysisPage = Math.min(state.reverseAnalysisPage - 1, totalPages - 1);
+    return refreshReverseAnalysisHistory(selectedId);
+  }
+  state.reverseAnalysisReports = items;
+  state.reverseAnalysisTotal = total;
   renderReverseAnalysisHistory(selectedId || state.reverseAnalysisReportId);
 }
 
@@ -942,8 +1576,12 @@ async function loadReverseAnalysisReport(reportId) {
 async function openReverseAnalysisModal() {
   if (!state.currentProject) return;
   $("reverseAnalysisModal").classList.remove("hidden");
+  state.reverseAnalysisPage = 0;
   setReverseAnalysisLoading(true);
-  $("reverseAnalysisContent").textContent = "正在加载历史拆书报告…";
+  if (!state.reverseAnalysisReportId) {
+    $("reverseAnalysisContent").textContent = "正在加载历史拆书报告…";
+  }
+  setReverseAnalysisJobStatus("");
 
   try {
     await refreshReverseAnalysisHistory();
@@ -957,46 +1595,43 @@ async function openReverseAnalysisModal() {
         "暂无已保存报告。点击“生成新报告”后，将基于章节回顾、事实和伏笔资料生成分析。",
       );
     }
+    await resumeActiveReverseAnalysisJob();
   } catch (error) {
     resetReverseAnalysisView(error.message || "历史报告加载失败。");
   } finally {
-    setReverseAnalysisLoading(false);
+    if (!state.reverseAnalysisJobId) setReverseAnalysisLoading(false);
   }
 }
 
 function closeReverseAnalysisModal() {
-  if (state.reverseAnalysisLoading) return;
+  // 后台任务可继续执行；关闭弹窗只隐藏界面，进度连接保留用于完成后刷新。
   $("reverseAnalysisModal").classList.add("hidden");
 }
 
 async function generateReverseAnalysis() {
-  if (!state.currentProject || state.reverseAnalysisLoading) return;
+  if (!state.currentProject || state.reverseAnalysisJobId) return;
 
   $("reverseAnalysisModal").classList.remove("hidden");
+  closeReverseAnalysisComparePanel();
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisReportId = "";
-  $("reverseAnalysisMeta").textContent = "正在聚合章节摘要、回顾、实体、伏笔和时间线，并调用模型生成报告…";
-  $("reverseAnalysisContent").textContent = "生成中，请稍候。章节资料较多时可能需要数十秒。";
+  $("reverseAnalysisMeta").textContent = "正在创建后台拆书任务…";
+  $("reverseAnalysisContent").textContent =
+    "任务将在后台整理章节摘要、回顾、事实、伏笔和时间线并调用模型；可随时取消，生成完成后自动载入报告。";
   setReverseAnalysisLoading(true);
+  setReverseAnalysisJobStatus("正在提交后台任务…");
 
   try {
-    const result = await request(
-      `/api/projects/${state.currentProject.id}/reverse-analysis/generate`,
+    const job = await request(
+      `/api/projects/${state.currentProject.id}/reverse-analysis/jobs`,
       { method: "POST" },
     );
-    state.reverseAnalysisMarkdown = result.markdown || "";
-    state.reverseAnalysisReportId = result.id;
-    state.reverseAnalysisTitle = result.title || "AI 拆书报告";
-    $("reverseAnalysisMeta").textContent =
-      `${state.reverseAnalysisTitle} · ${reverseAnalysisStatsText(result.stats)}`;
-    $("reverseAnalysisContent").textContent = state.reverseAnalysisMarkdown;
-    await refreshReverseAnalysisHistory(result.id);
-    $("downloadReverseAnalysisReportBtn").disabled = !state.reverseAnalysisMarkdown;
+    attachReverseAnalysisJob(job.id);
   } catch (error) {
+    setReverseAnalysisJobStatus(error.message || "创建拆书任务失败", "error");
     $("reverseAnalysisMeta").textContent = "生成失败";
     $("reverseAnalysisContent").textContent = error.message || "反向拆书分析失败。";
     $("downloadReverseAnalysisReportBtn").disabled = true;
-  } finally {
     setReverseAnalysisLoading(false);
   }
 }
@@ -1140,6 +1775,7 @@ async function selectProject(projectId) {
     return;
   }
   closeBatchRecapEventSource();
+  closeReverseAnalysisEventSource();
 
   state.currentProject = state.projects.find((p) => p.id === projectId) || null;
   state.currentChapter = null;
@@ -1154,6 +1790,18 @@ async function selectProject(projectId) {
   state.editingSettingId = "";
   state.editingRelationshipId = "";
   state.characterStates = null;
+  state.storyTimeline = {
+    data: null,
+    loading: false,
+    error: "",
+    type: "all",
+    query: "",
+    from: "",
+    to: "",
+    includeProposed: false,
+    offset: 0,
+    limit: 100,
+  };
   state.characterFilter = "all";
   state.characterSearch = "";
   state.characterStateNotice = "";
@@ -1239,6 +1887,12 @@ async function selectProject(projectId) {
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisTitle = "";
   state.reverseAnalysisReports = [];
+  state.reverseAnalysisJobId = null;
+  state.reverseAnalysisPage = 0;
+  state.reverseAnalysisTotal = 0;
+  state.reverseAnalysisQuery = "";
+  state.reverseAnalysisCompareOpen = false;
+  state.reverseAnalysisCompareData = null;
   state.chapterDirty = false;
   state.outlineLevel = "L1";
   state.outlines = [];
@@ -2572,6 +3226,8 @@ function resetVersionCompareUI() {
   state.versionCompareResult = null;
   state.versionCompareExpanded = [];
   state.versionCompareLoading = false;
+  state.versionCompareMode = "unified";
+  syncVersionCompareModeButtons();
   const panel = $("versionComparePanel");
   const leftSelect = $("versionCompareLeft");
   const rightSelect = $("versionCompareRight");
@@ -2811,7 +3467,32 @@ function renderDiffSegmentsLine(prefix, segments, side) {
   return `<div class="diff-line ${lineClass}"><span class="diff-prefix">${isEmpty ? "" : prefix}</span><span class="diff-text">${rendered}</span></div>`;
 }
 
+function syncVersionCompareModeButtons() {
+  const mode = state.versionCompareMode === "side" ? "side" : "unified";
+  const unified = $("versionCompareModeUnified");
+  const side = $("versionCompareModeSide");
+  if (unified) unified.classList.toggle("is-active", mode === "unified");
+  if (side) side.classList.toggle("is-active", mode === "side");
+}
+
+function setVersionCompareMode(mode) {
+  const next = mode === "side" ? "side" : "unified";
+  if (state.versionCompareMode === next) return;
+  state.versionCompareMode = next;
+  syncVersionCompareModeButtons();
+  if (state.versionCompareResult) {
+    const view = $("versionCompareView");
+    const scrollTop = view.scrollTop;
+    renderVersionCompareView(state.versionCompareResult);
+    view.scrollTop = scrollTop;
+  }
+}
+
 function renderVersionCompareView(result) {
+  if (state.versionCompareMode === "side") {
+    renderVersionCompareSideBySide(result);
+    return;
+  }
   const view = $("versionCompareView");
   const blocks = result.blocks || [];
   const hasVisibleChanges =
@@ -2860,6 +3541,84 @@ function renderVersionCompareView(result) {
     .join("");
   view.innerHTML = `${legend}${html}`;
   view.classList.remove("hidden");
+}
+
+function renderVersionCompareSideBySide(result) {
+  const view = $("versionCompareView");
+  const blocks = result.blocks || [];
+  const rows = [];
+  for (const block of blocks) {
+    if (block.type === "equal") {
+      for (const line of block.lines || []) {
+        rows.push({ left: line, right: line, leftClass: "context", rightClass: "context" });
+      }
+    } else if (block.type === "delete") {
+      for (const line of block.lines || []) {
+        rows.push({ left: line, right: "", leftClass: "del", rightClass: "empty" });
+      }
+    } else if (block.type === "insert") {
+      for (const line of block.lines || []) {
+        rows.push({ left: "", right: line, leftClass: "empty", rightClass: "add" });
+      }
+    } else if (block.type === "replace") {
+      const oldText = (block.old_segments || []).map((segment) => segment.text || "").join("");
+      const newText = (block.new_segments || []).map((segment) => segment.text || "").join("");
+      const oldLines = oldText.split("\n");
+      const newLines = newText.split("\n");
+      const count = Math.max(oldLines.length, newLines.length);
+      for (let index = 0; index < count; index += 1) {
+        const left = oldLines[index] ?? "";
+        const right = newLines[index] ?? "";
+        rows.push({
+          left,
+          right,
+          leftClass: left ? "del" : "empty",
+          rightClass: right ? "add" : "empty",
+        });
+      }
+    }
+  }
+  if (!rows.length) {
+    view.innerHTML =
+      '<div class="version-compare-empty">两个版本正文完全一致，没有需要核对的改动。</div>';
+    view.classList.remove("hidden");
+    return;
+  }
+  const leftTitle = `v${result.left.version_no} · ${escapeHtml(result.left.label || "未命名版本")} · ${Number(result.left.word_count || 0).toLocaleString("zh-CN")} 字`;
+  const rightTitle = `v${result.right.version_no} · ${escapeHtml(result.right.label || "未命名版本")} · ${Number(result.right.word_count || 0).toLocaleString("zh-CN")} 字`;
+  const rowsHtml = rows
+    .map((row, index) => `
+      <div class="version-side-row">
+        <div class="version-side-cell version-side-left is-${row.leftClass}">
+          <span class="version-side-lineno">${index + 1}</span>
+          <span class="version-side-text">${row.left === "" ? "&nbsp;" : escapeHtml(row.left)}</span>
+        </div>
+        <div class="version-side-cell version-side-right is-${row.rightClass}">
+          <span class="version-side-lineno">${index + 1}</span>
+          <span class="version-side-text">${row.right === "" ? "&nbsp;" : escapeHtml(row.right)}</span>
+        </div>
+      </div>`)
+    .join("");
+  view.innerHTML = `
+    <div class="version-compare-legend">
+      <span class="legend-del">左侧红底为旧稿删改</span>
+      <span class="legend-add">右侧绿底为新稿新增</span>
+      <span class="legend-context">灰底为未改动内容</span>
+    </div>
+    <div class="version-side-wrap">
+      <div class="version-side-head">
+        <div class="version-side-head-cell">${leftTitle}</div>
+        <div class="version-side-head-cell">${rightTitle}</div>
+      </div>
+      <div class="version-side-grid">${rowsHtml}</div>
+    </div>`;
+  view.classList.remove("hidden");
+}
+
+function handleVersionCompareModeClick(event) {
+  const button = event.target.closest("[data-version-compare-mode]");
+  if (!button) return;
+  setVersionCompareMode(button.dataset.versionCompareMode);
 }
 
 function handleVersionCompareViewClick(event) {
@@ -3405,6 +4164,7 @@ const JOB_EVENT_TEXT = {
   fix_start: "开始修复",
   fix_saved: "修复版本已保存",
   fix_skipped: "跳过修复",
+  convergence: "收敛监测",
   done: "完成",
   cancelled: "已取消",
   error: "失败",
@@ -3435,12 +4195,22 @@ function summarizeJobEvent(event) {
       return `已保存修复版本 v${data.version_no || ""} · ${data.word_count || 0} 字`;
     case "fix_skipped":
       return data.message || "当前问题不在自动修复范围内";
-    case "done":
-      if (data.reason === "passed") return "自动审稿修复闭环通过";
-      if (data.reason === "fix_policy_skip") return "按修复范围跳过剩余问题";
-      if (data.reason === "max_fix_rounds_reached") return "达到最大修复轮数";
-      if (data.version_no) return `已保存版本 v${data.version_no} · ${data.word_count || 0} 字`;
-      return data.message || data.reason || "任务完成";
+    case "convergence":
+      return data.message || `修复收敛监测：${data.persistent_issue_count || 0} 个问题反复出现`;
+    case "done": {
+      let text = "";
+      if (data.reason === "passed") text = "自动审稿修复闭环通过";
+      else if (data.reason === "fix_policy_skip") text = "按修复范围跳过剩余问题";
+      else if (data.reason === "max_fix_rounds_reached") text = "达到最大修复轮数";
+      else if (data.reason === "stalled_issue") text = "修复收敛停滞，提前停止";
+      else if (data.reason === "no_content_change") text = "修复稿与当前正文一致，已停止";
+      else if (data.version_no) text = `已保存版本 v${data.version_no} · ${data.word_count || 0} 字`;
+      else text = data.message || data.reason || "任务完成";
+      if (data.needs_attention && data.unresolved_blocking_count) {
+        text += ` · 仍有 ${data.unresolved_blocking_count} 个阻断/重要问题`;
+      }
+      return text;
+    }
     case "cancelled":
       return data.message || "任务已取消";
     case "error":
@@ -4058,6 +4828,12 @@ function handleAutoFixStreamEvent(chapterId, editor) {
         "saveStatus",
         data.message || "当前问题不在自动修复范围内，已保留给人工处理。"
       );
+    } else if (event === "convergence") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || "检测到同一问题反复出现，正在评估是否提前停止自动修复。",
+        "warning"
+      );
     } else if (event === "fix_saved") {
       clearEditorRecovery(chapterId);
       setInlineStatus(
@@ -4091,14 +4867,26 @@ async function finalizeAutoFixStream(finalData, chapterId) {
       `自动闭环结束：剩余 ${finalData.skipped_issue_count || 0} 个问题不在所选修复范围内，已保留给人工处理。`,
     max_fix_rounds_reached:
       finalData.message || "已达到最大修复轮数，仍需人工查看剩余问题。",
+    stalled_issue:
+      finalData.message || "自动修复收敛停滞：同一问题连续多轮未解决，已提前停止。",
+    no_content_change:
+      finalData.message || "修复稿与当前正文一致，已跳过保存并停止自动修复。",
   };
+  if (
+    finalData?.needs_attention &&
+    finalData.unresolved_blocking_count &&
+    ["fix_policy_skip", "max_fix_rounds_reached", "stalled_issue", "no_content_change"].includes(finalData.reason)
+  ) {
+    reasonText[finalData.reason] = `${reasonText[finalData.reason]} 仍有 ${finalData.unresolved_blocking_count} 个阻断/重要问题待人工处理。`;
+  }
+  const warningReasons = ["fix_policy_skip", "stalled_issue", "no_content_change"];
 
   setInlineStatus(
     "saveStatus",
     reasonText[finalData.reason] || "自动审稿修复结束。",
     finalData.reason === "max_fix_rounds_reached"
       ? "error"
-      : finalData.reason === "fix_policy_skip"
+      : warningReasons.includes(finalData.reason)
         ? "warning"
         : "success"
   );
@@ -10180,12 +10968,37 @@ $("downloadReverseAnalysisReportBtn").addEventListener("click", downloadCurrentR
 $("renameReverseAnalysisReportBtn").addEventListener("click", renameCurrentReverseAnalysisReport);
 $("deleteReverseAnalysisReportBtn").addEventListener("click", deleteCurrentReverseAnalysisReport);
 $("reverseAnalysisHistorySelect").addEventListener("change", async (event) => {
-  if (!event.target.value || state.reverseAnalysisLoading) return;
+  if (!event.target.value) return;
   try {
     await loadReverseAnalysisReport(event.target.value);
   } catch (error) {
     window.alert(error.message || "报告加载失败。");
   }
+});
+$("reverseAnalysisPrevBtn").addEventListener("click", () => {
+  void changeReverseAnalysisPage(-1);
+});
+$("reverseAnalysisNextBtn").addEventListener("click", () => {
+  void changeReverseAnalysisPage(1);
+});
+$("reverseAnalysisSearchBtn").addEventListener("click", () => {
+  void searchReverseAnalysisReports(false);
+});
+$("reverseAnalysisSearchInput").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void searchReverseAnalysisReports(false);
+  }
+});
+$("reverseAnalysisClearSearchBtn").addEventListener("click", () => {
+  void searchReverseAnalysisReports(true);
+});
+$("compareReverseAnalysisBtn").addEventListener("click", () => {
+  void compareReverseAnalysisReports();
+});
+$("closeReverseAnalysisCompareBtn").addEventListener("click", closeReverseAnalysisCompare);
+$("cancelReverseAnalysisJobBtn").addEventListener("click", () => {
+  void cancelReverseAnalysisJob();
 });
 $("reverseAnalysisModal").addEventListener("click", (event) => {
   if (event.target === $("reverseAnalysisModal")) closeReverseAnalysisModal();
@@ -10232,6 +11045,8 @@ $("compareVersionsBtn").addEventListener("click", () => {
   void compareChapterVersions();
 });
 $("versionCompareView").addEventListener("click", handleVersionCompareViewClick);
+$("versionCompareModeUnified").addEventListener("click", (event) => handleVersionCompareModeClick(event));
+$("versionCompareModeSide").addEventListener("click", (event) => handleVersionCompareModeClick(event));
 $("chapterEditor").addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
@@ -10533,6 +11348,7 @@ function renderMaterials() {
           <h5 class="material-card-title">${escapeHtml(item.title)}</h5>
           <p class="material-content-preview">${escapeHtml(preview)}</p>
           ${item.note ? `<p class="material-note"><strong>适用说明：</strong>${escapeHtml(item.note)}</p>` : ""}
+          ${(item.variables_used || []).length ? `<p class="material-meta">模板变量：${item.variables_used.map((key) => `<code>{{${escapeHtml(key)}}}</code>`).join("、")}</p>` : ""}
           ${tags.length ? `<div class="material-tags">${tags.map((tag) => `<span class="material-tag">${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
           <footer class="material-card-foot">
             <span class="material-meta">${item.char_count ?? content.length} 字 · 约 ${lines} 行</span>
@@ -10601,6 +11417,120 @@ function syncMaterialStageSelect(preferredStage = "") {
   else select.value = stages.some((stage) => stage.key === "draft") ? "draft" : stages[0].key;
 }
 
+const MATERIAL_VARIABLE_FALLBACK = [
+  { key: "project_title", label: "书名", description: "项目书名" },
+  { key: "genre", label: "题材", description: "项目题材" },
+  { key: "sub_genre", label: "子题材", description: "项目子类型" },
+  { key: "logline", label: "一句话简介", description: "项目一句话故事" },
+  { key: "style_guide", label: "文风指南", description: "项目文风指南" },
+  { key: "chapter_no", label: "章节序号", description: "当前章节序号" },
+  { key: "chapter_title", label: "章节标题", description: "当前章节标题" },
+  { key: "chapter_summary", label: "章节规划摘要", description: "当前章节摘要" },
+  { key: "chapter_target_words", label: "本章目标字数", description: "章节目标字数" },
+  { key: "chapter_function", label: "章节功能", description: "蓝图章节功能类型" },
+  { key: "volume_title", label: "所属卷名", description: "当前章节所属分卷名称" },
+  { key: "volume_goal", label: "卷目标", description: "当前分卷关联的卷目标" },
+  { key: "today", label: "今天日期", description: "生成当天日期 YYYY-MM-DD" },
+];
+
+function materialVariables() {
+  const list = state.materials?.variables;
+  return Array.isArray(list) && list.length ? list : MATERIAL_VARIABLE_FALLBACK;
+}
+
+function renderMaterialVariableChips() {
+  const container = $("materialVariableChips");
+  if (!container) return;
+  const content = $("materialContentInput")?.value || "";
+  container.innerHTML = materialVariables()
+    .map((item) => {
+      const used = content.includes(`{{${item.key}}}`);
+      return `<button class="material-variable-chip ${used ? "is-used" : ""}" type="button" data-material-variable="${escapeHtml(item.key)}" title="${escapeHtml(item.description || item.label)}">
+        ${escapeHtml(item.label)} <code>{{${escapeHtml(item.key)}}}</code>
+      </button>`;
+    })
+    .join("");
+}
+
+function insertMaterialVariable(key) {
+  const textarea = $("materialContentInput");
+  if (!textarea) return;
+  const token = `{{${key}}}`;
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  textarea.value = `${textarea.value.slice(0, start)}${token}${textarea.value.slice(end)}`;
+  textarea.focus();
+  const cursor = start + token.length;
+  textarea.setSelectionRange(cursor, cursor);
+  renderMaterialVariableChips();
+}
+
+function hideMaterialTemplatePreview() {
+  const preview = $("materialTemplatePreview");
+  if (preview) {
+    preview.classList.add("hidden");
+    preview.textContent = "";
+  }
+}
+
+async function previewMaterialTemplate() {
+  if (!state.currentProject) return;
+  const errorEl = $("materialModalError");
+  const content = $("materialContentInput").value.trim();
+  if (!content) {
+    errorEl.textContent = "请先填写模板正文再预览。";
+    return;
+  }
+  errorEl.textContent = "";
+  const preview = $("materialTemplatePreview");
+  const button = $("previewMaterialTemplateBtn");
+  button.disabled = true;
+  button.textContent = "预览中…";
+  try {
+    const chapterId = state.currentChapter?.project_id === state.currentProject.id
+      ? state.currentChapter.id
+      : (state.chapters || []).find((item) => item.project_id === state.currentProject.id)?.id || "";
+    const data = await request(
+      `/api/projects/${state.currentProject.id}/materials/preview`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: $("materialTitleInput").value.trim(),
+          content,
+          note: $("materialNoteInput").value.trim(),
+          stage: $("materialStageSelect").value || "draft",
+          chapter_id: chapterId || null,
+        }),
+      },
+    );
+    const lines = [];
+    if (data.rendered_title) lines.push(`【标题】${data.rendered_title}`);
+    if (data.rendered_note) lines.push(`【适用说明】${data.rendered_note}`);
+    lines.push(data.rendered_content || "");
+    if ((data.variables_used || []).length) {
+      lines.push(`\n已替换变量：${data.variables_used.map((key) => `{{${key}}}`).join("、")}`);
+    } else {
+      lines.push("\n未使用模板变量，将按原文注入。");
+    }
+    if ((data.unknown_variables || []).length) {
+      lines.push(`未识别变量（保存时会被拒绝）：${data.unknown_variables.map((key) => `{{${key}}}`).join("、")}`);
+    }
+    if (data.chapter) {
+      lines.push(`预览章节：第 ${data.chapter.chapter_no} 章《${data.chapter.title}》`);
+    } else {
+      lines.push("当前没有章节，仅替换项目级变量。");
+    }
+    preview.textContent = lines.join("\n");
+    preview.classList.remove("hidden");
+    renderMaterialVariableChips();
+  } catch (error) {
+    errorEl.textContent = error.message || "预览模板失败。";
+  } finally {
+    button.disabled = false;
+    button.textContent = "预览变量效果";
+  }
+}
+
 function setMaterialModalBusy(busy) {
   $("saveMaterialBtn").disabled = busy;
   $("saveMaterialBtn").textContent = busy ? "保存中…" : "保存素材";
@@ -10631,6 +11561,8 @@ async function openMaterialModal(itemId = "") {
   $("materialNoteInput").value = item?.note || "";
   $("materialTagsInput").value = item?.tags || "";
   $("materialActiveCheck").checked = Boolean(item?.is_active);
+  renderMaterialVariableChips();
+  hideMaterialTemplatePreview();
   setMaterialModalBusy(false);
   $("materialModal").classList.remove("hidden");
   $("materialTitleInput").focus();
@@ -10971,6 +11903,15 @@ $("materialKindSelect").addEventListener("change", () => {
 });
 $("materialModal").addEventListener("input", () => {
   if ($("materialModalError").textContent) $("materialModalError").textContent = "";
+  hideMaterialTemplatePreview();
+  if (document.activeElement?.id === "materialContentInput") renderMaterialVariableChips();
+});
+$("materialVariableChips").addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-material-variable]");
+  if (chip) insertMaterialVariable(chip.dataset.materialVariable);
+});
+$("previewMaterialTemplateBtn").addEventListener("click", () => {
+  void previewMaterialTemplate();
 });
 $("materialModal").addEventListener("change", () => {
   if ($("materialModalError").textContent) $("materialModalError").textContent = "";
@@ -11516,7 +12457,62 @@ $("tabOverview").addEventListener("click", () => switchProjectTab("overview"));
 $("tabStructure").addEventListener("click", () => switchProjectTab("structure"));
 $("tabSettings").addEventListener("click", () => switchProjectTab("settings"));
 $("tabCharacters").addEventListener("click", () => switchProjectTab("characters"));
+$("tabStoryTimeline").addEventListener("click", () => switchProjectTab("storyTimeline"));
 $("tabForeshadows").addEventListener("click", () => switchProjectTab("foreshadows"));
+$("reloadStoryTimelineBtn").addEventListener("click", () => {
+  void loadStoryTimeline();
+});
+$("storyTimelineFilters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-story-type]");
+  if (!button) return;
+  const st = state.storyTimeline;
+  if (st.type === button.dataset.storyType) return;
+  st.type = button.dataset.storyType;
+  st.offset = 0;
+  syncStoryTimelineFilterControls();
+  void loadStoryTimeline();
+});
+$("storyTimelineApplyBtn").addEventListener("click", () => {
+  const st = state.storyTimeline;
+  st.query = $("storyTimelineSearchInput").value.trim();
+  st.from = $("storyTimelineFrom").value.trim();
+  st.to = $("storyTimelineTo").value.trim();
+  st.includeProposed = $("storyTimelineIncludeProposed").checked;
+  st.offset = 0;
+  void loadStoryTimeline();
+});
+$("storyTimelineResetBtn").addEventListener("click", () => {
+  const st = state.storyTimeline;
+  st.type = "all";
+  st.query = "";
+  st.from = "";
+  st.to = "";
+  st.includeProposed = false;
+  st.offset = 0;
+  syncStoryTimelineFilterControls();
+  void loadStoryTimeline();
+});
+$("storyTimelineSearchInput").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    $("storyTimelineApplyBtn").click();
+  }
+});
+$("storyTimelinePrevBtn").addEventListener("click", () => {
+  const st = state.storyTimeline;
+  st.offset = Math.max(0, (st.offset || 0) - (st.limit || 100));
+  void loadStoryTimeline();
+});
+$("storyTimelineNextBtn").addEventListener("click", () => {
+  const st = state.storyTimeline;
+  st.offset = (st.offset || 0) + (st.limit || 100);
+  void loadStoryTimeline();
+});
+$("storyTimelineList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-story-jump-chapter]");
+  if (!button) return;
+  void openChapterFromOverview(button.dataset.storyJumpChapter);
+});
 $("tabOutline").addEventListener("click", () => switchProjectTab("outline"));
 $("tabWriting").addEventListener("click", () => switchProjectTab("writing"));
 $("addSettingBtn").addEventListener("click", () => {
@@ -12092,6 +13088,7 @@ function renderGenerationSettingsSummary() {
     `当前模型：${context.model || "未设置"} · 接口：${context.base_url || "未设置"}（模型设置超时 ${context.model_timeout || "—"} 秒）` +
     `｜生效值：输出上限 ${effective.max_output_tokens} tokens · 并发 ${effective.concurrency} · 超时 ${effective.timeout_seconds ?? "跟随模型设置"} 秒` +
     ` · 章节 ${effective.chapter_min_words}–${effective.chapter_max_words} 字 · 上下文 ${effective.context_token_limit} tokens · 修复视图 ${effective.repair_view_chars} 字` +
+    ` · 语义上下文召回：${effective.context_semantic_enabled ? "开启" : "关闭"}` +
     ` · 命中覆盖：${matchedText}` +
     (gs.notice ? `｜${gs.notice}` : "") +
     (gs.error ? `｜${gs.error}` : "");
@@ -12142,6 +13139,7 @@ function populateGenerationSettingsForm() {
     input.value = value === null || value === undefined ? "" : value;
   }
   $("gsPrecheckEnabled").checked = config.precheck_enabled !== false;
+  $("gsContextSemanticEnabled").checked = config.context_semantic_enabled === true;
   $("gsForbiddenWords").value = (config.precheck_forbidden_words || []).join("\n");
   $("gsMetaPhrases").value = (config.precheck_meta_phrases || []).join("\n");
   state.generationSettings.overrides = flattenOverrides(config.overrides || []);
@@ -12182,6 +13180,7 @@ function collectGenerationSettings() {
     config[key] = Number(raw);
   }
   config.precheck_enabled = $("gsPrecheckEnabled").checked;
+  config.context_semantic_enabled = $("gsContextSemanticEnabled").checked;
   config.precheck_forbidden_words = $("gsForbiddenWords").value;
   config.precheck_meta_phrases = $("gsMetaPhrases").value;
   const grouped = [];

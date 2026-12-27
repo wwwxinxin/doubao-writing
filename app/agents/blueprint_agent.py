@@ -39,6 +39,7 @@ class BlueprintAgent:
         l1_markdown: str,
         l2_markdown: str,
         setting_context: str = "",
+        volume_goal_context: str = "",
     ) -> list[dict[str, str]]:
         system = get_prompt("blueprint_system", DEFAULT_SYSTEM_PROMPT)
         gen_settings = generation_settings_service.get_effective_generation_config()
@@ -50,11 +51,16 @@ class BlueprintAgent:
             if setting_context.strip()
             else ""
         )
+        volume_goal_block = (
+            f"{volume_goal_context.strip()}\n请让本章蓝图明确服务于上述卷目标，并在目标/冲突/钩子中体现其对卷推进的作用。\n\n"
+            if volume_goal_context.strip()
+            else ""
+        )
         user = f"""项目：{project.title}
 题材：{project.genre or '未指定'}
 风格：{project.style_guide or '未指定'}
 
-{setting_block}L1 总纲：
+{setting_block}{volume_goal_block}L1 总纲：
 {l1_markdown}
 
 L2 卷纲：
