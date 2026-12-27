@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import re
 import time
+from collections import OrderedDict
 from typing import Any
 
 from sqlmodel import Session, select
@@ -24,6 +28,16 @@ _VERSION_KIND_NAMES = {
     "ai_polished": "AI 润色",
     "blueprint": "蓝图快照",
 }
+
+# AI 语义检索的进程内短期缓存：相同查询、相同正文候选和相同模型配置直接复用，
+# 不重复消耗模型调用；正文增删改或模型设置变化时由内容指纹自动失效。
+SEMANTIC_CACHE_TTL_SECONDS = 120.0
+SEMANTIC_CACHE_MAX_ENTRIES = 32
+_SEMANTIC_CACHE: "OrderedDict[str, tuple[float, dict[str, Any]]]" = OrderedDict()
+
+
+def clear_semantic_search_cache() -> None:
+    _SEMANTIC_CACHE.clear()
 
 
 def query_terms(query: str) -> set[str]:
@@ -119,31 +133,19 @@ def _version_payload(
     }
 
 
-def search_project_content(
+def _project_search_snapshot(
     session: Session,
     project_id: str,
-    query: str,
-    *,
-    scope: str = "current",
-    limit: int = 20,
-) -> dict[str, Any]:
-    query = (query or "").strip()
-    if not query:
-        return {"query": query, "scope": scope, "mode": "keyword", "total": 0, "items": []}
-
-    terms = query_terms(query)
-    query_lower = query.lower()
-    limit = max(1, min(int(limit or 20), 100))
-
+    scope: str,
+) -> tuple[list[Chapter], dict[str, Chapter], list[ChapterVersion]]:
     chapters = session.exec(
         select(Chapter)
         .where(Chapter.project_id == project_id)
         .order_by(Chapter.chapter_no.asc())
     ).all()
     chapter_map = {chapter.id: chapter for chapter in chapters}
-
     if not chapter_map:
-        return {"query": query, "scope": scope, "mode": "keyword", "total": 0, "items": []}
+        return list(chapters), chapter_map, []
 
     versions = session.exec(
         select(ChapterVersion)
@@ -154,8 +156,6 @@ def search_project_content(
     versions_by_chapter: dict[str, list[ChapterVersion]] = {}
     for version in versions:
         versions_by_chapter.setdefault(version.chapter_id, []).append(version)
-
-    candidates: list[tuple[float, dict[str, Any]]] = []
 
     if scope == "versions":
         candidate_versions = [
@@ -177,6 +177,31 @@ def search_project_content(
                     None,
                 )
             candidate_versions.append(current or chapter_versions[0])
+
+    return list(chapters), chapter_map, candidate_versions
+
+
+def search_project_content(
+    session: Session,
+    project_id: str,
+    query: str,
+    *,
+    scope: str = "current",
+    limit: int = 20,
+) -> dict[str, Any]:
+    query = (query or "").strip()
+    if not query:
+        return {"query": query, "scope": scope, "mode": "keyword", "total": 0, "items": []}
+
+    terms = query_terms(query)
+    query_lower = query.lower()
+    limit = max(1, min(int(limit or 20), 100))
+
+    chapters, chapter_map, candidate_versions = _project_search_snapshot(session, project_id, scope)
+    if not chapter_map:
+        return {"query": query, "scope": scope, "mode": "keyword", "total": 0, "items": []}
+
+    candidates: list[tuple[float, dict[str, Any]]] = []
 
     for version in candidate_versions:
         chapter = chapter_map.get(version.chapter_id)
@@ -221,6 +246,57 @@ def _compact_notice(text: str, limit: int = 180) -> str:
     return cleaned
 
 
+def _semantic_cache_key(
+    session: Session,
+    project_id: str,
+    query: str,
+    scope: str,
+    limit: int,
+) -> str:
+    chapters, _, candidate_versions = _project_search_snapshot(session, project_id, scope)
+    snapshot = {
+        "project_id": project_id,
+        "query": query,
+        "scope": scope,
+        "limit": limit,
+        "prompt_version": SEMANTIC_SEARCH_PROMPT_VERSION,
+        "model": llm_gateway.model or "",
+        "base_url": llm_gateway.base_url or "",
+        "chapters": [
+            [chapter.id, chapter.chapter_no, chapter.title or "", chapter.current_version_id or ""]
+            for chapter in chapters
+        ],
+        "versions": [
+            [version.chapter_id, version.id, version.version_no, version.kind, version.content_hash or ""]
+            for version in candidate_versions
+        ],
+    }
+    raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _semantic_cache_get(key: str) -> dict[str, Any] | None:
+    entry = _SEMANTIC_CACHE.get(key)
+    if entry is None:
+        return None
+    expires_at, payload = entry
+    if expires_at <= time.monotonic():
+        _SEMANTIC_CACHE.pop(key, None)
+        return None
+    _SEMANTIC_CACHE.move_to_end(key)
+    return copy.deepcopy(payload)
+
+
+def _semantic_cache_put(key: str, payload: dict[str, Any]) -> None:
+    _SEMANTIC_CACHE[key] = (
+        time.monotonic() + SEMANTIC_CACHE_TTL_SECONDS,
+        copy.deepcopy(payload),
+    )
+    _SEMANTIC_CACHE.move_to_end(key)
+    while len(_SEMANTIC_CACHE) > SEMANTIC_CACHE_MAX_ENTRIES:
+        _SEMANTIC_CACHE.popitem(last=False)
+
+
 def _semantic_meta(
     *,
     applied: bool,
@@ -233,6 +309,7 @@ def _semantic_meta(
     local_total: int = 0,
     latency_ms: int = 0,
     notice: str = "",
+    cached: bool = False,
 ) -> dict[str, Any]:
     return {
         "applied": applied,
@@ -246,6 +323,7 @@ def _semantic_meta(
         "latency_ms": latency_ms,
         "model": llm_gateway.model or "",
         "notice": notice,
+        "cached": cached,
     }
 
 
@@ -260,6 +338,13 @@ async def search_project_content_semantic(
     """AI 语义检索：查询理解 + 关键词扩展 + 候选重排，失败时回退本地关键词检索。"""
     query = (query or "").strip()
     limit = max(1, min(int(limit or 20), 100))
+    cache_key = _semantic_cache_key(session, project.id, query, scope, limit) if query else ""
+    if cache_key:
+        cached_payload = _semantic_cache_get(cache_key)
+        if cached_payload is not None:
+            cached_payload["semantic"]["cached"] = True
+            return cached_payload
+
     local = search_project_content(session, project.id, query, scope=scope, limit=limit)
     local_items: list[dict[str, Any]] = local["items"]
     local_total = int(local["total"])
@@ -395,7 +480,7 @@ async def search_project_content_semantic(
             seen_version_ids.add(payload["version_id"])
 
     items = (ranked_items + expanded_items)[:limit]
-    return {
+    result = {
         "query": query,
         "scope": scope,
         "mode": "semantic",
@@ -413,3 +498,6 @@ async def search_project_content_semantic(
             latency_ms=latency_ms,
         ),
     }
+    if cache_key:
+        _semantic_cache_put(cache_key, result)
+    return result

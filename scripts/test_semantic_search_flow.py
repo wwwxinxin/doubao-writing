@@ -5,7 +5,8 @@
 2. AI 查询理解 + 候选重排 + 扩展词召回；
 3. 本地零命中时由扩展词重新召回；
 4. 未配置模型 / 模型异常 / 解析失败自动回退本地检索；
-5. 调用记录（ModelTrace）、参数校验与版本范围。
+5. 调用记录（ModelTrace）、参数校验与版本范围；
+6. 语义结果缓存命中、范围隔离、正文变化失效与 TTL 过期。
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,9 +44,11 @@ from app.database import engine  # noqa: E402
 from app.llm.gateway import ModelNotConfiguredError, llm_gateway  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Chapter, ChapterVersion, ModelTrace, Project  # noqa: E402
+from app.services import search_service  # noqa: E402
 
 SQLModel.metadata.create_all(engine)
 client = TestClient(app)
+search_service.clear_semantic_search_cache()
 
 CALLS: list[dict] = []
 SCENARIO: dict = {}
@@ -412,6 +416,78 @@ def main() -> None:
         assert session.exec(select(ModelTrace).where(ModelTrace.project_id == pid)).all()
 
     assert len(CALLS) == 5  # 重排、零命中扩展、版本范围、异常、解析失败
+
+    # 9. 结果缓存：相同查询、范围、正文与模型配置复用结果，不重复调用模型
+    search_service.clear_semantic_search_cache()
+    SCENARIO.clear()
+    SCENARIO.update(
+        {
+            "mode": "rank",
+            "rank_titles": ["潮声", "潮汐钟下"],
+            "keywords": ["钟楼", "守夜人"],
+        }
+    )
+    calls_before = len(CALLS)
+    traces_before = len(_traces(pid))
+    cache_params = {"q": "潮汐钟", "scope": "current", "mode": "semantic", "limit": 30}
+    with patch.object(llm_gateway, "chat", fake_chat):
+        first_resp = client.get(f"/api/projects/{pid}/search", params=cache_params)
+        second_resp = client.get(f"/api/projects/{pid}/search", params=cache_params)
+    assert first_resp.status_code == 200 and second_resp.status_code == 200
+    first_data = first_resp.json()
+    second_data = second_resp.json()
+    assert first_data["semantic"]["cached"] is False
+    assert second_data["semantic"]["cached"] is True
+    assert second_data["items"] == first_data["items"]
+    assert second_data["semantic"]["ranked_count"] == first_data["semantic"]["ranked_count"]
+    assert len(CALLS) == calls_before + 1
+    assert len(_traces(pid)) == traces_before + 1
+
+    # 相同查询不同范围不共用缓存
+    with patch.object(llm_gateway, "chat", fake_chat):
+        versions_resp = client.get(
+            f"/api/projects/{pid}/search",
+            params={"q": "潮汐钟", "scope": "versions", "mode": "semantic", "limit": 30},
+        )
+    assert versions_resp.status_code == 200, versions_resp.text
+    assert versions_resp.json()["semantic"]["cached"] is False
+    assert len(CALLS) == calls_before + 2
+
+    # 正文变化（新增版本并设为当前版本）后缓存自动失效
+    with Session(engine) as session:
+        chapter = session.get(Chapter, ch4_id)
+        assert chapter is not None
+        changed_content = "新版片段：班主任在旧校舍留下潮湿脚印，墙上还写着潮汐钟的刻度。"
+        new_version = ChapterVersion(
+            chapter_id=ch4_id,
+            version_no=2,
+            kind="manual_save",
+            label="修改稿 v2",
+            content_md=changed_content,
+            content_hash=hashlib.sha256(changed_content.encode("utf-8")).hexdigest(),
+            source="manual",
+        )
+        session.add(new_version)
+        session.commit()
+        session.refresh(new_version)
+        chapter.current_version_id = new_version.id
+        session.add(chapter)
+        session.commit()
+    with patch.object(llm_gateway, "chat", fake_chat):
+        changed_resp = client.get(f"/api/projects/{pid}/search", params=cache_params)
+    assert changed_resp.status_code == 200, changed_resp.text
+    assert changed_resp.json()["semantic"]["cached"] is False
+    assert len(CALLS) == calls_before + 3
+
+    # 缓存 TTL 过期后重新调用模型
+    for key, (_, payload) in list(search_service._SEMANTIC_CACHE.items()):
+        search_service._SEMANTIC_CACHE[key] = (time.monotonic() - 1, payload)
+    with patch.object(llm_gateway, "chat", fake_chat):
+        expired_resp = client.get(f"/api/projects/{pid}/search", params=cache_params)
+    assert expired_resp.status_code == 200, expired_resp.text
+    assert expired_resp.json()["semantic"]["cached"] is False
+    assert len(CALLS) == calls_before + 4
+
     print("SEMANTIC_SEARCH_FLOW_OK")
 
 

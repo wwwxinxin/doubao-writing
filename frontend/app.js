@@ -1292,6 +1292,7 @@ function resetChapterPanel() {
   $("contentSearchSemantic").checked = false;
   $("contentSearchSubmit").disabled = false;
   $("contentSearchSubmit").textContent = "搜索";
+  setContentSearchPanelActive(false);
   updateContentSearchModeUI();
   $("contentSearchResults").classList.add("hidden");
   $("contentSearchResults").innerHTML = "";
@@ -2236,6 +2237,29 @@ function formatSearchDate(value) {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+function setContentSearchPanelActive(active) {
+  const panel = $("writingPanel");
+  if (panel) {
+    panel.classList.toggle("is-search-active", Boolean(active));
+  }
+}
+
+function clearContentSearch() {
+  state.contentSearchSeq += 1;
+  state.contentSearchResults = [];
+  state.contentSearching = false;
+  state.contentSearchMeta = null;
+  state.contentSearchQuery = "";
+  state.contentSearchSemantic = $("contentSearchSemantic").checked;
+  $("contentSearchInput").value = "";
+  $("contentSearchSubmit").disabled = false;
+  $("contentSearchSemantic").disabled = false;
+  $("contentSearchResults").classList.add("hidden");
+  $("contentSearchResults").innerHTML = "";
+  setContentSearchPanelActive(false);
+  updateContentSearchModeUI();
+}
+
 function updateContentSearchModeUI() {
   const checkbox = $("contentSearchSemantic");
   if (!checkbox) return;
@@ -2253,15 +2277,21 @@ function renderContentSearchMeta() {
   if (!meta) return "";
   const applied = Boolean(meta.applied && !meta.fallback);
   const keywords = (meta.keywords || []).filter(Boolean);
+  const cachedChip = meta.cached
+    ? '<span class="search-cache-chip" title="正文和查询未变化，直接复用上次 AI 分析结果">缓存结果</span>'
+    : "";
   const parts = [
     `<div class="search-semantic-summary${applied ? "" : " is-fallback"}">`,
     '<div class="search-semantic-head">',
     `<span class="search-semantic-badge">${applied ? "AI 语义" : "本地回退"}</span>`,
+    '<span class="search-semantic-head-right">',
     `<span class="search-semantic-count">${
       applied
         ? `AI 筛选 ${meta.ranked_count || 0} 条 · 扩展召回 ${meta.expanded_count || 0} 条`
         : `本地命中 ${meta.local_total || 0} 条`
     }</span>`,
+    cachedChip,
+    "</span>",
     "</div>",
   ];
   if (meta.interpretation) {
@@ -2283,6 +2313,10 @@ function renderContentSearchMeta() {
   return parts.join("");
 }
 
+function bindContentSearchClear(panel) {
+  panel.querySelector(".search-clear-btn")?.addEventListener("click", clearContentSearch);
+}
+
 function renderContentSearchResults(query) {
   const panel = $("contentSearchResults");
   if (state.contentSearching) {
@@ -2290,26 +2324,34 @@ function renderContentSearchResults(query) {
       ? '<p class="hint">AI 正在理解查询并重排片段，通常需要几秒…</p>'
       : '<p class="hint">搜索中…</p>';
     panel.classList.remove("hidden");
+    setContentSearchPanelActive(true);
     return;
   }
 
   const meta = state.contentSearchMeta;
-  if (!state.contentSearchResults.length) {
+  const resultCount = state.contentSearchResults.length;
+  const toolbar = `<div class="search-results-toolbar"><span class="search-results-title">搜索结果 · ${resultCount} 条</span><button type="button" class="ghost search-clear-btn">清除搜索</button></div>`;
+  if (!resultCount) {
     if (meta) {
-      panel.innerHTML = `${renderContentSearchMeta()}<p class="hint">${
+      panel.innerHTML = `${toolbar}${renderContentSearchMeta()}<p class="hint">${
         meta.applied
           ? "AI 没有筛出相关片段，可以换个说法再试一次。"
           : "没有找到匹配片段，可以换个关键词再试一次。"
       }</p>`;
     } else {
-      panel.innerHTML = `<p class="hint">没有找到包含“${escapeHtml(query)}”的正文。可以换个关键词，或勾选“AI 语义”用一句话描述想找的内容。</p>`;
+      panel.innerHTML = `${toolbar}<p class="hint">没有找到包含“${escapeHtml(query)}”的正文。可以换个关键词，或勾选“AI 语义”用一句话描述想找的内容。</p>`;
     }
     panel.classList.remove("hidden");
+    setContentSearchPanelActive(true);
+    bindContentSearchClear(panel);
     return;
   }
 
   const semanticKeywords = meta?.applied ? meta.keywords || [] : [];
+  const queryTerms = query.split(/\s+/).map((term) => term.trim()).filter(Boolean);
+  const highlightWords = [...semanticKeywords, query, ...queryTerms];
   panel.innerHTML =
+    toolbar +
     renderContentSearchMeta() +
     state.contentSearchResults
       .map((item) => {
@@ -2329,7 +2371,6 @@ function renderContentSearchResults(query) {
         const expandedKeywords = item.semantic_keywords?.length
           ? `<span class="search-result-reason">命中扩展词：${escapeHtml(item.semantic_keywords.join("、"))}</span>`
           : "";
-        const highlightWords = [...semanticKeywords, query];
         return `
           <button class="search-result-item" data-chapter-id="${item.chapter_id}" type="button">
             <span class="search-result-title">第 ${item.chapter_no} 章 · ${escapeHtml(item.chapter_title)}</span>
@@ -2342,6 +2383,8 @@ function renderContentSearchResults(query) {
       })
       .join("");
   panel.classList.remove("hidden");
+  setContentSearchPanelActive(true);
+  bindContentSearchClear(panel);
 
   panel.querySelectorAll("[data-chapter-id]").forEach((button) => {
     button.addEventListener("click", () => selectChapter(button.dataset.chapterId));
@@ -2354,11 +2397,7 @@ async function searchProjectContent(event) {
 
   const query = $("contentSearchInput").value.trim();
   if (!query) {
-    state.contentSearchSeq += 1;
-    state.contentSearchResults = [];
-    state.contentSearchMeta = null;
-    state.contentSearchQuery = "";
-    $("contentSearchResults").classList.add("hidden");
+    clearContentSearch();
     return;
   }
 
@@ -2399,6 +2438,7 @@ async function searchProjectContent(event) {
     $("contentSearchResults").innerHTML =
       `<p class="hint">搜索失败：${escapeHtml(error.message)}</p>`;
     $("contentSearchResults").classList.remove("hidden");
+    setContentSearchPanelActive(true);
   }
 }
 
