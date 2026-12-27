@@ -1121,6 +1121,33 @@ def build_continuity_bundle(
     ]
     previous_context = "\n\n".join(previous_context_parts) or None
 
+    timeline_anchor_section = ""
+    timeline_anchor_stats: dict[str, Any] = {"included": False, "anchors": 0, "chars": 0}
+    try:
+        from app.services import timeline_anchor_service
+
+        project = session.get(Project, project_id)
+        if project is not None:
+            blueprint_text = _latest_blueprint_text(session, chapter.id)
+            try:
+                blueprint_dict = json.loads(blueprint_text) if blueprint_text else {}
+            except Exception:  # noqa: BLE001
+                blueprint_dict = {}
+            if not isinstance(blueprint_dict, dict):
+                blueprint_dict = {}
+            timeline_anchor_section, timeline_anchor_stats = (
+                timeline_anchor_service.build_timeline_anchor_context(
+                    session,
+                    project,
+                    chapter,
+                    blueprint_dict,
+                    max_chars=min(900, max(360, max_chars // 5)),
+                )
+            )
+    except Exception:  # noqa: BLE001 - 锚点卡失败不能阻断正文生成
+        timeline_anchor_section = ""
+        timeline_anchor_stats = {"included": False, "anchors": 0, "chars": 0}
+
     query_text = "\n".join(
         [
             chapter.title or "",
@@ -1248,6 +1275,7 @@ def build_continuity_bundle(
         400,
         max_chars
         - len(previous_context or "")
+        - len(timeline_anchor_section or "")
         - len(settings_section or "")
         - len(volume_goal_section or "")
         - len(materials_section or "")
@@ -1272,6 +1300,8 @@ def build_continuity_bundle(
     sections: list[str] = []
     if previous_context:
         sections.append(previous_context)
+    if timeline_anchor_section:
+        sections.append(timeline_anchor_section)
     if settings_section:
         sections.append(settings_section)
     if volume_goal_section:
@@ -1298,6 +1328,9 @@ def build_continuity_bundle(
         ),
         "recent_recap_included": recent_recap_count,
         "recent_recap_chars": len(recent_recaps or ""),
+        "timeline_anchor_included": bool(timeline_anchor_stats.get("included")),
+        "timeline_anchors": int(timeline_anchor_stats.get("anchors", 0) or 0),
+        "timeline_anchor_chars": int(timeline_anchor_stats.get("chars", 0) or 0),
         "settings_included": bool(settings_section),
         "settings_chars": len(settings_section),
         "volume_goal_included": bool(volume_goal_section),

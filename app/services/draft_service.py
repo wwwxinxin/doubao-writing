@@ -157,6 +157,8 @@ def save_ai_fix(
     model_name: str | None,
     review_id: str,
     blueprint_version_id: str | None = None,
+    prompt_version: str = FIX_PROMPT_VERSION,
+    fix_mode: str | None = None,
     continuation_job_id: str | None = None,
     continuation_job_type: str | None = None,
     prefix_length: int | None = None,
@@ -165,6 +167,8 @@ def save_ai_fix(
         "review_id": review_id,
         "blueprint_version_id": blueprint_version_id,
     }
+    if fix_mode:
+        metadata["fix_mode"] = fix_mode
     generator = "fix_agent"
     if continuation_job_id:
         generator = "fix_agent_continue"
@@ -179,7 +183,7 @@ def save_ai_fix(
         kind="ai_fixed",
         label_prefix="AI 修复稿",
         generator=generator,
-        prompt_version=FIX_PROMPT_VERSION,
+        prompt_version=prompt_version,
         model_name=model_name,
         metadata=metadata,
     )

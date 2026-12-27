@@ -23,8 +23,8 @@ async def extract_and_persist_chapter_facts(
     session: Session,
     chapter: Chapter,
 ) -> dict[str, Any]:
-    """从章节最新正文提取事实并落库；单章接口和批量任务共用。"""
-    version = review_service.get_latest_content_version(session, chapter.id)
+    """从章节当前生效正文提取事实并落库；单章接口和批量任务共用。"""
+    version = review_service.get_current_content_version(session, chapter)
     content = (version.content_md or "").strip() if version else ""
     if not content:
         raise FactExtractionError("当前章节没有可抽取事实的正文", status_code=400)

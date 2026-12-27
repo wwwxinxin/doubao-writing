@@ -54,6 +54,7 @@ from app.services import (
     auto_fix_service,
     batch_recap_service,
     blueprint_service,
+    chapter_digest_service,
     chapter_merge_service,
     draft_service,
     export_service,
@@ -1236,7 +1237,19 @@ async def review_chapter(
         status="success",
     )
 
-    return review_service.review_to_dict(review)
+    result = review_service.review_to_dict(review)
+    if review.passed:
+        try:
+            result["auto_digest"] = await chapter_digest_service.digest_passed_chapter(
+                session, chapter, reason="manual_review_passed"
+            )
+        except Exception as exc:  # noqa: BLE001 - 自动沉淀失败不影响审稿结果
+            result["auto_digest"] = {
+                "chapter_id": chapter.id,
+                "ok": False,
+                "errors": [str(exc)],
+            }
+    return result
 
 
 @router.post("/{chapter_id}/fix/stream")

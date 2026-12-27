@@ -4162,6 +4162,10 @@ const JOB_EVENT_TEXT = {
   review_start: "开始审稿",
   review: "审稿完成",
   fix_start: "开始修复",
+  fix_targeted_applied: "局部修复完成",
+  fix_fallback: "回退整章修复",
+  digest_start: "开始沉淀前情",
+  digest_done: "前情沉淀完成",
   length_compress_start: "开始压缩篇幅",
   length_compress_done: "篇幅压缩完成",
   fix_saved: "修复版本已保存",
@@ -4192,7 +4196,19 @@ function summarizeJobEvent(event) {
       return data.score ? `${result}（${data.score} 分）` : result;
     }
     case "fix_start":
-      return `第 ${data.fix_round || ""} 轮修复开始`.trim();
+      return `第 ${data.fix_round || ""} 轮修复开始（优先局部定向修复）`;
+    case "fix_targeted_applied":
+      return data.message || `已局部定向修复 ${data.patches_applied || 0} 处，其余段落保持原文`;
+    case "fix_fallback":
+      return data.message || "局部定向修复不可用，已回退为整章修复";
+    case "digest_start":
+      return data.message || "章节通过，正在自动沉淀前情与候选事实";
+    case "digest_done": {
+      const digest = data.auto_digest || {};
+      const recap = digest.recap?.status === "saved" ? "已生成章节回顾" : digest.recap?.status === "skipped" ? "回顾已存在" : "回顾生成失败";
+      const facts = digest.facts?.status === "created" ? `新增 ${digest.facts?.created_count || 0} 条候选事实` : digest.facts?.status === "skipped" ? "已有事实记录" : "事实抽取失败";
+      return `前情沉淀${digest.ok ? "完成" : "部分完成"}：${recap}，${facts}`;
+    }
     case "length_compress_start":
       return `修复稿约 ${data.current_words || 0} 字，超出上限 ${data.overflow_words || 0} 字（上限 ${data.target_max_words || 0} 字），正在自动压缩`;
     case "length_compress_done":
@@ -4830,6 +4846,32 @@ function handleAutoFixStreamEvent(chapterId, editor) {
         "saveStatus",
         `第 ${data.round_no} 轮审稿发现 ${data.actionable_issue_count || 0} 个可自动修复问题，正在生成第 ${data.fix_round} 轮修复稿…`
       );
+    } else if (event === "fix_targeted_applied") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || "已局部定向修复问题片段，未涉及段落保持原文。",
+        "success"
+      );
+    } else if (event === "fix_fallback") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || "局部定向修复不可用，已回退为整章修复。",
+        "warning"
+      );
+    } else if (event === "digest_start") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || "章节已通过，正在自动沉淀前情回顾与候选事实…"
+      );
+    } else if (event === "digest_done") {
+      const digest = data.auto_digest || {};
+      const recap = digest.recap?.status === "saved" ? "已生成回顾" : digest.recap?.status === "skipped" ? "回顾已存在" : "回顾生成失败";
+      const facts = digest.facts?.status === "created" ? `新增 ${digest.facts?.created_count || 0} 条候选事实` : digest.facts?.status === "skipped" ? "已有事实记录" : "事实抽取失败";
+      setInlineStatus(
+        "saveStatus",
+        `前情自动沉淀${digest.ok ? "完成" : "部分完成"}：${recap}，${facts}。`,
+        digest.ok ? "success" : "warning"
+      );
     } else if (event === "fix_skipped") {
       setInlineStatus(
         "saveStatus",
@@ -4858,7 +4900,7 @@ function handleAutoFixStreamEvent(chapterId, editor) {
       clearEditorRecovery(chapterId);
       setInlineStatus(
         "saveStatus",
-        `第 ${data.fix_round} 轮修复稿已保存为 v${data.version_no}，准备复审…`,
+        `第 ${data.fix_round} 轮${data.fix_mode === "targeted" ? "局部定向修复" : "整章修复"}稿已保存为 v${data.version_no}，准备复审…`,
         "success"
       );
       $("versionInfo").textContent =

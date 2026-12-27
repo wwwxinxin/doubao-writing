@@ -37,6 +37,14 @@ PROMPT_SPECS: list[dict[str, str]] = [
         "description": "根据审稿意见与蓝图输出完整修订正文。",
     },
     {
+        "id": "fix_targeted_system",
+        "module": "app.agents.review_agent",
+        "attr": "DEFAULT_TARGETED_FIX_SYSTEM_PROMPT",
+        "label": "正文局部修复",
+        "group": "审稿修复",
+        "description": "只输出片段补丁，仅替换问题句段，其余原文逐字保留；无法局部修复时回退整章修复。",
+    },
+    {
         "id": "length_compress_system",
         "module": "app.agents.review_agent",
         "attr": "DEFAULT_COMPRESS_SYSTEM_PROMPT",

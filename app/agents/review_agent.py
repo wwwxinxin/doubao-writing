@@ -17,20 +17,33 @@ from app.services.review_config_service import (
     render_review_instructions,
 )
 
-REVIEW_PROMPT_VERSION = "review_v3"
-FIX_PROMPT_VERSION = "fix_v4"
+REVIEW_PROMPT_VERSION = "review_v4"
+FIX_PROMPT_VERSION = "fix_v5"
+TARGETED_FIX_PROMPT_VERSION = "fix_targeted_v1"
 COMPRESS_PROMPT_VERSION = "length_compress_v1"
 
 DEFAULT_REVIEW_SYSTEM_PROMPT = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
 只输出 JSON，不要输出 Markdown 代码块或正文改写。
 评分标准：90 分以上可直接进入下一环节；75-89 分建议修复；低于 75 分需要修复。
 只有不存在 blocker/major 问题且总分不低于 80 时，passed 才能为 true。
-如果作者明确要求忽略某个维度，不得输出该维度的问题。"""
+如果作者明确要求忽略某个维度，不得输出该维度的问题。
+时间线与数字核对要求：连续性上下文中的【时间线与数字锚点】是硬参考；正文出现日期、年份、年龄、失踪/相识年数、潮汐时刻与锚点冲突，或同一章内前后数字自相矛盾、章首重复上一章结尾时，应判为 major 并指出原文证据。锚点没有给出的农历/公历/星期换算不要自行臆测为矛盾，但明确自相矛盾的换算仍要指出。"""
 
 DEFAULT_FIX_SYSTEM_PROMPT = """你是小说正文修复引擎。请根据审稿意见和施工蓝图修改当前章节，输出完整修订后的正文。
 不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
 保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。
+修复必须逐项处理审稿报告里的 blocker/major 问题；日期、年份、年龄、失踪/相识年数、潮汐时刻必须与连续性上下文中的【时间线与数字锚点】一致，不得自行换算农历/公历/星期，锚点未给出换算时用模糊表述；不得重写上一章已经发生的事件或在章首重复上一章结尾。
 必须遵守用户消息给出的【篇幅硬约束】和蓝图目标字数区间：修复后不得超出上限，超长时优先压缩重复描写、次要动作与解释性句子，但保留必写事件、关键线索和章末钩子。"""
+
+DEFAULT_TARGETED_FIX_SYSTEM_PROMPT = """你是小说正文局部定向修复引擎。只输出 JSON，不要输出 Markdown 代码块、解释或完整正文。
+任务：根据审查报告，对当前章节做最小必要修改，只替换有问题的片段，其余原文必须逐字保留。
+输出 JSON：{"patches":[{"issue":"对应问题编号或简述","find":"原文中一段精确、连续、唯一的待替换文字","replace":"替换后的文字"}]}
+必须遵守：
+1. find 必须从“待修复正文”中逐字复制连续片段（通常 1-3 句、40-300 字），在原文中只能出现一次；不得使用省略号、改写或概括原文。
+2. replace 只包含同一位置的修改后文字；不要新增与问题无关的情节，不要改变段落顺序，不要输出全文。
+3. 优先逐项处理审查报告中的 blocker/major 问题；日期、年份、年龄、失踪/相识年数、潮汐时刻必须与连续性上下文中的【时间线与数字锚点】一致，不得自行换算农历/公历/星期，锚点未给出换算时用模糊表述；不得在章首重复上一章结尾。
+4. 若某个问题需要重写大量段落或调整结构，不要强行拆补丁；只返回能够安全局部修复的补丁，其余问题交给下一轮复审。
+5. 若没有可安全应用的补丁，返回 {"patches": []}。"""
 
 
 
@@ -153,6 +166,54 @@ L2 卷纲：
 
 请输出完整修订版正文。"""
 
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+    @staticmethod
+    def build_targeted_fix_messages(
+        project: Project,
+        chapter: Chapter,
+        draft: str,
+        blueprint: dict[str, Any],
+        review: dict[str, Any],
+        continuity_context: str = "暂无已确认的跨章事实。",
+    ) -> list[dict[str, str]]:
+        review_config = get_review_config(project)
+        fix_instructions = render_fix_instructions(review_config)
+        system = get_prompt("fix_targeted_system", DEFAULT_TARGETED_FIX_SYSTEM_PROMPT)
+        actual_words = count_text_words(draft)
+        bounds = resolve_word_bounds(blueprint, chapter, project)
+        if bounds:
+            word_low, word_high = bounds
+            length_note = (
+                f"当前正文实测 {actual_words} 字，蓝图目标区间 {word_low}–{word_high} 字；"
+                "局部补丁不得让篇幅明显超出上限。"
+            )
+        else:
+            length_note = f"当前正文实测 {actual_words} 字。"
+
+        user = f"""作品：{project.title}
+章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
+
+连续性上下文：
+{continuity_context}
+
+{fix_instructions}
+
+施工蓝图：
+{json.dumps(blueprint, ensure_ascii=False, indent=2)}
+
+审稿报告：
+{json.dumps(review, ensure_ascii=False, indent=2, default=str)}
+
+{length_note}
+
+待修复正文：
+{draft}
+
+请只输出 JSON 补丁：{{"patches":[{{"issue":"...","find":"...","replace":"..."}}]}}"""
         return [
             {"role": "system", "content": system},
             {"role": "user", "content": user},

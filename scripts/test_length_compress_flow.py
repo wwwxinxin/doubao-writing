@@ -82,6 +82,21 @@ def make_fake_chat(mode: str):
     async def fake_chat(messages, **kwargs):
         system = messages[0]["content"]
         user = messages[-1]["content"]
+        if "局部定向修复" in system:
+            return json.dumps({"patches": []}, ensure_ascii=False), {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+            }
+        if "章节回顾整理器" in system:
+            return "回顾：修复后的章节关键推进。", {
+                "prompt_tokens": 100,
+                "completion_tokens": 40,
+            }
+        if "事实抽取器" in system:
+            return json.dumps({"events": []}, ensure_ascii=False), {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+            }
         if "篇幅压缩" in system or "只压缩下面正文" in user:
             compress_calls["count"] += 1
             if mode == "fail_compress":

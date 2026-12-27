@@ -9,11 +9,17 @@ from sqlmodel import Session
 
 from app.agents.base import count_text_words, resolve_word_bounds
 from app.agents.outline_agent import OutlineAgent, OutlineParseError
-from app.agents.review_agent import COMPRESS_PROMPT_VERSION, FIX_PROMPT_VERSION, ReviewAgent
+from app.agents.review_agent import (
+    COMPRESS_PROMPT_VERSION,
+    FIX_PROMPT_VERSION,
+    TARGETED_FIX_PROMPT_VERSION,
+    ReviewAgent,
+)
 from app.database import engine
 from app.llm.gateway import llm_gateway
 from app.models import Chapter, ChapterVersion, Project
 from app.services import (
+    chapter_digest_service,
     draft_service,
     fact_service,
     generation_control,
@@ -131,6 +137,83 @@ def _restore_best_attempt(
         "reverted_to_score": best_attempt["score"],
         "restored_word_count": chapter.word_count,
     }
+
+
+def _extract_targeted_patches(parsed: Any) -> list[dict[str, str]]:
+    """从模型 JSON 里提取局部补丁，过滤空补丁与明显不安全的超长替换。"""
+    raw_patches: Any = None
+    if isinstance(parsed, dict):
+        raw_patches = parsed.get("patches")
+        if raw_patches is None:
+            raw_patches = parsed.get("edits") or parsed.get("replacements")
+    if not isinstance(raw_patches, list):
+        return []
+    patches: list[dict[str, str]] = []
+    for item in raw_patches:
+        if not isinstance(item, dict):
+            continue
+        find = item.get("find")
+        replace = item.get("replace")
+        if not isinstance(find, str) or not isinstance(replace, str):
+            continue
+        find = find.strip("\n")
+        replace = replace.strip("\n")
+        if len(find.strip()) < 6:
+            continue
+        if find == replace:
+            continue
+        # 定向补丁应当只改局部片段；若一次性给出上千字的“补丁”，交给整章修复兜底更安全。
+        if len(replace) > 1400 or len(find) > 1600:
+            continue
+        patches.append(
+            {
+                "issue": str(item.get("issue") or item.get("reason") or "").strip(),
+                "find": find,
+                "replace": replace,
+            }
+        )
+        if len(patches) >= 12:
+            break
+    return patches
+
+
+def _apply_targeted_patches(
+    draft_text: str, patches: list[dict[str, str]]
+) -> tuple[str | None, list[dict[str, Any]], list[str]]:
+    """精确应用局部补丁：find 必须在当前正文中唯一命中，未命中的补丁跳过并记录原因。"""
+    if not draft_text or not patches:
+        return None, [], ["没有可应用的补丁"]
+    original_words = count_text_words(draft_text)
+    content = draft_text
+    applied: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for index, patch in enumerate(patches, start=1):
+        find = patch["find"]
+        replace = patch["replace"]
+        occurrences = content.count(find)
+        if occurrences != 1:
+            skipped.append(
+                f"补丁 {index} 命中 {occurrences} 次，要求唯一命中"
+            )
+            continue
+        start = content.find(find)
+        content = content[:start] + replace + content[start + len(find) :]
+        applied.append(
+            {
+                "index": index,
+                "issue": patch.get("issue") or "",
+                "find_chars": len(find),
+                "replace_chars": len(replace),
+            }
+        )
+    if not applied:
+        return None, [], skipped or ["没有可应用的补丁"]
+    new_words = count_text_words(content)
+    if new_words < max(120, int(original_words * 0.45)):
+        return None, [], [f"补丁使正文从 {original_words} 字骤减到 {new_words} 字，判定不安全"]
+    if content.strip() == draft_text.strip():
+        return None, [], ["补丁应用后正文没有变化"]
+    return content, applied, skipped
 
 
 class AutoFixLoopError(RuntimeError):
@@ -377,6 +460,30 @@ async def run_auto_fix_loop(
                 }
 
                 if review.passed or not review_data["issues"]:
+                    auto_digest: dict[str, Any] | None = None
+                    if review.passed:
+                        yield "digest_start", {
+                            "chapter_id": chapter_id,
+                            "round_no": review.round_no,
+                            "message": "章节审稿已通过，正在自动沉淀前情回顾与候选事实…",
+                        }
+                        try:
+                            auto_digest = await chapter_digest_service.digest_passed_chapter(
+                                session, chapter, reason="auto_fix_passed"
+                            )
+                        except Exception as exc:  # noqa: BLE001 - 自动沉淀失败不影响通过
+                            auto_digest = {
+                                "chapter_id": chapter_id,
+                                "ok": False,
+                                "errors": [str(exc)],
+                            }
+                        yield "digest_done", {
+                            "chapter_id": chapter_id,
+                            "auto_digest": auto_digest,
+                            "message": "前情回顾与候选事实已自动沉淀。"
+                            if auto_digest.get("ok")
+                            else "自动沉淀前情部分失败，不影响本章通过；可在章节详情中手动补生成。",
+                        }
                     yield "done", {
                         "reason": "passed" if review.passed else "no_actionable_issues",
                         "review": review_data,
@@ -390,6 +497,7 @@ async def run_auto_fix_loop(
                         "needs_attention": False,
                         "persistent_issue_count": 0,
                         "stalled": False,
+                        **({"auto_digest": auto_digest} if auto_digest is not None else {}),
                         **version_payload,
                     }
                     return
@@ -582,6 +690,14 @@ async def run_auto_fix_loop(
                     review=actionable_review_data,
                     continuity_context=fix_continuity_context,
                 )
+                targeted_messages = ReviewAgent.build_targeted_fix_messages(
+                    project=project,
+                    chapter=chapter,
+                    draft=draft_text,
+                    blueprint=blueprint,
+                    review=actionable_review_data,
+                    continuity_context=fix_continuity_context,
+                )
 
                 yield "fix_start", {
                     "chapter_id": chapter_id,
@@ -590,27 +706,140 @@ async def run_auto_fix_loop(
                     "fix_round": fix_count + 1,
                     "actionable_issue_count": len(actionable_issues),
                     "skipped_issue_count": skipped_issue_count,
+                    "fix_mode": "targeted_then_full",
                 }
 
                 if cancel_token is not None:
                     cancel_token.raise_if_cancelled()
 
                 started = time.perf_counter()
-                chunks: list[str] = []
-                async for delta in llm_gateway.chat_stream(
-                    messages,
-                    temperature=0.7,
-                    max_tokens=generation_settings_service.get_main_output_tokens(),
-                ):
+                content = ""
+                used_targeted = False
+                used_messages = messages
+                used_prompt_version = FIX_PROMPT_VERSION
+                applied_patch_count = 0
+                fallback_reason = ""
+
+                # 第一优先级：局部定向修复。只做小范围精确替换，其余原文逐字保留，
+                # 避免整章重写把原本没问题的段落改坏（v0.2.5 的版本回退作为最后保险）。
+                targeted_started = time.perf_counter()
+                targeted_response = ""
+                targeted_usage: dict[str, Any] | None = None
+                targeted_error: str | None = None
+                try:
+                    targeted_response, targeted_usage = await llm_gateway.chat(
+                        targeted_messages,
+                        temperature=0.35,
+                        max_tokens=min(
+                            8000, generation_settings_service.get_main_output_tokens()
+                        ),
+                        json_mode=True,
+                    )
+                except generation_control.GenerationCancelled:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 定向修复失败时回退整章修复
+                    targeted_error = str(exc)
+                targeted_latency_ms = int((time.perf_counter() - targeted_started) * 1000)
+
+                if targeted_error is None:
+                    try:
+                        parsed_patches = OutlineAgent.parse_json(targeted_response)
+                        patches = _extract_targeted_patches(parsed_patches)
+                        patched_content, applied_patches, skipped_patches = (
+                            _apply_targeted_patches(draft_text, patches)
+                        )
+                    except (OutlineParseError, ValueError, TypeError) as exc:
+                        patched_content, applied_patches, skipped_patches = (
+                            None,
+                            [],
+                            [f"补丁 JSON 解析失败：{exc}"],
+                        )
+                    trace_status = "success" if patched_content else "parse_error"
+                    record_model_trace(
+                        project_id=project_id,
+                        chapter_id=chapter_id,
+                        agent_name="fix_agent",
+                        prompt_version=TARGETED_FIX_PROMPT_VERSION,
+                        messages=targeted_messages,
+                        response_content=targeted_response or "",
+                        usage=targeted_usage or {},
+                        latency_ms=targeted_latency_ms,
+                        status=trace_status,
+                        error_message=None if patched_content else "；".join(skipped_patches),
+                    )
+                    if patched_content:
+                        content = patched_content
+                        used_targeted = True
+                        used_messages = targeted_messages
+                        used_prompt_version = TARGETED_FIX_PROMPT_VERSION
+                        applied_patch_count = len(applied_patches)
+                    else:
+                        fallback_reason = "；".join(skipped_patches) or "没有可安全应用的局部补丁"
+                else:
+                    fallback_reason = f"局部修复调用失败：{targeted_error}"
+                    record_model_trace(
+                        project_id=project_id,
+                        chapter_id=chapter_id,
+                        agent_name="fix_agent",
+                        prompt_version=TARGETED_FIX_PROMPT_VERSION,
+                        messages=targeted_messages,
+                        latency_ms=targeted_latency_ms,
+                        status="failed",
+                        error_message=targeted_error,
+                    )
+
+                if used_targeted:
                     if cancel_token is not None:
                         cancel_token.raise_if_cancelled()
-                    chunks.append(delta)
-                    yield "delta", {"text": delta}
+                    yield "fix_targeted_applied", {
+                        "chapter_id": chapter_id,
+                        "review_id": review.id,
+                        "round_no": review.round_no,
+                        "fix_round": fix_count + 1,
+                        "fix_mode": "targeted",
+                        "patches_applied": applied_patch_count,
+                        "message": f"已局部定向修复 {applied_patch_count} 处，未涉及段落保持原文。",
+                    }
+                    # 前端沿用 delta 流式缓冲展示修复结果；局部补丁已在服务端应用完成，
+                    # 这里按块发送最终文本，让用户看到完整修复稿而不必再等整章模型输出。
+                    for index in range(0, len(content), 360):
+                        yield "delta", {"text": content[index : index + 360]}
+                else:
+                    yield "fix_fallback", {
+                        "chapter_id": chapter_id,
+                        "review_id": review.id,
+                        "round_no": review.round_no,
+                        "fix_round": fix_count + 1,
+                        "fix_mode": "full_rewrite",
+                        "reason": fallback_reason[:300],
+                        "message": "局部定向修复不可用，回退为整章修复。",
+                    }
+                    used_messages = messages
+                    used_prompt_version = FIX_PROMPT_VERSION
+                    full_started = time.perf_counter()
+                    chunks: list[str] = []
+                    async for delta in llm_gateway.chat_stream(
+                        messages,
+                        temperature=0.7,
+                        max_tokens=generation_settings_service.get_main_output_tokens(),
+                    ):
+                        if cancel_token is not None:
+                            cancel_token.raise_if_cancelled()
+                        chunks.append(delta)
+                        yield "delta", {"text": delta}
+
+                    if cancel_token is not None:
+                        cancel_token.raise_if_cancelled()
+
+                    content = "".join(chunks).strip()
+                    if not content:
+                        raise AutoFixLoopError("模型未返回有效修复稿")
+                    started = full_started
 
                 if cancel_token is not None:
                     cancel_token.raise_if_cancelled()
 
-                content = "".join(chunks).strip()
+                content = content.strip()
                 if not content:
                     raise AutoFixLoopError("模型未返回有效修复稿")
                 generated_content = content
@@ -875,21 +1104,25 @@ async def run_auto_fix_loop(
                     model_name=llm_gateway.model,
                     review_id=review.id,
                     blueprint_version_id=blueprint_version_id,
+                    prompt_version=used_prompt_version,
+                    fix_mode="targeted" if used_targeted else "full_rewrite",
                 )
                 review.fix_version_id = version.id
                 session.add(review)
                 session.commit()
 
-                record_model_trace(
-                    project_id=project_id,
-                    chapter_id=chapter_id,
-                    agent_name="fix_agent",
-                    prompt_version=FIX_PROMPT_VERSION,
-                    messages=messages,
-                    response_content=generated_content,
-                    latency_ms=int((time.perf_counter() - started) * 1000),
-                    status="success",
-                )
+                # 定向修复的模型调用已在应用补丁时写入 Trace，这里只补写整章回退的保存 Trace。
+                if not used_targeted:
+                    record_model_trace(
+                        project_id=project_id,
+                        chapter_id=chapter_id,
+                        agent_name="fix_agent",
+                        prompt_version=used_prompt_version,
+                        messages=used_messages,
+                        response_content=generated_content,
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="success",
+                    )
 
                 fix_count += 1
                 yield "fix_saved", {
@@ -900,6 +1133,8 @@ async def run_auto_fix_loop(
                     "version_no": version.version_no,
                     "word_count": chapter.word_count,
                     "length_compressed": content != generated_content,
+                    "fix_mode": "targeted" if used_targeted else "full_rewrite",
+                    "patches_applied": applied_patch_count,
                 }
 
             raise AutoFixLoopError("自动修复循环异常结束")

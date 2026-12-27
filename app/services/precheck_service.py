@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from app.agents.base import blueprint_word_bounds, count_text_words
 from app.models import Chapter, Project
-from app.services import fact_service, generation_settings_service
+from app.services import fact_service, generation_settings_service, timeline_anchor_service
 
 SEVERITY_ORDER = {"blocker": 0, "major": 1, "minor": 2}
 
@@ -639,6 +639,10 @@ def run_prechecks(
     issues.extend(word_issues)
     length_issues, length_stats = _check_length(draft, blueprint_dict)
     issues.extend(length_issues)
+    timeline_issues, timeline_stats = timeline_anchor_service.run_timeline_prechecks(
+        session, project, chapter, draft, blueprint_dict
+    )
+    issues.extend(timeline_issues)
 
     # 同一 code 去重，保持严重度更高者在前。
     deduped: dict[str, dict[str, str]] = {}
@@ -661,5 +665,6 @@ def run_prechecks(
             "foreshadow": foreshadow_stats,
             "word_hits": word_stats,
             "length": length_stats,
+            "timeline": timeline_stats,
         },
     }
