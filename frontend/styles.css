@@ -5728,3 +5728,726 @@ button.ov-todo-item:hover {
     flex: 1;
   }
 }
+
+/* ==========================================================================
+   写作统计 / 每日字数目标
+   ========================================================================== */
+
+.writing-stats-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.writing-stats-panel > * {
+  flex-shrink: 0;
+}
+
+.writing-stats-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.writing-stats-toolbar h3 {
+  margin: 2px 0 4px;
+  font-size: 20px;
+  letter-spacing: 0.01em;
+}
+
+.writing-stats-toolbar .hint {
+  margin: 0;
+  font-size: 12px;
+  max-width: 720px;
+  line-height: 1.55;
+}
+
+.writing-stats-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.writing-stats-toolbar-actions #refreshWritingStatsBtn {
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.writing-range-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.writing-range-tabs .chip {
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+  padding: 4px 11px;
+  font-size: 12px;
+  color: var(--muted);
+  box-shadow: none;
+}
+
+.writing-range-tabs .chip:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.writing-range-tabs .chip.active {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(31, 29, 25, 0.1);
+}
+
+.writing-notice {
+  padding: 9px 14px;
+  border: 1px solid var(--success-border);
+  border-radius: var(--radius-sm);
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.writing-notice.error {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.writing-loading {
+  padding: 28px 20px;
+  text-align: center;
+}
+
+.writing-loading .hint {
+  margin: 0;
+}
+
+.writing-stats-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.writing-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.writing-stat-card.met {
+  border-color: var(--success-border);
+  background: linear-gradient(180deg, var(--surface) 0%, var(--success-bg) 100%);
+}
+
+.writing-stat-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.writing-stat-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.writing-stat-value-row strong {
+  color: var(--text);
+  font-size: 24px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.writing-stat-card.met .writing-stat-value-row strong {
+  color: var(--success);
+}
+
+.writing-stat-value-row > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.writing-stat-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.writing-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.writing-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.writing-stat-card.met .writing-progress-track {
+  background: rgba(46, 125, 82, 0.14);
+}
+
+.writing-stat-card.met .writing-progress-track > span {
+  background: var(--success);
+}
+
+.writing-stats-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.writing-goal-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+}
+
+.writing-goal-copy {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.writing-goal-copy h4,
+.writing-card-head h4 {
+  margin: 2px 0 3px;
+  font-size: 15px;
+  letter-spacing: 0.01em;
+}
+
+.writing-goal-copy .hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  max-width: 640px;
+}
+
+.writing-goal-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.writing-goal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.writing-goal-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.writing-goal-input-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(156, 61, 38, 0.12);
+}
+
+.writing-goal-input-wrap input {
+  width: 108px;
+  margin: 0;
+  padding: 7px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.writing-goal-input-wrap input:focus {
+  border: none;
+  box-shadow: none;
+}
+
+.writing-goal-input-wrap > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.writing-goal-form > button {
+  padding: 8px 16px;
+  font-size: 13px;
+}
+
+.writing-goal-presets {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+}
+
+.writing-goal-presets .hint {
+  font-size: 11px;
+  margin-right: 2px;
+}
+
+.writing-goal-presets .chip {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.writing-chart-card,
+.writing-days-card {
+  padding: 16px 20px;
+}
+
+.writing-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.writing-card-head h4 {
+  margin: 0 0 3px;
+}
+
+.writing-card-head .hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.writing-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.writing-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.writing-legend-bar {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.writing-legend-bar.met {
+  background: var(--accent);
+}
+
+.writing-legend-bar.partial {
+  background: #d8b3a7;
+}
+
+.writing-legend-line {
+  display: inline-block;
+  width: 16px;
+  border-top: 1.5px dashed var(--accent);
+}
+
+.writing-chart {
+  min-height: 190px;
+}
+
+.writing-chart-plot {
+  position: relative;
+  height: 210px;
+  margin-top: 4px;
+  padding: 0 10px;
+}
+
+.writing-chart-grid {
+  position: absolute;
+  inset: 0 10px;
+  pointer-events: none;
+}
+
+.writing-chart-grid span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed rgba(210, 202, 184, 0.55);
+}
+
+.writing-chart-grid span.at-zero {
+  border-top: none;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.writing-chart-target {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  z-index: 2;
+  border-top: 1.5px dashed rgba(156, 61, 38, 0.62);
+  pointer-events: none;
+}
+
+.writing-chart-target > span {
+  position: absolute;
+  top: -19px;
+  right: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.writing-chart-bars {
+  position: absolute;
+  inset: 0 10px;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.writing-chart-bars.dense {
+  gap: 2px;
+}
+
+.writing-bar-col {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.writing-bar {
+  display: block;
+  width: 100%;
+  max-width: 28px;
+  border-radius: 4px 4px 2px 2px;
+  background: var(--accent);
+  transition: height 0.25s ease, filter 0.15s ease;
+}
+
+.writing-chart-bars.dense .writing-bar {
+  max-width: 14px;
+  border-radius: 2px 2px 1px 1px;
+}
+
+.writing-bar.partial {
+  background: #d8b3a7;
+}
+
+.writing-bar.zero {
+  height: 2px !important;
+  background: var(--border-strong);
+  border-radius: 2px;
+  opacity: 0.55;
+}
+
+.writing-bar-col.today .writing-bar:not(.zero) {
+  box-shadow: 0 0 0 2px rgba(156, 61, 38, 0.14);
+}
+
+.writing-bar-col:hover .writing-bar:not(.zero) {
+  filter: brightness(1.08);
+}
+
+.writing-chart-axis {
+  position: relative;
+  height: 18px;
+  margin: 7px 10px 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.writing-chart-axis span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.writing-chart-axis span.edge-start {
+  transform: translateX(0);
+}
+
+.writing-chart-axis span.edge-end {
+  transform: translateX(-100%);
+}
+
+.writing-chart-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 190px;
+  padding: 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  text-align: center;
+}
+
+.writing-chart-empty strong {
+  font-size: 14px;
+}
+
+.writing-chart-empty .hint {
+  margin: 0;
+  font-size: 12px;
+  max-width: 440px;
+}
+
+.writing-chart-empty button {
+  margin-top: 4px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.writing-days-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.writing-day-row {
+  display: grid;
+  grid-template-columns: minmax(84px, 104px) minmax(96px, 124px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.writing-day-row.today {
+  border-color: var(--accent-border);
+  background: #fffaf6;
+}
+
+.writing-day-date {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.writing-day-date strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.writing-day-date span {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.writing-day-words {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.writing-day-words strong {
+  font-size: 15px;
+}
+
+.writing-day-words span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.writing-day-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.writing-day-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.writing-day-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.writing-day-bar.met > span {
+  background: var(--success);
+}
+
+.writing-day-status {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.writing-day-status.met {
+  color: var(--success);
+}
+
+.writing-day-status.miss {
+  color: var(--warn);
+}
+
+.writing-day-meta {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.writing-days-empty {
+  padding: 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .writing-stats-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .writing-stats-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .writing-stats-toolbar-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .writing-goal-card {
+    align-items: flex-start;
+  }
+
+  .writing-goal-form {
+    width: 100%;
+  }
+
+  .writing-goal-field {
+    flex: 1 1 150px;
+  }
+
+  .writing-goal-input-wrap input {
+    width: 100%;
+  }
+
+  .writing-goal-presets {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .writing-day-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+  }
+
+  .writing-day-date {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .writing-day-words {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .writing-day-meta {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    white-space: normal;
+    max-width: 130px;
+  }
+
+  .writing-day-progress {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+}
+
+@media (max-width: 560px) {
+  .writing-stats-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .writing-goal-form > button {
+    flex: 1;
+  }
+}

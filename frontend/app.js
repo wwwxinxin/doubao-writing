@@ -70,6 +70,12 @@ const state = {
   consistencySearch: "",
   consistencyNotice: "",
   consistencyDismissKey: "",
+  writingStats: null,
+  writingStatsDays: 30,
+  writingStatsNotice: "",
+  writingStatsNoticeType: "success",
+  writingStatsRequestToken: 0,
+  writingGoalSaving: false,
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -708,6 +714,7 @@ function switchTab(tab) {
   $("tabCharacters").classList.toggle("active", tab === "characters");
   $("tabForeshadows").classList.toggle("active", tab === "foreshadows");
   $("tabConsistency").classList.toggle("active", tab === "consistency");
+  $("tabWritingStats").classList.toggle("active", tab === "writingStats");
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
@@ -716,6 +723,7 @@ function switchTab(tab) {
   $("charactersPanel").classList.toggle("hidden", tab !== "characters");
   $("foreshadowsPanel").classList.toggle("hidden", tab !== "foreshadows");
   $("consistencyPanel").classList.toggle("hidden", tab !== "consistency");
+  $("writingStatsPanel").classList.toggle("hidden", tab !== "writingStats");
   $("outlinePanel").classList.toggle("hidden", tab !== "outline");
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
 }
@@ -737,6 +745,8 @@ async function switchProjectTab(tab) {
     await loadForeshadowTracker();
   } else if (tab === "consistency") {
     await loadConsistency();
+  } else if (tab === "writingStats") {
+    await loadWritingStats();
   }
 }
 
@@ -1111,6 +1121,12 @@ async function selectProject(projectId) {
   state.consistencySearch = "";
   state.consistencyNotice = "";
   state.consistencyDismissKey = "";
+  state.writingStats = null;
+  state.writingStatsDays = 30;
+  state.writingStatsNotice = "";
+  state.writingStatsNoticeType = "success";
+  state.writingStatsRequestToken += 1;
+  state.writingGoalSaving = false;
   closeSettingEntryModal();
   closeRelationshipModal();
   closeSettingsContextModal();
@@ -1125,6 +1141,8 @@ async function selectProject(projectId) {
   if (foreshadowSearch) foreshadowSearch.value = "";
   const consistencySearch = document.getElementById("consistencySearchInput");
   if (consistencySearch) consistencySearch.value = "";
+  const writingGoalInput = document.getElementById("writingGoalInput");
+  if (writingGoalInput) writingGoalInput.value = "";
   state.reverseAnalysisReportId = "";
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisTitle = "";
@@ -5332,6 +5350,11 @@ function renderModelTraces() {
     .join("");
 }
 
+function formatStatNumber(value) {
+  const number = Number(value || 0);
+  return Number.isFinite(number) ? number.toLocaleString("zh-CN") : "0";
+}
+
 function formatWordNumber(value) {
   const number = Number(value || 0);
   if (number >= 10000) {
@@ -5443,6 +5466,10 @@ function renderProjectOverview() {
 
   const continuity = data.continuity || {};
   const staleForeshadow = continuity.stale_foreshadow_count || 0;
+  const writingOverview = data.writing || {};
+  const writingGoal = Number(writingOverview.daily_word_goal || 2000);
+  const writingTodayWords = Number(writingOverview.today_words || 0);
+  const writingGoalMet = Boolean(writingOverview.goal_met_today);
   const statCards = [
     {
       label: "全书目标字数",
@@ -5457,6 +5484,14 @@ function renderProjectOverview() {
       value: `${formatWordNumber(stats.total_words)} 字`,
       hint: stats.target_words ? `完成 ${percent}%` : "暂无进度百分比",
       action: "structure",
+    },
+    {
+      label: "今日码字",
+      value: `${formatStatNumber(writingTodayWords)} 字`,
+      hint: writingGoalMet
+        ? `已达标 · 每日目标 ${formatStatNumber(writingGoal)} 字`
+        : `目标 ${formatStatNumber(writingGoal)} 字 · 还差 ${formatStatNumber(writingOverview.remaining_today || 0)} 字`,
+      action: "writingStats",
     },
     {
       label: "章节",
@@ -5618,7 +5653,9 @@ function renderOverviewTodos(data) {
                 ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">打开角色状态</button>`
                 : todo.key === "consistency"
                   ? `<button class="ghost ov-todo-open" type="button" data-overview-open="consistency">打开一致性检查</button>`
-                  : todo.key === "character_states_setup"
+                  : todo.key === "daily_goal"
+                    ? `<button class="ghost ov-todo-open" type="button" data-overview-open="writingStats">打开写作统计</button>`
+                    : todo.key === "character_states_setup"
                     ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">去记录角色状态</button>`
                     : "";
       return `
@@ -5708,6 +5745,8 @@ function handleOverviewClick(event) {
       void switchProjectTab("characters");
     } else if (openButton.dataset.overviewOpen === "consistency") {
       void switchProjectTab("consistency");
+    } else if (openButton.dataset.overviewOpen === "writingStats") {
+      void switchProjectTab("writingStats");
     }
     return;
   }
@@ -5721,6 +5760,7 @@ function handleOverviewClick(event) {
     else if (action === "characters") void switchProjectTab("characters");
     else if (action === "foreshadows") void switchProjectTab("foreshadows");
     else if (action === "consistency") void switchProjectTab("consistency");
+    else if (action === "writingStats") void switchProjectTab("writingStats");
     else if (action === "continuity") {
       const firstChapter = state.chapters[0];
       if (firstChapter) {
@@ -8205,6 +8245,373 @@ function closeSettingsContextModal() {
   $("settingsContextModal").classList.add("hidden");
 }
 
+/* ---------- 写作统计 / 每日字数目标 ---------- */
+
+function showWritingStatsNotice(message, type = "success") {
+  const notice = $("writingStatsNotice");
+  if (!notice) return;
+  if (!message) {
+    notice.textContent = "";
+    notice.classList.add("hidden");
+    notice.classList.remove("error");
+    return;
+  }
+  notice.textContent = message;
+  notice.classList.remove("hidden");
+  notice.classList.toggle("error", type === "error");
+}
+
+function updateWritingStatsRangeUI() {
+  const current = Number(state.writingStatsDays) === 7 ? 7 : 30;
+  document.querySelectorAll("[data-writing-range]").forEach((button) => {
+    button.classList.toggle("active", Number(button.dataset.writingRange) === current);
+  });
+}
+
+function updateWritingGoalPresetState() {
+  const input = $("writingGoalInput");
+  if (!input) return;
+  const raw = input.value.trim();
+  document.querySelectorAll("[data-writing-goal-preset]").forEach((button) => {
+    button.classList.toggle(
+      "active",
+      raw !== "" && button.dataset.writingGoalPreset === String(Number(raw))
+    );
+  });
+}
+
+async function loadWritingStats(options = {}) {
+  if (!state.currentProject) return;
+  const projectId = state.currentProject.id;
+  const days = Number(state.writingStatsDays) === 7 ? 7 : 30;
+  state.writingStatsRequestToken = (state.writingStatsRequestToken || 0) + 1;
+  const token = state.writingStatsRequestToken;
+  const hasData = Boolean(state.writingStats && state.writingStats.project_id === projectId);
+
+  if (options.notice !== undefined) {
+    state.writingStatsNotice = options.notice || "";
+    state.writingStatsNoticeType = options.noticeType || "success";
+  } else if (!options.keepNotice) {
+    state.writingStatsNotice = "";
+    state.writingStatsNoticeType = "success";
+  }
+  showWritingStatsNotice(
+    state.writingStatsNotice,
+    state.writingStatsNoticeType || "success"
+  );
+
+  if (!hasData) {
+    $("writingStatsLoading").classList.remove("hidden");
+    $("writingStatsContent").classList.add("hidden");
+    $("writingStatsCards").innerHTML = "";
+  }
+  try {
+    const data = await request(`/api/projects/${projectId}/writing-stats?days=${days}`);
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    if (Number(state.writingStatsDays) !== days) return;
+    if (state.writingStatsRequestToken !== token) return;
+    state.writingStats = data;
+    $("writingStatsLoading").classList.add("hidden");
+    renderWritingStats();
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    if (state.writingStatsRequestToken !== token) return;
+    $("writingStatsLoading").classList.add("hidden");
+    if (!state.writingStats) $("writingStatsContent").classList.add("hidden");
+    state.writingStatsNotice = error.message || "写作统计加载失败，请稍后重试。";
+    state.writingStatsNoticeType = "error";
+    showWritingStatsNotice(state.writingStatsNotice, "error");
+  }
+}
+
+function setWritingStatsRange(days) {
+  const next = Number(days) === 7 ? 7 : 30;
+  if (state.writingStatsDays === next) return;
+  state.writingStatsDays = next;
+  updateWritingStatsRangeUI();
+  void loadWritingStats();
+}
+
+function renderWritingStats() {
+  const data = state.writingStats;
+  if (!data) return;
+  const goal = Number(data.daily_word_goal || 2000);
+  const todayWords = Number(data.today_words || 0);
+  const goalMet = Boolean(data.goal_met_today);
+  $("writingStatsSummaryText").textContent = goalMet
+    ? `今天已写 ${formatStatNumber(todayWords)} 字 / 每日目标 ${formatStatNumber(goal)} 字，已达标。按每次保存/生成正文相对上一版的字数增量统计，删减不计负，稿件导入不计入。`
+    : `今天已写 ${formatStatNumber(todayWords)} 字 / 每日目标 ${formatStatNumber(goal)} 字，还差 ${formatStatNumber(data.remaining_today || 0)} 字。按每次保存/生成正文相对上一版的字数增量统计，删减不计负，稿件导入不计入。`;
+  updateWritingStatsRangeUI();
+  renderWritingStatsCards(data);
+  renderWritingGoal(data);
+  renderWritingChart(data);
+  renderWritingDays(data);
+  $("writingStatsLoading").classList.add("hidden");
+  $("writingStatsContent").classList.remove("hidden");
+}
+
+function renderWritingStatsCards(data) {
+  const goal = Number(data.daily_word_goal || 2000);
+  const todayWords = Number(data.today_words || 0);
+  const remaining = Number(data.remaining_today || 0);
+  const progress = Math.max(0, Math.min(100, Number(data.progress_percent || 0)));
+  const goalMet = Boolean(data.goal_met_today);
+  const excess = Math.max(0, todayWords - goal);
+  const streakDays = Number(data.streak_days || 0);
+  const rangeDays = Number(data.range_days || state.writingStatsDays || 30);
+  let streakHint = `今天写满 ${formatStatNumber(goal)} 字就能开启连续达标`;
+  if (goalMet) {
+    streakHint = `今天已达标，连续第 ${streakDays} 天`;
+  } else if (streakDays > 0) {
+    streakHint = `昨天达标；今天还差 ${formatStatNumber(remaining)} 字就能续上`;
+  }
+  const cards = [
+    {
+      className: goalMet ? "met" : "",
+      label: "今日码字",
+      value: formatStatNumber(todayWords),
+      unit: "字",
+      hint: goalMet
+        ? excess > 0
+          ? `已达标 · 超过目标 ${formatStatNumber(excess)} 字`
+          : "已达标 · 刚好完成今日目标"
+        : `目标 ${formatStatNumber(goal)} 字 · 还差 ${formatStatNumber(remaining)} 字`,
+      progress,
+    },
+    {
+      className: streakDays > 0 ? "met" : "",
+      label: "连续达标",
+      value: formatStatNumber(streakDays),
+      unit: "天",
+      hint: streakHint,
+    },
+    {
+      className: "",
+      label: `近 ${rangeDays} 天累计`,
+      value: formatStatNumber(data.range_total_words || 0),
+      unit: "字",
+      hint: `日均 ${formatStatNumber(data.range_average_words || 0)} 字 · 达标 ${data.range_met_days || 0} 天`,
+    },
+    {
+      className: "",
+      label: "写作天数",
+      value: `${data.range_active_days || 0} / ${rangeDays}`,
+      unit: "天",
+      hint: `保存/生成 ${formatStatNumber(data.range_versions || 0)} 个版本 · 涉及 ${data.range_chapters || 0} 章 · 连续写作 ${data.writing_streak_days || 0} 天`,
+    },
+  ];
+  $("writingStatsCards").innerHTML = cards
+    .map(
+      (card) => `
+      <div class="writing-stat-card ${card.className}">
+        <span class="writing-stat-label">${escapeHtml(card.label)}</span>
+        <div class="writing-stat-value-row">
+          <strong>${escapeHtml(card.value)}</strong><span>${escapeHtml(card.unit)}</span>
+        </div>
+        ${
+          typeof card.progress === "number"
+            ? `<div class="writing-progress-track"><span style="width:${card.progress}%"></span></div>`
+            : ""
+        }
+        <span class="writing-stat-hint">${escapeHtml(card.hint)}</span>
+      </div>`
+    )
+    .join("");
+}
+
+function renderWritingGoal(data) {
+  const goal = Number(data.daily_word_goal || 2000);
+  const input = $("writingGoalInput");
+  if (input && (document.activeElement !== input || !input.value.trim())) {
+    input.value = String(goal);
+  }
+  $("writingGoalHint").textContent = data.goal_customized
+    ? `当前自定义目标：每天 ${formatStatNumber(goal)} 字。可以随时改成更轻或更有挑战的节奏。`
+    : `当前使用默认目标：每天 ${formatStatNumber(goal)} 字。保存后按你的目标计算今日进度和连续达标天数。`;
+  updateWritingGoalPresetState();
+}
+
+function renderWritingChart(data) {
+  const days = data.days || [];
+  const goal = Number(data.daily_word_goal || 2000);
+  const rangeDays = Number(data.range_days || days.length || 30);
+  const total = Number(data.range_total_words || 0);
+  const activeDays = Number(data.range_active_days || 0);
+  const maxDayWords = days.reduce((max, day) => Math.max(max, Number(day.words || 0)), 0);
+  $("writingChartSubtitle").textContent =
+    total > 0
+      ? `近 ${rangeDays} 天累计 ${formatStatNumber(total)} 字，有 ${activeDays} 天动笔，最高一天 ${formatStatNumber(maxDayWords)} 字。`
+      : `近 ${rangeDays} 天还没有码字记录。`;
+
+  if (!days.some((day) => Number(day.words || 0) > 0)) {
+    $("writingChart").innerHTML = `
+      <div class="writing-chart-empty">
+        <strong>还没有每日写作记录</strong>
+        <p class="hint">写完并保存第一章，或者用 AI 生成一次正文，这里就会按天统计字数、达标情况和趋势。</p>
+        <button class="ghost" type="button" data-writing-go-start>去章节写作</button>
+      </div>`;
+    return;
+  }
+
+  const maxWords = Math.max(goal, maxDayWords);
+  const scaleMax = Math.max(100, goal * 1.2, maxWords * 1.1);
+  const goalPercent = Math.max(0, Math.min(94, (goal / scaleMax) * 100));
+  const dense = rangeDays > 14;
+  const bars = days
+    .map((day) => {
+      const words = Number(day.words || 0);
+      const height = words > 0 ? Math.max(2.5, Math.min(100, (words / scaleMax) * 100)) : 0;
+      const barClass = words <= 0 ? "zero" : day.goal_met ? "met" : "partial";
+      const tip =
+        `${day.date} ${day.weekday || ""}${day.is_today ? "（今天）" : ""}：${formatStatNumber(words)} 字` +
+        (words <= 0
+          ? " · 没写"
+          : day.goal_met
+            ? " · 已达标"
+            : ` · 未达标（差 ${formatStatNumber(Math.max(0, goal - words))} 字）`);
+      return `<div class="writing-bar-col${day.is_today ? " today" : ""}" title="${escapeHtml(tip)}" data-writing-bar-date="${escapeHtml(day.date)}">
+        <span class="writing-bar ${barClass}" style="height:${height.toFixed(2)}%"></span>
+      </div>`;
+    })
+    .join("");
+
+  const labelIndexes = new Set();
+  const labelStep = dense ? 5 : 1;
+  for (let index = 0; index < days.length; index += labelStep) labelIndexes.add(index);
+  if (days.length) labelIndexes.add(days.length - 1);
+  const axisLabels = days
+    .map((day, index) => {
+      if (!labelIndexes.has(index)) return "";
+      const dateObj = new Date(`${day.date}T00:00:00`);
+      const label = day.is_today
+        ? "今天"
+        : Number.isNaN(dateObj.getTime())
+          ? day.date
+          : `${dateObj.getMonth() + 1}/${dateObj.getDate()}`;
+      const left = ((index + 0.5) / days.length) * 100;
+      const edge =
+        index === 0 ? "edge-start" : index === days.length - 1 ? "edge-end" : "";
+      return `<span class="${edge}" style="left:${left.toFixed(2)}%">${escapeHtml(label)}</span>`;
+    })
+    .join("");
+
+  $("writingChart").innerHTML = `
+    <div class="writing-chart-plot">
+      <div class="writing-chart-grid" aria-hidden="true">
+        <span class="at-zero" style="bottom:0%"></span>
+        <span style="bottom:25%"></span>
+        <span style="bottom:50%"></span>
+        <span style="bottom:75%"></span>
+        <span style="bottom:100%"></span>
+      </div>
+      <div class="writing-chart-target" style="bottom:${goalPercent.toFixed(2)}%"><span>目标 ${escapeHtml(formatStatNumber(goal))}</span></div>
+      <div class="writing-chart-bars${dense ? " dense" : ""}">${bars}</div>
+    </div>
+    <div class="writing-chart-axis">${axisLabels}</div>`;
+}
+
+function renderWritingDays(data) {
+  const days = data.days || [];
+  const goal = Number(data.daily_word_goal || 2000);
+  const rangeDays = Number(data.range_days || 30);
+  const activeDays = days.filter((day) => Number(day.words || 0) > 0).length;
+  $("writingDaysSubtitle").textContent =
+    activeDays > 0
+      ? `近 ${rangeDays} 天有 ${activeDays} 天动笔；只列出今天和有记录的日子，完整趋势看上方柱状图。`
+      : `近 ${rangeDays} 天还没有每日记录。`;
+  const visibleDays = days
+    .filter((day) => day.is_today || Number(day.words || 0) > 0)
+    .slice()
+    .reverse();
+  if (!visibleDays.length) {
+    $("writingDaysList").innerHTML =
+      '<div class="writing-days-empty">今天还没有码字记录。写作并保存正文后，这里会列出每日字数、达标情况和保存版本数。</div>';
+    return;
+  }
+  const maxRows = 14;
+  const shown = visibleDays.slice(0, maxRows);
+  const rows = shown
+    .map((day) => {
+      const words = Number(day.words || 0);
+      const goalMet = Boolean(day.goal_met) && words > 0;
+      const progress = Math.max(
+        0,
+        Math.min(100, goal > 0 ? Math.round((words / goal) * 100) : 0)
+      );
+      let statusText = day.is_today ? "今天还没动笔" : "没写";
+      let statusClass = "";
+      if (goalMet) {
+        statusText = "已达标";
+        statusClass = "met";
+      } else if (words > 0) {
+        statusText = `还差 ${formatStatNumber(Math.max(0, goal - words))} 字`;
+        statusClass = "miss";
+      }
+      const dateObj = new Date(`${day.date}T00:00:00`);
+      const dateLabel = Number.isNaN(dateObj.getTime())
+        ? day.date
+        : `${dateObj.getMonth() + 1}/${dateObj.getDate()}`;
+      const meta =
+        words > 0
+          ? `${day.versions || 0} 次保存 · ${day.chapters || 0} 章`
+          : "暂无版本";
+      return `<div class="writing-day-row${day.is_today ? " today" : ""}" data-writing-day-row="${escapeHtml(day.date)}">
+        <div class="writing-day-date"><strong>${escapeHtml(dateLabel)}</strong><span>${escapeHtml(day.weekday || "")}${day.is_today ? " · 今天" : ""}</span></div>
+        <div class="writing-day-words"><strong>${escapeHtml(formatStatNumber(words))}</strong><span>字</span></div>
+        <div class="writing-day-progress">
+          <span class="writing-day-bar${goalMet ? " met" : ""}"><span style="width:${progress}%"></span></span>
+          <span class="writing-day-status ${statusClass}">${escapeHtml(statusText)}</span>
+        </div>
+        <div class="writing-day-meta">${escapeHtml(meta)}</div>
+      </div>`;
+    })
+    .join("");
+  const extraHint =
+    visibleDays.length > maxRows
+      ? `<div class="writing-days-empty">还有 ${visibleDays.length - maxRows} 天有记录，完整趋势请看上方柱状图。</div>`
+      : "";
+  $("writingDaysList").innerHTML = rows + extraHint;
+}
+
+async function saveWritingGoal(event) {
+  if (event) event.preventDefault();
+  if (!state.currentProject || state.writingGoalSaving) return;
+  const projectId = state.currentProject.id;
+  const raw = $("writingGoalInput").value.trim();
+  const goal = Number(raw);
+  if (!raw || !Number.isInteger(goal) || goal < 100 || goal > 100000) {
+    state.writingStatsNotice = "每日目标请输入 100 到 100000 之间的整数。";
+    state.writingStatsNoticeType = "error";
+    showWritingStatsNotice(state.writingStatsNotice, "error");
+    $("writingGoalInput").focus();
+    return;
+  }
+  state.writingGoalSaving = true;
+  const button = $("saveWritingGoalBtn");
+  button.disabled = true;
+  button.textContent = "保存中…";
+  try {
+    await request(`/api/projects/${projectId}/writing-goal`, {
+      method: "PUT",
+      body: JSON.stringify({ daily_word_goal: goal }),
+    });
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    await loadWritingStats({
+      notice: `每日目标已保存为 ${formatStatNumber(goal)} 字。`,
+      noticeType: "success",
+    });
+  } catch (error) {
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.writingStatsNotice = error.message || "每日目标保存失败，请稍后重试。";
+    state.writingStatsNoticeType = "error";
+    showWritingStatsNotice(state.writingStatsNotice, "error");
+  } finally {
+    state.writingGoalSaving = false;
+    button.disabled = false;
+    button.textContent = "保存目标";
+  }
+}
+
 $("projectForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -8506,6 +8913,27 @@ $("foreshadowModal").addEventListener("click", (event) => {
   if (event.target === $("foreshadowModal")) closeForeshadowModal();
 });
 $("tabConsistency").addEventListener("click", () => switchProjectTab("consistency"));
+$("tabWritingStats").addEventListener("click", () => switchProjectTab("writingStats"));
+$("refreshWritingStatsBtn").addEventListener("click", () => {
+  void loadWritingStats();
+});
+$("writingStatsRange").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-writing-range]");
+  if (!button) return;
+  setWritingStatsRange(button.dataset.writingRange);
+});
+$("writingGoalForm").addEventListener("submit", saveWritingGoal);
+$("writingGoalForm").addEventListener("click", (event) => {
+  const preset = event.target.closest("[data-writing-goal-preset]");
+  if (!preset) return;
+  $("writingGoalInput").value = preset.dataset.writingGoalPreset;
+  updateWritingGoalPresetState();
+});
+$("writingGoalInput").addEventListener("input", updateWritingGoalPresetState);
+$("writingChart").addEventListener("click", (event) => {
+  if (!event.target.closest("[data-writing-go-start]")) return;
+  void switchProjectTab("writing");
+});
 $("recheckConsistencyBtn").addEventListener("click", () => {
   void loadConsistency({ notice: "已重新检查。" });
 });

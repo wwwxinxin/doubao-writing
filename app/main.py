@@ -21,6 +21,7 @@ from app.routers import (
     settings_library,
     structure,
     traces,
+    writing_stats,
 )
 from app.services import job_service
 
@@ -56,6 +57,7 @@ app.include_router(structure.router, prefix="/api", tags=["structure"])
 app.include_router(settings_library.router, prefix="/api", tags=["settings-library"])
 app.include_router(character_states.router, prefix="/api", tags=["character-states"])
 app.include_router(consistency.router, prefix="/api", tags=["consistency"])
+app.include_router(writing_stats.router, prefix="/api", tags=["writing-stats"])
 app.include_router(chapters.router, prefix="/api/chapters", tags=["chapters"])
 app.include_router(facts.router, prefix="/api", tags=["facts"])
 app.include_router(outlines.router, prefix="/api/outlines", tags=["outlines"])

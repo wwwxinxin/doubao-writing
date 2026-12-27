@@ -449,6 +449,52 @@ class ConsistencyIssueRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+class WritingGoalUpdate(BaseModel):
+    daily_word_goal: int = Field(ge=100, le=100000)
+
+
+class WritingGoalRead(BaseModel):
+    project_id: str
+    daily_word_goal: int
+    updated_at: datetime
+
+
+class WritingDayStats(BaseModel):
+    date: str
+    weekday: str
+    words: int
+    versions: int
+    chapters: int
+    goal_met: bool
+    is_today: bool
+
+
+class WritingStatsRead(BaseModel):
+    project_id: str
+    today: str
+    daily_word_goal: int
+    goal_customized: bool
+    today_words: int
+    today_versions: int
+    today_chapters: int
+    goal_met_today: bool
+    remaining_today: int
+    progress_percent: int
+    streak_days: int
+    streak_includes_today: bool
+    writing_streak_days: int
+    range_days: int
+    range_start: str
+    range_end: str
+    range_total_words: int
+    range_average_words: int
+    range_active_days: int
+    range_met_days: int
+    range_versions: int
+    range_chapters: int
+    days: list[WritingDayStats]
+
+
 class SettingRelationshipRead(BaseModel):
     id: str
     project_id: str

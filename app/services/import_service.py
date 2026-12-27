@@ -20,6 +20,7 @@ from app.models import (
     SettingEntry,
     SettingRelationship,
     Volume,
+    WritingGoal,
     new_id,
 )
 from app.services.export_service import EXPORT_FORMAT, EXPORT_VERSION
@@ -67,6 +68,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     setting_relationship_rows = _rows(payload, "setting_relationships")
     character_state_rows = _rows(payload, "character_states")
     consistency_dismissal_rows = _rows(payload, "consistency_dismissals")
+    writing_goal_rows = _rows(payload, "writing_goals")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -176,6 +178,25 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
                 ConsistencyDismissal,
                 row,
                 {"id": new_id(), "project_id": new_project_id},
+            )
+        )
+
+    for row in writing_goal_rows[:1]:
+        try:
+            goal_value = int(row.get("daily_word_goal"))
+        except (TypeError, ValueError):
+            continue
+        if not 100 <= goal_value <= 100000:
+            continue
+        objects.append(
+            _instantiate(
+                WritingGoal,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "daily_word_goal": goal_value,
+                },
             )
         )
 
@@ -356,6 +377,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "fact_events": len(fact_rows),
             "character_states": len(character_state_rows),
             "consistency_dismissals": len(consistency_dismissal_rows),
+            "writing_goals": min(len(writing_goal_rows), 1),
             "jobs": len(job_rows),
             "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),

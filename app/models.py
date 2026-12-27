@@ -219,6 +219,19 @@ class ConsistencyDismissal(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class WritingGoal(SQLModel, table=True):
+    __tablename__ = "writing_goals"
+    __table_args__ = (
+        UniqueConstraint("project_id", name="uq_writing_goal_project"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    daily_word_goal: int = Field(default=2000)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ReverseAnalysisReport(SQLModel, table=True):
     __tablename__ = "reverse_analysis_reports"
 

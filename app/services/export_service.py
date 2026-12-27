@@ -23,6 +23,7 @@ from app.models import (
     SettingEntry,
     SettingRelationship,
     Volume,
+    WritingGoal,
 )
 from app.services.fact_service import build_continuity_overview
 from app.services.review_service import (
@@ -142,6 +143,11 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(ConsistencyDismissal.project_id == project.id)
         .order_by(ConsistencyDismissal.created_at.asc())
     ).all()
+    writing_goals = session.exec(
+        select(WritingGoal)
+        .where(WritingGoal.project_id == project.id)
+        .order_by(WritingGoal.created_at.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -153,6 +159,7 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "setting_relationships": _jsonable_rows(setting_relationships),
         "character_states": _jsonable_rows(character_states),
         "consistency_dismissals": _jsonable_rows(consistency_dismissals),
+        "writing_goals": _jsonable_rows(writing_goals),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),

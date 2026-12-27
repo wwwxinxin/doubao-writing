@@ -12,6 +12,7 @@ from app.services.character_state_service import build_character_state_tracker
 from app.services.consistency_service import build_consistency_tracker
 from app.services.fact_service import build_continuity_overview
 from app.services.setting_service import build_settings_stats
+from app.services import writing_stats_service
 
 router = APIRouter()
 
@@ -152,6 +153,7 @@ def get_project_overview(
     settings_stats["character_states"] = char_stats
     consistency_tracker = build_consistency_tracker(session, project_id)
     consistency_stats = consistency_tracker["stats"]
+    writing_summary = writing_stats_service.build_writing_summary(session, project_id)
     covered_consistency_types = {
         ("character", "after_death"),
         ("character", "post_death_mention"),
@@ -319,7 +321,24 @@ def get_project_overview(
         for issue in extra_consistency_warnings[:6]
     ]
 
+    daily_goal_todos = []
+    if chapters and not writing_summary["goal_met_today"]:
+        daily_goal_todos.append(
+            {
+                "key": "daily_goal",
+                "title": "今日字数目标未完成",
+                "count": 1,
+                "hint": (
+                    f"今天已写 {writing_summary['today_words']} 字，目标 "
+                    f"{writing_summary['daily_word_goal']} 字，还差 "
+                    f"{writing_summary['remaining_today']} 字；点开写作统计看进度和趋势"
+                ),
+                "items": [],
+            }
+        )
+
     todos = [
+        *daily_goal_todos,
         {
             "key": "foreshadows",
             "title": "未回收伏笔",
@@ -466,6 +485,7 @@ def get_project_overview(
             **consistency_stats,
             "extra_warning_count": len(extra_consistency_warnings),
         },
+        "writing": writing_summary,
     }
 
 

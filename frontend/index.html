@@ -83,6 +83,7 @@
                 <button id="tabCharacters" class="tab" type="button">角色状态</button>
                 <button id="tabForeshadows" class="tab" type="button">伏笔追踪</button>
                 <button id="tabConsistency" class="tab" type="button">一致性检查</button>
+                <button id="tabWritingStats" class="tab" type="button">写作统计</button>
                 <button id="tabOutline" class="tab" type="button">大纲设定</button>
                 <button id="tabWriting" class="tab" type="button">章节写作</button>
               </div>
@@ -348,6 +349,81 @@
             </details>
 
             <div id="consistencyList" class="consistency-list"></div>
+          </section>
+
+          <section id="writingStatsPanel" class="writing-stats-panel hidden">
+            <div class="writing-stats-toolbar card">
+              <div>
+                <span class="ov-eyebrow">写作统计</span>
+                <h3>每日字数目标 · 码字看板</h3>
+                <p id="writingStatsSummaryText" class="hint">按每次保存/生成正文相对上一版的字数增量统计，删减不计负，稿件导入不计入。</p>
+              </div>
+              <div class="writing-stats-toolbar-actions">
+                <div id="writingStatsRange" class="writing-range-tabs" role="group" aria-label="统计范围">
+                  <button class="chip" data-writing-range="7" type="button">近 7 天</button>
+                  <button class="chip active" data-writing-range="30" type="button">近 30 天</button>
+                </div>
+                <button id="refreshWritingStatsBtn" class="ghost" type="button">刷新</button>
+              </div>
+            </div>
+
+            <div id="writingStatsNotice" class="writing-notice hidden"></div>
+            <div id="writingStatsCards" class="writing-stats-cards"></div>
+            <div id="writingStatsLoading" class="writing-loading card hidden">
+              <p class="hint">正在统计每日码字进度…</p>
+            </div>
+
+            <div id="writingStatsContent" class="writing-stats-content hidden">
+              <section class="writing-goal-card card">
+                <div class="writing-goal-copy">
+                  <span class="ov-eyebrow">每日目标</span>
+                  <h4>把目标调成自己能坚持的节奏</h4>
+                  <p id="writingGoalHint" class="hint"></p>
+                </div>
+                <form id="writingGoalForm" class="writing-goal-form" novalidate>
+                  <label class="writing-goal-field">
+                    <span>每日目标</span>
+                    <span class="writing-goal-input-wrap">
+                      <input id="writingGoalInput" type="number" min="100" max="100000" step="100" inputmode="numeric" autocomplete="off" />
+                      <span>字</span>
+                    </span>
+                  </label>
+                  <button id="saveWritingGoalBtn" class="primary" type="submit">保存目标</button>
+                  <div class="writing-goal-presets">
+                    <span class="hint">常用</span>
+                    <button class="chip" type="button" data-writing-goal-preset="1000">1000</button>
+                    <button class="chip" type="button" data-writing-goal-preset="2000">2000</button>
+                    <button class="chip" type="button" data-writing-goal-preset="3000">3000</button>
+                    <button class="chip" type="button" data-writing-goal-preset="5000">5000</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="writing-chart-card card">
+                <div class="writing-card-head">
+                  <div>
+                    <h4>每日字数趋势</h4>
+                    <p id="writingChartSubtitle" class="hint"></p>
+                  </div>
+                  <div class="writing-chart-legend">
+                    <span class="writing-legend-item"><i class="writing-legend-bar met"></i>已达标</span>
+                    <span class="writing-legend-item"><i class="writing-legend-bar partial"></i>未达标</span>
+                    <span class="writing-legend-item"><i class="writing-legend-line"></i>每日目标</span>
+                  </div>
+                </div>
+                <div id="writingChart" class="writing-chart"></div>
+              </section>
+
+              <section class="writing-days-card card">
+                <div class="writing-card-head">
+                  <div>
+                    <h4>每日明细</h4>
+                    <p id="writingDaysSubtitle" class="hint"></p>
+                  </div>
+                </div>
+                <div id="writingDaysList" class="writing-days-list"></div>
+              </section>
+            </div>
           </section>
 
           <section id="outlinePanel" class="outline-panel hidden">
