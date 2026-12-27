@@ -49,6 +49,13 @@ const state = {
   settingsSearch: "",
   editingSettingId: "",
   editingRelationshipId: "",
+  characterStates: null,
+  characterFilter: "all",
+  characterSearch: "",
+  characterStateNotice: "",
+  editingCharacterStateId: "",
+  characterStateDefaultEntryId: "",
+  characterStateDefaultChapterId: "",
   foreshadows: null,
   foreshadowFilter: "all",
   foreshadowSearch: "",
@@ -686,12 +693,14 @@ function switchTab(tab) {
   $("tabOverview").classList.toggle("active", tab === "overview");
   $("tabStructure").classList.toggle("active", tab === "structure");
   $("tabSettings").classList.toggle("active", tab === "settings");
+  $("tabCharacters").classList.toggle("active", tab === "characters");
   $("tabForeshadows").classList.toggle("active", tab === "foreshadows");
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
   $("overviewPanel").classList.toggle("hidden", tab !== "overview");
   $("structurePanel").classList.toggle("hidden", tab !== "structure");
   $("settingsPanel").classList.toggle("hidden", tab !== "settings");
+  $("charactersPanel").classList.toggle("hidden", tab !== "characters");
   $("foreshadowsPanel").classList.toggle("hidden", tab !== "foreshadows");
   $("outlinePanel").classList.toggle("hidden", tab !== "outline");
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
@@ -708,6 +717,8 @@ async function switchProjectTab(tab) {
   } else if (tab === "settings") {
     if (!state.settingsLibrary) await loadSettingsLibrary();
     else renderSettingsLibrary();
+  } else if (tab === "characters") {
+    await loadCharacterStates();
   } else if (tab === "foreshadows") {
     await loadForeshadowTracker();
   }
@@ -1064,6 +1075,13 @@ async function selectProject(projectId) {
   state.settingsSearch = "";
   state.editingSettingId = "";
   state.editingRelationshipId = "";
+  state.characterStates = null;
+  state.characterFilter = "all";
+  state.characterSearch = "";
+  state.characterStateNotice = "";
+  state.editingCharacterStateId = "";
+  state.characterStateDefaultEntryId = "";
+  state.characterStateDefaultChapterId = "";
   state.foreshadows = null;
   state.foreshadowFilter = "all";
   state.foreshadowSearch = "";
@@ -1074,9 +1092,12 @@ async function selectProject(projectId) {
   closeSettingEntryModal();
   closeRelationshipModal();
   closeSettingsContextModal();
+  closeCharacterStateModal();
   closeForeshadowModal();
   const settingsSearch = document.getElementById("settingsSearchInput");
   if (settingsSearch) settingsSearch.value = "";
+  const characterSearch = document.getElementById("characterSearchInput");
+  if (characterSearch) characterSearch.value = "";
   const foreshadowSearch = document.getElementById("foreshadowSearchInput");
   if (foreshadowSearch) foreshadowSearch.value = "";
   state.reverseAnalysisReportId = "";
@@ -5134,6 +5155,17 @@ function renderProjectOverview() {
       action: "foreshadows",
     },
     {
+      label: "角色状态",
+      value: `${data.character_states?.tracked_count || 0} / ${data.character_states?.character_count || 0} 人`,
+      hint:
+        (data.character_states?.warning_count || 0) > 0
+          ? `⚠ ${data.character_states.warning_count} 名待核对 · 点击查看`
+          : (data.character_states?.character_count || 0) > 0
+            ? `在场 ${data.character_states.active_count || 0} · 死亡 ${data.character_states.dead_count || 0} · 失踪 ${data.character_states.missing_count || 0}`
+            : "还没有人物设定",
+      action: "characters",
+    },
+    {
       label: "设定资料",
       value: `${data.settings?.entry_count || 0} 条`,
       hint: `人物 ${data.settings?.by_category?.character || 0} · 关系 ${data.settings?.relationship_count || 0} · 世界观 ${data.settings?.by_category?.world || 0}`,
@@ -5236,7 +5268,11 @@ function renderOverviewTodos(data) {
             ? `<button class="ghost ov-todo-open" type="button" data-overview-open="jobs">打开任务记录</button>`
             : todo.key === "settings"
               ? `<button class="ghost ov-todo-open" type="button" data-overview-open="settings">去建立设定资料</button>`
-              : "";
+              : todo.key === "character_states"
+                ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">打开角色状态</button>`
+                : todo.key === "character_states_setup"
+                  ? `<button class="ghost ov-todo-open" type="button" data-overview-open="characters">去记录角色状态</button>`
+                  : "";
       return `
         <section class="ov-todo-group">
           <div class="ov-todo-head">
@@ -5320,6 +5356,8 @@ function handleOverviewClick(event) {
       void openProjectJobsModal();
     } else if (openButton.dataset.overviewOpen === "settings") {
       void switchProjectTab("settings");
+    } else if (openButton.dataset.overviewOpen === "characters") {
+      void switchProjectTab("characters");
     }
     return;
   }
@@ -5330,6 +5368,7 @@ function handleOverviewClick(event) {
     else if (action === "structure") void switchProjectTab("structure");
     else if (action === "writing") void switchProjectTab("writing");
     else if (action === "settings") void switchProjectTab("settings");
+    else if (action === "characters") void switchProjectTab("characters");
     else if (action === "foreshadows") void switchProjectTab("foreshadows");
     else if (action === "continuity") {
       const firstChapter = state.chapters[0];
@@ -6296,6 +6335,552 @@ async function handleForeshadowTrackerClick(event) {
   }
 }
 
+const CHARACTER_STATE_META = {
+  active: { label: "在场", className: "active" },
+  inactive: { label: "退场", className: "inactive" },
+  dead: { label: "死亡", className: "dead" },
+  missing: { label: "失踪", className: "missing" },
+  unknown: { label: "未知", className: "unknown" },
+  flashback: { label: "回忆/提及", className: "flashback" },
+};
+const CHARACTER_WARNING_TYPE_LABELS = {
+  after_death: "死后复出",
+  post_death_mention: "死后仍被提到",
+  after_exit: "退场后回归",
+};
+
+function characterStateMeta(status) {
+  return CHARACTER_STATE_META[status] || { label: status || "未知", className: "unknown" };
+}
+
+function defaultCharacterStateChapterId(character) {
+  const chapters = [...(state.chapters || [])].sort((a, b) => a.chapter_no - b.chapter_no);
+  if (!chapters.length) return "";
+  if (!character?.latest_chapter_no) return chapters[0].id;
+  const next = chapters.find((chapter) => chapter.chapter_no > character.latest_chapter_no);
+  return (next || chapters[chapters.length - 1]).id;
+}
+
+async function loadCharacterStates(options = {}) {
+  if (!state.currentProject) return;
+  const projectId = state.currentProject.id;
+  state.characterStateNotice = options.notice || "";
+  if (!state.characterStates) {
+    $("charactersSummary").textContent = "正在加载角色状态…";
+    $("characterStateList").innerHTML = '<p class="hint character-loading">正在整理角色随章时间线…</p>';
+    $("characterStats").innerHTML = "";
+    $("characterReminder").classList.add("hidden");
+  }
+  try {
+    const data = await request(`/api/projects/${projectId}/character-states`);
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.characterStates = data;
+    renderCharacterStates();
+  } catch (error) {
+    $("charactersSummary").textContent = `角色状态加载失败：${error.message || "请稍后重试"}`;
+    $("characterStateList").innerHTML = `<p class="hint character-loading">${escapeHtml(error.message || "加载失败")}</p>`;
+  }
+}
+
+async function refreshCharacterStateRelated(options = {}) {
+  state.settingsLibrary = null;
+  state.projectOverview = null;
+  await loadCharacterStates(options);
+}
+
+function renderCharacterStates() {
+  const data = state.characterStates;
+  if (!data) return;
+  const stats = data.stats || {};
+  const characters = data.characters || [];
+  const filter = state.characterFilter || "all";
+  const keyword = (state.characterSearch || "").trim().toLowerCase();
+  const progress = data.progress_chapter_no || 0;
+
+  $("charactersSummary").textContent = characters.length
+    ? `共 ${stats.character_count || 0} 名角色 · 已记录 ${stats.tracked_count || 0} 名 · 在场 ${stats.active_count || 0} · 死亡 ${stats.dead_count || 0} · 失踪 ${stats.missing_count || 0} · 退场 ${stats.exited_count || 0}` +
+      `${stats.untracked_count ? ` · ${stats.untracked_count} 名未记录` : ""}。` +
+      (progress ? `当前已写到第 ${progress} 章。` : "还没有已写正文章节。")
+    : "还没有人物设定。先到“设定资料”建立角色，再回来记录随章状态。";
+
+  const statCards = [
+    {
+      key: "all",
+      label: "全部角色",
+      value: `${stats.character_count || 0} 名`,
+      hint: `已记录 ${stats.tracked_count || 0} 名 · 未记录 ${stats.untracked_count || 0} 名`,
+    },
+    {
+      key: "active",
+      label: "在场",
+      value: `${stats.active_count || 0} 名`,
+      hint: "当前状态为在场",
+    },
+    {
+      key: "dead",
+      label: "死亡",
+      value: `${stats.dead_count || 0} 名`,
+      hint: "已标记死亡，写正文会提醒",
+    },
+    {
+      key: "missing",
+      label: "失踪",
+      value: `${stats.missing_count || 0} 名`,
+      hint: "下落不明，等待找回",
+    },
+    {
+      key: "inactive",
+      label: "退场",
+      value: `${stats.exited_count || 0} 名`,
+      hint: "离开主线但未死亡",
+    },
+    {
+      key: "warning",
+      label: "需要核对",
+      value: `${stats.warning_count || 0} 名`,
+      hint: stats.warning_count ? "发现状态疑点，点此只看" : "暂无生死/在场冲突",
+      warn: true,
+    },
+  ];
+  $("characterStats").innerHTML = statCards
+    .map(
+      (card) => `
+      <button class="character-stat ${card.warn ? "warn" : ""} ${filter === card.key ? "active" : ""}" type="button" data-character-filter="${card.key}">
+        <span class="character-stat-label">${escapeHtml(card.label)}</span>
+        <strong class="character-stat-value">${escapeHtml(card.value)}</strong>
+        <span class="character-stat-hint">${escapeHtml(card.hint)}</span>
+      </button>`
+    )
+    .join("");
+
+  document.querySelectorAll("[data-character-filter]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.characterFilter === filter);
+  });
+
+  const reminder = $("characterReminder");
+  const criticalWarnings = (data.warnings || []).filter((item) => item.severity === "warning");
+  if (criticalWarnings.length) {
+    reminder.classList.remove("hidden");
+    const chips = criticalWarnings
+      .slice(0, 5)
+      .map(
+        (item) =>
+          `<button class="character-reminder-chip" type="button" data-character-filter="warning">${escapeHtml(item.character_name)} · 第 ${item.chapter_no} 章 · ${escapeHtml(CHARACTER_WARNING_TYPE_LABELS[item.type] || "待核对")}</button>`
+      )
+      .join("");
+    reminder.innerHTML = `
+      <div class="character-reminder-title">⚠ 有 ${stats.warning_count || 0} 名角色需要核对状态</div>
+      <p class="hint">发现死亡后复出或死亡后正文仍提到的情况。若只是回忆或他人转述，把那一章补记为“回忆/提及”即可；点击下方“需要核对”逐条检查。</p>
+      <div class="character-reminder-list">${chips}</div>`;
+  } else {
+    reminder.classList.add("hidden");
+    reminder.innerHTML = "";
+  }
+
+  const notice = $("characterNotice");
+  if (state.characterStateNotice) {
+    notice.textContent = state.characterStateNotice;
+    notice.classList.remove("hidden");
+  } else {
+    notice.classList.add("hidden");
+    notice.textContent = "";
+  }
+
+  const listEl = $("characterStateList");
+  if (!characters.length) {
+    listEl.innerHTML = `
+      <div class="character-empty">
+        <p class="hint">还没有人物设定。先在“设定资料”建立主角、配角，再回来记录他们在关键章节的生死、退场和地点变化。</p>
+        <div class="character-empty-actions">
+          <button class="primary" type="button" data-character-go-settings="1">去设定资料新增人物</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const filtered = characters.filter((item) => {
+    if (filter === "warning" && !item.has_warning) return false;
+    if (["active", "dead", "missing", "inactive"].includes(filter) && item.current_status !== filter) {
+      return false;
+    }
+    if (!keyword) return true;
+    const stateText = (item.states || [])
+      .map((entry) =>
+        [entry.chapter_title, entry.location, entry.summary, entry.status_label, entry.transition_label]
+          .filter(Boolean)
+          .join(" ")
+      )
+      .join(" ");
+    const warningText = (item.warnings || []).map((entry) => entry.message).join(" ");
+    const haystack = [
+      item.name,
+      item.role,
+      (item.tags || []).join(" "),
+      item.current_location,
+      item.current_summary,
+      item.base_status_label,
+      stateText,
+      warningText,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+
+  if (!filtered.length) {
+    const filterLabels = {
+      all: "全部角色",
+      active: "在场",
+      dead: "死亡",
+      missing: "失踪",
+      inactive: "退场",
+      warning: "需要核对",
+    };
+    listEl.innerHTML = `
+      <div class="character-empty">
+        <p class="hint">${
+          keyword
+            ? `没有找到包含“${escapeHtml(state.characterSearch.trim())}”的${escapeHtml(filterLabels[filter] || "角色")}记录。`
+            : `当前没有“${escapeHtml(filterLabels[filter] || filter)}”状态的角色。`
+        }</p>
+        <div class="character-empty-actions">
+          <button class="secondary" type="button" data-character-reset-filter="1">查看全部角色</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(renderCharacterStateCard).join("");
+}
+
+function renderCharacterStateCard(item) {
+  const meta = characterStateMeta(item.current_status);
+  const chapterParts = [
+    item.first_chapter_no ? `设定登场 第 ${item.first_chapter_no} 章` : "设定未填登场章节",
+  ];
+  if (item.last_chapter_no) chapterParts.push(`设定退场 第 ${item.last_chapter_no} 章`);
+  const latestText = item.latest_chapter_no
+    ? `最近记录 第 ${item.latest_chapter_no} 章${item.latest_chapter_title ? `《${item.latest_chapter_title}》` : ""}`
+    : "还没有随章记录";
+  const currentChapterText = item.latest_effective_chapter_no
+    ? `截至第 ${item.latest_effective_chapter_no} 章有效`
+    : item.state_count > 0
+      ? "仅有回忆/提及记录，生死沿用人物设定"
+      : "来自人物设定，还没有随章记录";
+  const currentSummary =
+    item.current_summary || (item.state_count > 0 ? "还没有填写状态说明" : "记录第一章状态后，这里会显示当时的状态和地点。");
+
+  const warningsHtml = (item.warnings || [])
+    .map(
+      (warning) => `
+      <div class="character-warning-item ${warning.severity === "warning" ? "is-warning" : "is-info"}">
+        <span class="character-warning-icon">${warning.severity === "warning" ? "⚠" : "ℹ"}</span>
+        <span>${escapeHtml(warning.message)}</span>
+      </div>`
+    )
+    .join("");
+
+  const states = item.states || [];
+  const statesHtml = states
+    .map((entry) => {
+      const statusMeta = characterStateMeta(entry.status);
+      return `
+        <div class="character-state-row ${entry.is_conflict ? "is-conflict" : ""}">
+          <span class="character-state-dot status-${escapeHtml(entry.status)}"></span>
+          <div class="character-state-body">
+            <div class="character-state-head">
+              <span class="character-state-chapter">第 ${entry.chapter_no} 章${entry.chapter_title ? ` · ${escapeHtml(entry.chapter_title)}` : ""}</span>
+              <span class="character-state-badge status-${escapeHtml(entry.status)}">${escapeHtml(statusMeta.label)}</span>
+              <span class="character-state-transition">${escapeHtml(entry.transition_label || "状态记录")}</span>
+            </div>
+            ${entry.location ? `<p class="character-state-loc">地点：${escapeHtml(entry.location)}</p>` : ""}
+            <p class="character-state-summary">${escapeHtml(entry.summary || "")}</p>
+            ${entry.is_conflict && entry.conflict_reason ? `<p class="character-state-conflict">⚠ ${escapeHtml(entry.conflict_reason)}</p>` : ""}
+            <div class="character-state-row-actions">
+              <button class="ghost" type="button" data-character-edit-id="${escapeHtml(entry.id)}">编辑</button>
+              ${entry.chapter_id ? `<button class="ghost" type="button" data-character-chapter-id="${escapeHtml(entry.chapter_id)}">跳到章节</button>` : ""}
+            </div>
+          </div>
+        </div>`;
+    })
+    .join("");
+  const lastChapterId = [...states].reverse().find((entry) => entry.chapter_id)?.chapter_id || "";
+
+  return `
+    <article class="character-card status-${escapeHtml(item.current_status)} ${item.has_warning ? "needs-review" : ""}">
+      <div class="character-card-head">
+        <div class="character-card-badges">
+          <span class="character-status-badge status-${escapeHtml(meta.className)}">${escapeHtml(meta.label)}</span>
+          ${item.has_warning ? `<span class="character-warning-badge">⚠ ${item.warning_count} 项待核对</span>` : ""}
+          ${item.info_count ? `<span class="character-info-badge">ℹ ${item.info_count} 条提示</span>` : ""}
+        </div>
+        <span class="character-event-count">${item.state_count || 0} 条记录</span>
+      </div>
+      <div class="character-card-title-row">
+        <h4 class="character-card-title">${escapeHtml(item.name || "未命名角色")}</h4>
+        ${item.role ? `<span class="character-card-role">${escapeHtml(item.role)}</span>` : ""}
+      </div>
+      <p class="character-card-meta">${escapeHtml(latestText)} · ${escapeHtml(chapterParts.join(" · "))}</p>
+      <div class="character-current-block status-${escapeHtml(item.current_status)}">
+        <strong class="character-current-title">当前：${escapeHtml(item.current_status_label)}${item.current_location ? ` · ${escapeHtml(item.current_location)}` : ""}</strong>
+        <span class="character-current-meta">${escapeHtml(currentChapterText)}</span>
+        <p class="character-current-summary">${escapeHtml(currentSummary)}</p>
+      </div>
+      ${warningsHtml ? `<div class="character-warning-list">${warningsHtml}</div>` : ""}
+      <details class="character-events" ${item.has_warning || item.state_count <= 3 ? "open" : ""}>
+        <summary>状态时间线（${item.state_count || 0} 条）</summary>
+        <div class="character-events-body">
+          ${statesHtml || '<div class="character-empty-timeline"><p class="hint">还没有随章状态记录。记录第一条后，生成蓝图、正文和审稿会按章节自动引用。</p></div>'}
+        </div>
+      </details>
+      <div class="character-card-actions">
+        <button class="secondary" type="button" data-character-add-entry="${escapeHtml(item.id)}">${item.state_count ? "记录下一章状态" : "记录第一条状态"}</button>
+        ${lastChapterId ? `<button class="ghost" type="button" data-character-chapter-id="${escapeHtml(lastChapterId)}">跳到最近章节</button>` : ""}
+      </div>
+    </article>`;
+}
+
+function findCharacterStateById(stateId) {
+  for (const character of state.characterStates?.characters || []) {
+    const record = (character.states || []).find((entry) => entry.id === stateId);
+    if (record) return { character, record };
+  }
+  return null;
+}
+
+function populateCharacterStateEntrySelect(selectedId = "") {
+  const characters = state.characterStates?.characters || [];
+  $("characterStateEntrySelect").innerHTML = characters
+    .map(
+      (character) =>
+        `<option value="${escapeHtml(character.id)}">${escapeHtml(character.name)}${
+          character.role ? `（${escapeHtml(character.role)}）` : ""
+        } · ${escapeHtml(character.current_status_label)}</option>`
+    )
+    .join("");
+  $("characterStateEntrySelect").value = selectedId || characters[0]?.id || "";
+}
+
+function populateCharacterStateChapterSelect(selectedId = "") {
+  const chapters = [...(state.chapters || [])].sort((a, b) => a.chapter_no - b.chapter_no);
+  $("characterStateChapterSelect").innerHTML = chapters
+    .map(
+      (chapter) =>
+        `<option value="${escapeHtml(chapter.id)}">第 ${chapter.chapter_no} 章${chapter.title ? ` · ${escapeHtml(chapter.title)}` : ""}</option>`
+    )
+    .join("");
+  $("characterStateChapterSelect").value = selectedId || chapters[0]?.id || "";
+}
+
+function updateCharacterStateModalCopy() {
+  const editing = Boolean(state.editingCharacterStateId);
+  const characters = state.characterStates?.characters || [];
+  const entry = characters.find((item) => item.id === $("characterStateEntrySelect").value);
+  const chapters = state.chapters || [];
+  const chapter = chapters.find((item) => item.id === $("characterStateChapterSelect").value);
+  const status = $("characterStateStatusSelect").value;
+  $("characterStateModalTitle").textContent = editing ? "编辑状态记录" : "记录随章状态";
+  const targetInfo = $("characterStateTargetInfo");
+  if (editing) {
+    targetInfo.textContent = "正在编辑已有记录，保存后会重新计算时间线并同步人物当前状态。";
+    targetInfo.classList.remove("hidden");
+  } else if (entry && chapter) {
+    targetInfo.textContent = `正在为「${entry.name}」记录第 ${chapter.chapter_no} 章${chapter.title ? `《${chapter.title}》` : ""}的状态。`;
+    targetInfo.classList.remove("hidden");
+  } else {
+    targetInfo.classList.add("hidden");
+  }
+  const placeholders = {
+    active: "这一章角色在哪里、在做什么、和谁在一起。",
+    missing: "角色为什么失踪、最后出现在哪里、谁知道线索。",
+    dead: "角色怎么死的、死在哪里、有没有遗言或后续影响。",
+    inactive: "角色为什么退场、去了哪里、后面还会不会回来。",
+    unknown: "目前还不确定角色的生死或去向。",
+    flashback: "这是谁的回忆或提及？为什么不算当前状态改变？",
+  };
+  $("characterStateSummaryInput").placeholder = placeholders[status] || "写清楚这一章的状态变化。";
+  $("saveCharacterStateBtn").textContent = editing ? "保存修改" : "保存状态";
+  $("deleteCharacterStateBtn").style.display = editing ? "" : "none";
+}
+
+async function openCharacterStateModal(options = {}) {
+  if (!state.currentProject) return;
+  if (!state.characterStates) await loadCharacterStates();
+  const characters = state.characterStates?.characters || [];
+  if (!characters.length) {
+    window.alert("还没有人物设定，请先到“设定资料”新增人物。");
+    return;
+  }
+  if (!(state.chapters || []).length) await loadChapters();
+  if (!(state.chapters || []).length) {
+    window.alert("还没有章节，请先到“结构管理”新增章节，再记录角色随章状态。");
+    return;
+  }
+  state.editingCharacterStateId = options.stateId || "";
+  let character = null;
+  let record = null;
+  if (state.editingCharacterStateId) {
+    const found = findCharacterStateById(state.editingCharacterStateId);
+    if (!found) return;
+    character = found.character;
+    record = found.record;
+  }
+  if (!character) {
+    character =
+      characters.find((item) => item.id === options.entryId) ||
+      characters.find((item) => item.id === state.characterStateDefaultEntryId) ||
+      characters[0];
+  }
+  populateCharacterStateEntrySelect(character.id);
+  $("characterStateEntrySelect").disabled = Boolean(record);
+  let chapterId = options.chapterId || "";
+  if (record) {
+    const matched = (state.chapters || []).find(
+      (item) => item.id === record.chapter_id || item.chapter_no === record.chapter_no
+    );
+    chapterId = matched?.id || "";
+  }
+  if (!chapterId) chapterId = defaultCharacterStateChapterId(character);
+  populateCharacterStateChapterSelect(chapterId);
+  $("characterStateStatusSelect").value = record?.status || options.status || "active";
+  $("characterStateLocationInput").value = record ? record.location || "" : character.current_location || "";
+  $("characterStateSummaryInput").value = record?.summary || "";
+  $("characterStateHint").textContent = "";
+  $("characterStateHint").style.color = "";
+  updateCharacterStateModalCopy();
+  $("characterStateModal").classList.remove("hidden");
+  $("characterStateSummaryInput").focus();
+}
+
+function closeCharacterStateModal() {
+  const modal = $("characterStateModal");
+  if (modal) modal.classList.add("hidden");
+  if ($("characterStateHint")) {
+    $("characterStateHint").textContent = "";
+    $("characterStateHint").style.color = "";
+  }
+  if ($("characterStateEntrySelect")) $("characterStateEntrySelect").disabled = false;
+  state.editingCharacterStateId = "";
+  state.characterStateDefaultEntryId = "";
+  state.characterStateDefaultChapterId = "";
+}
+
+async function saveCharacterStateFromModal() {
+  if (!state.currentProject) return;
+  const entryId = $("characterStateEntrySelect").value;
+  const chapterId = $("characterStateChapterSelect").value;
+  const status = $("characterStateStatusSelect").value;
+  const summary = $("characterStateSummaryInput").value.trim();
+  const location = $("characterStateLocationInput").value.trim() || null;
+  const hint = $("characterStateHint");
+  if (!entryId) {
+    hint.textContent = "请选择角色。";
+    hint.style.color = "#b91c1c";
+    return;
+  }
+  if (!chapterId) {
+    hint.textContent = "请选择发生在哪一章。";
+    hint.style.color = "#b91c1c";
+    return;
+  }
+  if (!summary) {
+    hint.textContent = "请填写状态说明。";
+    hint.style.color = "#b91c1c";
+    return;
+  }
+  const button = $("saveCharacterStateBtn");
+  button.disabled = true;
+  hint.textContent = "正在保存…";
+  hint.style.color = "";
+  const editing = Boolean(state.editingCharacterStateId);
+  const character = (state.characterStates?.characters || []).find((item) => item.id === entryId);
+  const chapter = (state.chapters || []).find((item) => item.id === chapterId);
+  const statusLabel = characterStateMeta(status).label;
+  try {
+    if (editing) {
+      await request(`/api/character-states/${state.editingCharacterStateId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ chapter_id: chapterId, status, location, summary }),
+      });
+    } else {
+      await request(`/api/projects/${state.currentProject.id}/character-states`, {
+        method: "POST",
+        body: JSON.stringify({
+          entry_id: entryId,
+          chapter_id: chapterId,
+          status,
+          location,
+          summary,
+        }),
+      });
+    }
+    const notice = `${editing ? "已更新" : "已记录"}「${character?.name || "角色"}」第 ${chapter?.chapter_no ?? "?"} 章状态：${statusLabel}`;
+    closeCharacterStateModal();
+    await refreshCharacterStateRelated({ notice });
+  } catch (error) {
+    hint.textContent = error.message || "保存失败。";
+    hint.style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteCharacterStateFromModal() {
+  if (!state.currentProject || !state.editingCharacterStateId) return;
+  const stateId = state.editingCharacterStateId;
+  const found = findCharacterStateById(stateId);
+  const label = found
+    ? `「${found.character.name}」第 ${found.record.chapter_no} 章`
+    : "这条";
+  if (!window.confirm(`确定删除${label}的状态记录吗？删除后会重新计算角色当前状态。`)) return;
+  const button = $("deleteCharacterStateBtn");
+  button.disabled = true;
+  $("characterStateHint").textContent = "正在删除…";
+  $("characterStateHint").style.color = "";
+  try {
+    await request(`/api/character-states/${stateId}`, { method: "DELETE" });
+    const notice = `已删除${label}的状态记录，角色当前状态已重新计算。`;
+    closeCharacterStateModal();
+    await refreshCharacterStateRelated({ notice });
+  } catch (error) {
+    $("characterStateHint").textContent = error.message || "删除失败。";
+    $("characterStateHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function handleCharacterStateClick(event) {
+  const goSettings = event.target.closest("[data-character-go-settings]");
+  if (goSettings) {
+    await switchProjectTab("settings");
+    return;
+  }
+  const resetButton = event.target.closest("[data-character-reset-filter]");
+  if (resetButton) {
+    state.characterFilter = "all";
+    state.characterSearch = "";
+    $("characterSearchInput").value = "";
+    renderCharacterStates();
+    return;
+  }
+  const addButton = event.target.closest("[data-character-add-entry]");
+  if (addButton) {
+    await openCharacterStateModal({ entryId: addButton.dataset.characterAddEntry });
+    return;
+  }
+  const editButton = event.target.closest("[data-character-edit-id]");
+  if (editButton) {
+    await openCharacterStateModal({ stateId: editButton.dataset.characterEditId });
+    return;
+  }
+  const chapterButton = event.target.closest("[data-character-chapter-id]");
+  if (chapterButton) {
+    await openChapterFromOverview(chapterButton.dataset.characterChapterId);
+  }
+}
+
 const SETTING_CATEGORY_META = {
   character: {
     label: "人物",
@@ -6631,8 +7216,10 @@ function closeSettingEntryModal() {
 }
 
 async function refreshAfterSettingsChange() {
+  state.characterStates = null;
   const tasks = [loadSettingsLibrary()];
   if (state.projectOverview) tasks.push(loadProjectOverview({ silent: true }));
+  else if (state.currentProject) state.projectOverview = null;
   await Promise.allSettled(tasks);
 }
 
@@ -6862,6 +7449,7 @@ async function openSettingsContextPreview() {
       : "未绑定章节，按全部设定估算";
     $("settingsContextMeta").textContent =
       `${chapterLabel} · 约 ${data.char_count} 字 · 命中 ${data.entry_count}/${data.library_entry_count} 条设定 · ${data.relationship_count} 条关系` +
+      `${data.character_state_count ? ` · ${data.character_state_count} 条角色随章状态` : ""}` +
       `${data.truncated ? " · 已达上限截断" : ""}`;
     $("settingsContextPreview").textContent =
       data.text || "还没有可注入的设定资料。先在“设定资料”里建立人物、世界观或关键地点。";
@@ -7044,6 +7632,7 @@ window.addEventListener("beforeunload", () => {
 $("tabOverview").addEventListener("click", () => switchProjectTab("overview"));
 $("tabStructure").addEventListener("click", () => switchProjectTab("structure"));
 $("tabSettings").addEventListener("click", () => switchProjectTab("settings"));
+$("tabCharacters").addEventListener("click", () => switchProjectTab("characters"));
 $("tabForeshadows").addEventListener("click", () => switchProjectTab("foreshadows"));
 $("tabOutline").addEventListener("click", () => switchProjectTab("outline"));
 $("tabWriting").addEventListener("click", () => switchProjectTab("writing"));
@@ -7097,6 +7686,43 @@ $("closeSettingsContextBtn").addEventListener("click", closeSettingsContextModal
 $("closeSettingsContextBtnBottom").addEventListener("click", closeSettingsContextModal);
 $("settingsContextModal").addEventListener("click", (event) => {
   if (event.target === $("settingsContextModal")) closeSettingsContextModal();
+});
+$("addCharacterStateBtn").addEventListener("click", () => {
+  void openCharacterStateModal();
+});
+$("characterSearchInput").addEventListener("input", (event) => {
+  state.characterSearch = event.target.value;
+  renderCharacterStates();
+});
+const handleCharacterFilterClick = (event) => {
+  const button = event.target.closest("[data-character-filter]");
+  if (!button) return;
+  state.characterFilter = button.dataset.characterFilter || "all";
+  renderCharacterStates();
+};
+$("characterStats").addEventListener("click", handleCharacterFilterClick);
+$("characterFilters").addEventListener("click", handleCharacterFilterClick);
+$("characterReminder").addEventListener("click", handleCharacterFilterClick);
+$("characterStateList").addEventListener("click", (event) => {
+  void handleCharacterStateClick(event);
+});
+$("closeCharacterStateModalBtn").addEventListener("click", closeCharacterStateModal);
+$("cancelCharacterStateBtn").addEventListener("click", closeCharacterStateModal);
+$("saveCharacterStateBtn").addEventListener("click", saveCharacterStateFromModal);
+$("deleteCharacterStateBtn").addEventListener("click", deleteCharacterStateFromModal);
+$("characterStateStatusSelect").addEventListener("change", updateCharacterStateModalCopy);
+$("characterStateChapterSelect").addEventListener("change", updateCharacterStateModalCopy);
+$("characterStateEntrySelect").addEventListener("change", () => {
+  if (state.editingCharacterStateId) return;
+  const entryId = $("characterStateEntrySelect").value;
+  const character = (state.characterStates?.characters || []).find((item) => item.id === entryId);
+  if (!character) return;
+  $("characterStateChapterSelect").value = defaultCharacterStateChapterId(character);
+  $("characterStateLocationInput").value = character.current_location || "";
+  updateCharacterStateModalCopy();
+});
+$("characterStateModal").addEventListener("click", (event) => {
+  if (event.target === $("characterStateModal")) closeCharacterStateModal();
 });
 $("addForeshadowBtn").addEventListener("click", () => openForeshadowModal());
 $("foreshadowSearchInput").addEventListener("input", (event) => {

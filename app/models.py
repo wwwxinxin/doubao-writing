@@ -187,6 +187,25 @@ class SettingRelationship(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class CharacterStateEvent(SQLModel, table=True):
+    __tablename__ = "character_state_events"
+    __table_args__ = (
+        UniqueConstraint("entry_id", "chapter_no", name="uq_character_state_entry_chapter"),
+    )
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    entry_id: str = Field(index=True)
+    chapter_id: str | None = Field(default=None, index=True)
+    chapter_no: int = Field(index=True)
+    status: str = Field(default="active", index=True)
+    # active 在场 / inactive 退场 / dead 死亡 / missing 失踪 / unknown 未知 / flashback 回忆提及
+    location: str | None = None
+    summary: str
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ReverseAnalysisReport(SQLModel, table=True):
     __tablename__ = "reverse_analysis_reports"
 

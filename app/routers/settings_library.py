@@ -6,7 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlmodel import Session, select
 
 from app.database import get_session
-from app.models import Chapter, Project, SettingEntry, SettingRelationship
+from app.models import (
+    Chapter,
+    CharacterStateEvent,
+    Project,
+    SettingEntry,
+    SettingRelationship,
+)
 from app.schemas import (
     SettingEntryCreate,
     SettingEntryRead,
@@ -147,6 +153,7 @@ def update_setting_entry(
     project = session.get(Project, entry.project_id)
     provided = payload.model_fields_set
 
+    old_category = entry.category
     new_category = entry.category
     new_name = entry.name
     if "category" in provided:
@@ -170,6 +177,12 @@ def update_setting_entry(
     )
     _validate_chapter_range(first_chapter_no, last_chapter_no)
 
+    if old_category == "character" and new_category != "character":
+        state_events = session.exec(
+            select(CharacterStateEvent).where(CharacterStateEvent.entry_id == entry.id)
+        ).all()
+        for state_event in state_events:
+            session.delete(state_event)
     entry.category = new_category
     entry.name = new_name
     if "role" in provided:
@@ -212,6 +225,11 @@ def delete_setting_entry(entry_id: str, session: Session = Depends(get_session))
     ).all()
     for relationship in relationships:
         session.delete(relationship)
+    state_events = session.exec(
+        select(CharacterStateEvent).where(CharacterStateEvent.entry_id == entry_id)
+    ).all()
+    for state_event in state_events:
+        session.delete(state_event)
     session.delete(entry)
     if project is not None:
         _touch_project(session, project)

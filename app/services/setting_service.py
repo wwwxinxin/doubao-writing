@@ -7,6 +7,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.models import Chapter, SettingEntry, SettingRelationship
+from app.services import character_state_service
 
 CATEGORY_ORDER = ["character", "faction", "location", "item", "world"]
 CATEGORY_LABELS = {
@@ -23,6 +24,7 @@ STATUS_LABELS = {
         "dead": "死亡",
         "missing": "失踪",
         "unknown": "未知",
+        "flashback": "回忆/提及",
     },
     "faction": {
         "active": "活跃",
@@ -282,6 +284,8 @@ def build_settings_context(
 
     query_text = _chapter_query_text(session, project_id, chapter)
     entry_map = {entry.id: entry for entry in entries}
+    states_by_entry = character_state_service.build_states_by_entry(session, project_id)
+    target_chapter_no = chapter.chapter_no if chapter is not None else None
 
     scored = []
     for entry in entries:
@@ -317,7 +321,13 @@ def build_settings_context(
         if entry.details:
             body_parts.append(_compact(entry.details, 220))
         body = "；".join(part for part in body_parts if part) or "（暂无补充说明）"
-        line = f"- [{category_label}] {entry.name}（{status_text}{role_text}{tag_text}{chapter_range}）：{body}"
+        state_note = ""
+        if entry.category == "character":
+            state_note = character_state_service.build_entry_state_context(
+                states_by_entry.get(entry.id, []), target_chapter_no
+            )
+        state_suffix = f"；{state_note}" if state_note else ""
+        line = f"- [{category_label}] {entry.name}（{status_text}{role_text}{tag_text}{chapter_range}{state_suffix}）：{body}"
         if used + len(line) + 1 > max_chars:
             continue
         grouped.setdefault(entry.category, []).append(line)
@@ -398,6 +408,7 @@ def build_context_preview(
         "entry_count": sum(included_categories.values()),
         "library_entry_count": payload["counts"]["total"],
         "relationship_count": text.count("—["),
+        "character_state_count": text.count("随章状态：") + text.count("章仅标记为回忆/提及"),
         "included_categories": included_categories,
         "truncated": len(text) >= max_chars - 1,
     }

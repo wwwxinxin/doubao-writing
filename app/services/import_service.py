@@ -8,6 +8,7 @@ from app.models import (
     Chapter,
     ChapterReview,
     ChapterVersion,
+    CharacterStateEvent,
     FactEvent,
     Job,
     JobEvent,
@@ -63,6 +64,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     volume_rows = _rows(payload, "volumes")
     setting_entry_rows = _rows(payload, "setting_entries")
     setting_relationship_rows = _rows(payload, "setting_relationships")
+    character_state_rows = _rows(payload, "character_states")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -137,6 +139,29 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
                     "project_id": new_project_id,
                     "source_id": new_source_id,
                     "target_id": new_target_id,
+                },
+            )
+        )
+
+    for row in character_state_rows:
+        old_entry_id = row.get("entry_id")
+        old_chapter_id = row.get("chapter_id")
+        new_entry_id = setting_entry_map.get(str(old_entry_id)) if old_entry_id else None
+        if not new_entry_id:
+            continue
+        objects.append(
+            _instantiate(
+                CharacterStateEvent,
+                row,
+                {
+                    "id": new_id(),
+                    "project_id": new_project_id,
+                    "entry_id": new_entry_id,
+                    "chapter_id": (
+                        chapter_map.get(str(old_chapter_id))
+                        if old_chapter_id and str(old_chapter_id) in chapter_map
+                        else None
+                    ),
                 },
             )
         )
@@ -316,6 +341,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
             "chapter_versions": len(version_rows),
             "chapter_reviews": len(review_rows),
             "fact_events": len(fact_rows),
+            "character_states": len(character_state_rows),
             "jobs": len(job_rows),
             "job_events": len(job_event_rows),
             "model_traces": len(trace_rows),

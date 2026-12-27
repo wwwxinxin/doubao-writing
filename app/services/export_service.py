@@ -11,6 +11,7 @@ from app.models import (
     Chapter,
     ChapterReview,
     ChapterVersion,
+    CharacterStateEvent,
     FactEvent,
     Job,
     JobEvent,
@@ -130,6 +131,11 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         .where(SettingRelationship.project_id == project.id)
         .order_by(SettingRelationship.created_at.asc())
     ).all()
+    character_states = session.exec(
+        select(CharacterStateEvent)
+        .where(CharacterStateEvent.project_id == project.id)
+        .order_by(CharacterStateEvent.entry_id.asc(), CharacterStateEvent.chapter_no.asc())
+    ).all()
 
     return {
         "export_format": EXPORT_FORMAT,
@@ -139,6 +145,7 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "volumes": _jsonable_rows(volumes),
         "setting_entries": _jsonable_rows(setting_entries),
         "setting_relationships": _jsonable_rows(setting_relationships),
+        "character_states": _jsonable_rows(character_states),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),

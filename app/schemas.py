@@ -386,6 +386,23 @@ class SettingRelationshipUpdate(BaseModel):
     status: str | None = Field(default=None, max_length=30)
 
 
+class CharacterStateCreateRequest(BaseModel):
+    entry_id: str = Field(min_length=1, max_length=64)
+    chapter_id: str | None = None
+    chapter_no: int | None = Field(default=None, ge=1, le=10000)
+    status: str = Field(default="active", max_length=30)
+    location: str | None = Field(default=None, max_length=200)
+    summary: str = Field(default="", max_length=4000)
+
+
+class CharacterStateUpdateRequest(BaseModel):
+    chapter_id: str | None = None
+    chapter_no: int | None = Field(default=None, ge=1, le=10000)
+    status: str | None = Field(default=None, max_length=30)
+    location: str | None = Field(default=None, max_length=200)
+    summary: str | None = Field(default=None, max_length=4000)
+
+
 class SettingRelationshipRead(BaseModel):
     id: str
     project_id: str

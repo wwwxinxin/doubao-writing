@@ -80,6 +80,7 @@
                 <button id="tabOverview" class="tab active" type="button">项目总览</button>
                 <button id="tabStructure" class="tab" type="button">结构管理</button>
                 <button id="tabSettings" class="tab" type="button">设定资料</button>
+                <button id="tabCharacters" class="tab" type="button">角色状态</button>
                 <button id="tabForeshadows" class="tab" type="button">伏笔追踪</button>
                 <button id="tabOutline" class="tab" type="button">大纲设定</button>
                 <button id="tabWriting" class="tab" type="button">章节写作</button>
@@ -224,6 +225,39 @@
               <div id="settingsGraph" class="settings-graph"></div>
               <div id="settingsRelationList" class="settings-relation-list"></div>
             </section>
+          </section>
+
+          <section id="charactersPanel" class="characters-panel hidden">
+            <div class="character-toolbar card">
+              <div>
+                <span class="ov-eyebrow">角色随章状态</span>
+                <h3>生死 · 登场 · 退场 · 地点变化</h3>
+                <p id="charactersSummary" class="hint">给主要角色记录关键章节的状态变化；生成蓝图、正文和审稿时会按目标章节自动引用。发现“死后复出/写活”会提醒你核对。</p>
+              </div>
+              <div class="character-toolbar-actions">
+                <button id="addCharacterStateBtn" class="primary" type="button">记录状态</button>
+              </div>
+            </div>
+
+            <div id="characterStats" class="character-stats"></div>
+            <div id="characterReminder" class="character-reminder-banner hidden"></div>
+            <div id="characterNotice" class="character-notice hidden"></div>
+
+            <div class="character-controls card">
+              <div class="character-search-wrap">
+                <input id="characterSearchInput" type="search" placeholder="搜索角色名、身份、地点或状态说明…" autocomplete="off" />
+              </div>
+              <div id="characterFilters" class="character-filters">
+                <button class="chip active" data-character-filter="all" type="button">全部</button>
+                <button class="chip" data-character-filter="active" type="button">在场</button>
+                <button class="chip" data-character-filter="dead" type="button">死亡</button>
+                <button class="chip" data-character-filter="missing" type="button">失踪</button>
+                <button class="chip" data-character-filter="inactive" type="button">退场</button>
+                <button class="chip" data-character-filter="warning" type="button">需要核对</button>
+              </div>
+            </div>
+
+            <div id="characterStateList" class="character-list"></div>
           </section>
 
           <section id="foreshadowsPanel" class="foreshadows-panel hidden">
@@ -613,6 +647,58 @@
         </div>
       </section>
     </main>
+
+    <div id="characterStateModal" class="modal-overlay hidden">
+      <div class="modal-card character-modal-card">
+        <div class="modal-head">
+          <div>
+            <h3 id="characterStateModalTitle">记录随章状态</h3>
+            <p id="characterStateTargetInfo" class="hint hidden"></p>
+          </div>
+          <button id="closeCharacterStateModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">一条记录就是角色在这一章的状态快照；保存在场、失踪、死亡或退场后，人物设定里的当前状态会自动同步。死亡后的回忆或提及请选“回忆/提及”，不会改变生死。</p>
+        <div class="form-row-2">
+          <label>
+            角色
+            <select id="characterStateEntrySelect"></select>
+          </label>
+          <label>
+            发生在哪一章
+            <select id="characterStateChapterSelect"></select>
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            这一章的状态
+            <select id="characterStateStatusSelect">
+              <option value="active">在场</option>
+              <option value="missing">失踪</option>
+              <option value="dead">死亡</option>
+              <option value="inactive">退场</option>
+              <option value="unknown">未知</option>
+              <option value="flashback">回忆 / 提及（不改变生死）</option>
+            </select>
+          </label>
+          <label>
+            所在地点（可选）
+            <input id="characterStateLocationInput" maxlength="200" placeholder="例如：雾港灯塔 / 钟室" />
+          </label>
+        </div>
+        <label for="characterStateSummaryInput">状态说明</label>
+        <textarea id="characterStateSummaryInput" rows="4" maxlength="4000" placeholder="这一章角色发生了什么、状态为什么变化、在哪里。"></textarea>
+        <p id="characterStateHint" class="hint"></p>
+        <div class="modal-actions character-modal-actions">
+          <div class="character-modal-danger">
+            <button id="deleteCharacterStateBtn" class="ghost danger" type="button">删除记录</button>
+          </div>
+          <div class="character-modal-save">
+            <button id="cancelCharacterStateBtn" class="ghost" type="button">取消</button>
+            <button id="saveCharacterStateBtn" class="primary" type="button">保存状态</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div id="foreshadowModal" class="modal-overlay hidden">
       <div class="modal-card foreshadow-modal-card">

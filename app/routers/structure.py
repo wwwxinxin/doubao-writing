@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 from app.database import get_session
 from app.models import Chapter, ChapterReview, FactEvent, Job, Project, Volume
 from app.schemas import ProjectRead, VolumeCreate, VolumeRead, VolumeUpdate
+from app.services.character_state_service import build_character_state_tracker
 from app.services.fact_service import build_continuity_overview
 from app.services.setting_service import build_settings_stats
 
@@ -145,6 +146,9 @@ def get_project_overview(
     )
     continuity = build_continuity_overview(session, project_id)
     settings_stats = build_settings_stats(session, project_id)
+    char_tracker = build_character_state_tracker(session, project_id)
+    char_stats = char_tracker["stats"]
+    settings_stats["character_states"] = char_stats
 
     volume_ids = {volume.id for volume in volumes}
     chapters_by_volume: dict[str | None, list[Chapter]] = {volume.id: [] for volume in volumes}
@@ -278,6 +282,18 @@ def get_project_overview(
         for fact in proposed_facts[:6]
     ]
 
+    char_warning_items = [
+        {
+            "character_id": warning.get("character_id"),
+            "chapter_id": warning.get("chapter_id"),
+            "chapter_no": warning.get("chapter_no"),
+            "title": warning.get("character_name") or "未命名角色",
+            "detail": (warning.get("message") or "")[:140],
+        }
+        for warning in char_tracker["warnings"]
+        if warning.get("severity") == "warning"
+    ][:6]
+
     todos = [
         {
             "key": "foreshadows",
@@ -289,6 +305,19 @@ def get_project_overview(
             ),
             "items": foreshadow_items,
         },
+        *(
+            [
+                {
+                    "key": "character_states",
+                    "title": "角色状态待核对",
+                    "count": char_stats["warning_count"],
+                    "hint": f"有 {char_stats['warning_count']} 名角色的生死/在场状态存在疑点，点开角色状态逐条核对",
+                    "items": char_warning_items,
+                }
+            ]
+            if char_stats["warning_count"] > 0
+            else []
+        ),
         {
             "key": "facts",
             "title": "待确认事实",
@@ -339,6 +368,16 @@ def get_project_overview(
                 "items": [],
             },
         )
+    if char_stats["character_count"] > 0 and char_stats["tracked_count"] == 0:
+        todos.append(
+            {
+                "key": "character_states_setup",
+                "title": "角色还没有随章状态记录",
+                "count": 1,
+                "hint": "记录关键章节的生死、退场和地点变化，生成蓝图和正文时会自动按章节生效",
+                "items": [],
+            }
+        )
 
     next_chapter = None
     for item in chapter_items:
@@ -384,6 +423,7 @@ def get_project_overview(
             "stale_foreshadow_count": continuity.get("stale_foreshadow_count", 0),
         },
         "settings": settings_stats,
+        "character_states": char_stats,
     }
 
 
