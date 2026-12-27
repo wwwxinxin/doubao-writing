@@ -21,6 +21,14 @@ class ModelResponseError(RuntimeError):
     """供应商返回了无法按 OpenAI 兼容协议处理的内容。"""
 
 
+class ModelReasoningExhaustedError(ModelResponseError):
+    """推理型模型把全部输出额度用于 reasoning，未产出任何正文。
+
+    这类失败通常是采样随机性导致的（同一提示词重试往往成功），
+    网关会放宽 max_tokens 后自动重试一次，而不是直接让上层任务失败。
+    """
+
+
 RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 8.0
@@ -320,6 +328,7 @@ class LLMGateway:
             payload["reasoning_effort"] = reasoning_effort
 
         last_error: Exception | None = None
+        reasoning_retried = False
         async with httpx.AsyncClient(timeout=timeout) as client:
             for attempt in range(1, self.max_attempts + 1):
                 response: httpx.Response | None = None
@@ -363,11 +372,11 @@ class LLMGateway:
                             )
                         if finish_reason == "length":
                             if has_reasoning:
-                                raise ModelResponseError(
+                                raise ModelReasoningExhaustedError(
                                     "模型把输出额度用在了推理内容上，没有产出正文（finish_reason=length）。"
                                     "该模型属于推理型模型，请增大 max_tokens（例如 4000 以上）或缩短输入。"
                                 )
-                            raise ModelResponseError(
+                            raise ModelReasoningExhaustedError(
                                 "模型输出在产生正文前达到长度上限（finish_reason=length），请增大 max_tokens 或缩短输入。"
                             )
                         if has_reasoning:
@@ -385,6 +394,24 @@ class LLMGateway:
                     return str(content), usage
                 except Exception as exc:  # noqa: BLE001 - 需要按类型决定是否重试
                     last_error = exc
+                    if (
+                        isinstance(exc, ModelReasoningExhaustedError)
+                        and not reasoning_retried
+                        and attempt < self.max_attempts
+                    ):
+                        # 推理型模型偶发把全部额度用于思考：同一提示词重试往往成功。
+                        # 先尝试把 max_tokens 提到配置允许的上限，再重试一次。
+                        reasoning_retried = True
+                        cap = payload.get("max_tokens")
+                        try:
+                            cap_tokens, _, _ = self._runtime_limits(None)
+                            if cap_tokens:
+                                cap = max(int(cap or 0), int(cap_tokens))
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if cap:
+                            payload["max_tokens"] = int(cap)
+                        continue
                     can_retry = (
                         attempt < self.max_attempts
                         and self._is_retryable_error(exc)

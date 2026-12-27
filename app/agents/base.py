@@ -1,9 +1,92 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.llm.gateway import LLMGateway
+
+_CJK_CHAR_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3001-\u303f\uff01-\uff5e]"
+)
+_LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+
+
+def count_text_words(text: str) -> int:
+    """与应用正文 word_count 一致：中文汉字/标点 + 英文数字词。"""
+    value = text or ""
+    return len(_CJK_CHAR_RE.findall(value)) + len(_LATIN_WORD_RE.findall(value))
+
+
+def blueprint_word_bounds(blueprint: dict[str, Any] | None) -> tuple[int, int] | None:
+    """读取蓝图中的目标字数区间 [min, max]。"""
+    if not isinstance(blueprint, dict):
+        return None
+    raw = blueprint.get("target_word_count")
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        raw = [raw.get("min", raw.get("min_words")), raw.get("max", raw.get("max_words"))]
+    if isinstance(raw, str):
+        raw = [int(item) for item in re.findall(r"\d+", raw)]
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        try:
+            low, high = int(raw[0]), int(raw[1])
+        except (TypeError, ValueError):
+            return None
+        if low <= 0 or high <= 0 or high < low:
+            return None
+        return low, high
+    return None
+
+
+def resolve_word_bounds(
+    blueprint: dict[str, Any] | None,
+    chapter: Any = None,
+    project: Any = None,
+    *,
+    allow_fallback: bool = True,
+) -> tuple[int, int] | None:
+    bounds = blueprint_word_bounds(blueprint)
+    if bounds is not None:
+        return bounds
+    if not allow_fallback:
+        return None
+    target = None
+    if chapter is not None:
+        target = getattr(chapter, "target_words", None)
+    if not target and project is not None:
+        target = getattr(project, "chapter_target_words", None)
+    if target:
+        try:
+            value = int(target)
+        except (TypeError, ValueError):
+            return None
+        if value > 0:
+            return max(100, int(round(value * 0.85))), int(round(value * 1.15))
+    return None
+
+
+def render_draft_length_constraint(bounds: tuple[int, int] | None) -> str:
+    if bounds is None:
+        return ""
+    low, high = bounds
+    target = int(round((low + high) / 2))
+    return f"""
+【篇幅硬约束】
+本章正文按“汉字+中文标点+英文数字词”统计，必须控制在 {low}–{high} 字之间（建议约 {target} 字），绝对不得超过 {high} 字。
+动笔前先按场景分配篇幅；写完后自查，如超长必须删减重复描写、次要动作与解释性句子，但不得删除蓝图规定的必写事件、关键线索和章末钩子。"""
+
+
+def render_fix_length_constraint(bounds: tuple[int, int] | None, current_words: int) -> str:
+    if bounds is None:
+        return ""
+    low, high = bounds
+    target = int(round((low + high) / 2))
+    return f"""
+【篇幅硬约束】
+修复后的完整正文按“汉字+中文标点+英文数字词”统计，必须控制在 {low}–{high} 字之间（建议约 {target} 字），绝对不得超过 {high} 字。当前正文约 {current_words} 字。
+如当前超长，请优先压缩重复描写、次要动作与解释性句子，但必须保留全部必写事件、关键证据、人物动机和章末钩子；如不足，只补足必要细节，不得新增蓝图外重大设定。"""
 
 
 @dataclass

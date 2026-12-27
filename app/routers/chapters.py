@@ -1159,7 +1159,10 @@ async def review_chapter(
         response_content, usage = await llm_gateway.chat(
             messages,
             temperature=0.25,
-            max_tokens=6000,
+            # 推理型模型（MiniMax M3 等）可能把大量额度用于 reasoning_content；
+            # 审稿 JSON 本身很小，给推理留足余量，避免偶发 finish_reason=length；
+            # 网关在推理耗尽额度时还会自动放宽上限重试一次。
+            max_tokens=12000,
             json_mode=True,
         )
     except Exception as exc:

@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.agents.base import render_draft_length_constraint, resolve_word_bounds
 from app.models import Chapter, Project
 from app.services.prompt_registry_service import get_prompt
 
-DRAFT_PROMPT_VERSION = "draft_v1"
+DRAFT_PROMPT_VERSION = "draft_v2"
 
 DEFAULT_SYSTEM_PROMPT = """你是长篇小说正文生成引擎。
 请严格依据已批准的章节施工蓝图生成可直接阅读的小说正文，不要输出大纲、解释、创作说明或 Markdown 代码块。
@@ -16,7 +17,8 @@ DEFAULT_SYSTEM_PROMPT = """你是长篇小说正文生成引擎。
 3. 保持人物动机、称谓、时间线和世界观一致；
 4. 不提前揭示蓝图禁止揭示的信息，不新增会破坏后续章节的重大设定；
 5. 结尾落实章末钩子；
-6. 输出 Markdown 正文，可使用自然段和场景分隔，但不要输出章节标题。"""
+6. 输出 Markdown 正文，可使用自然段和场景分隔，但不要输出章节标题；
+7. 严格遵守用户消息给出的【篇幅硬约束】与蓝图目标字数区间，不得超写；如篇幅与细节冲突，优先删减次要描写和重复解释，保留必写事件与章末钩子。"""
 
 
 class DraftAgent:
@@ -33,6 +35,8 @@ class DraftAgent:
         continuity_context: str = "暂无已确认的跨章事实。",
     ) -> list[dict[str, str]]:
         blueprint_text = json.dumps(blueprint, ensure_ascii=False, indent=2)
+        bounds = resolve_word_bounds(blueprint, chapter, project)
+        length_constraint = render_draft_length_constraint(bounds)
 
         system = get_prompt("draft_system", DEFAULT_SYSTEM_PROMPT)
 
@@ -56,6 +60,7 @@ L2 卷纲：
 
 已批准施工蓝图：
 {blueprint_text}
+{length_constraint}
 
 请生成本章正文。"""
 

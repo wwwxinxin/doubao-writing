@@ -3,6 +3,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.agents.base import (
+    count_text_words,
+    render_fix_length_constraint,
+    resolve_word_bounds,
+)
 from app.models import Chapter, Project
 from app.services.prompt_registry_service import get_prompt
 from app.services.review_config_service import (
@@ -12,7 +17,7 @@ from app.services.review_config_service import (
 )
 
 REVIEW_PROMPT_VERSION = "review_v3"
-FIX_PROMPT_VERSION = "fix_v3"
+FIX_PROMPT_VERSION = "fix_v4"
 
 DEFAULT_REVIEW_SYSTEM_PROMPT = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
 只输出 JSON，不要输出 Markdown 代码块或正文改写。
@@ -22,7 +27,8 @@ DEFAULT_REVIEW_SYSTEM_PROMPT = """你是严格的长篇小说章节审稿编辑�
 
 DEFAULT_FIX_SYSTEM_PROMPT = """你是小说正文修复引擎。请根据审稿意见和施工蓝图修改当前章节，输出完整修订后的正文。
 不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
-保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。"""
+保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。
+必须遵守用户消息给出的【篇幅硬约束】和蓝图目标字数区间：修复后不得超出上限，超长时优先压缩重复描写、次要动作与解释性句子，但保留必写事件、关键线索和章末钩子。"""
 
 
 class ReviewAgent:
@@ -102,6 +108,8 @@ L2 卷纲：
         review_config = get_review_config(project)
         fix_instructions = render_fix_instructions(review_config)
         system = get_prompt("fix_system", DEFAULT_FIX_SYSTEM_PROMPT)
+        bounds = resolve_word_bounds(blueprint, chapter, project)
+        length_constraint = render_fix_length_constraint(bounds, count_text_words(draft))
 
         user = f"""作品：{project.title}
 章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
@@ -119,6 +127,7 @@ L2 卷纲：
 
 待修复正文：
 {draft}
+{length_constraint}
 
 请输出完整修订版正文。"""
 

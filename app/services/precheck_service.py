@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlmodel import Session, select
 
+from app.agents.base import blueprint_word_bounds, count_text_words
 from app.models import Chapter, Project
 from app.services import fact_service, generation_settings_service
 
@@ -430,6 +431,39 @@ def _check_words(
     }
 
 
+def _check_length(
+    draft_text: str,
+    blueprint: dict[str, Any],
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """按蓝图目标字数区间做确定性篇幅检查，避免只依赖模型审稿发现超长/过短。"""
+    words = count_text_words(draft_text)
+    bounds = blueprint_word_bounds(blueprint)
+    if bounds is None:
+        return [], {"word_count": words, "target_range": None}
+    low, high = bounds
+    issues: list[dict[str, str]] = []
+    if words > high:
+        overflow = words - high
+        # 明显超出上限（超过上限 10%）计为 major，直接阻断通过并进入自动修复；
+        # 轻微超出只记为 minor，避免硬性卡 1–2 个字导致无限修复循环。
+        severity = "major" if words > int(high * 1.1) else "minor"
+        issues.append(
+            _issue(
+                "word_count_over_limit",
+                severity,
+                "pacing",
+                f"正文按应用口径约 {words} 字，超过蓝图目标上限 {high} 字（超出 {overflow} 字）。",
+                evidence=f"目标区间 {low}–{high} 字，实际约 {words} 字",
+                suggestion=(
+                    f"压缩重复描写、次要动作和解释性句子，把正文控制在 {high} 字以内，"
+                    "同时保留蓝图必写事件、关键线索和章末钩子。"
+                ),
+            )
+        )
+    # 只做“超上限”确定性提醒；过短由模型审稿判断，避免对短测试稿/大纲片段产生噪音。
+    return issues, {"word_count": words, "target_range": [low, high]}
+
+
 def run_prechecks(
     session: Session,
     project: Project,
@@ -487,6 +521,8 @@ def run_prechecks(
         list(config["meta_phrases"]),
     )
     issues.extend(word_issues)
+    length_issues, length_stats = _check_length(draft, blueprint_dict)
+    issues.extend(length_issues)
 
     # 同一 code 去重，保持严重度更高者在前。
     deduped: dict[str, dict[str, str]] = {}
@@ -508,5 +544,6 @@ def run_prechecks(
             "minor": sum(1 for item in ordered if item["severity"] == "minor"),
             "foreshadow": foreshadow_stats,
             "word_hits": word_stats,
+            "length": length_stats,
         },
     }

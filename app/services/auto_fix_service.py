@@ -62,7 +62,8 @@ async def _run_review(
         response_content, usage = await llm_gateway.chat(
             messages,
             temperature=0.25,
-            max_tokens=6000,
+            # 与手动审稿保持一致：给推理型模型预留充足推理额度。
+            max_tokens=12000,
             json_mode=True,
         )
     except Exception as exc:  # noqa: BLE001 - 需要写入 Trace 后转成 SSE 错误
