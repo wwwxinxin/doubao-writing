@@ -25,6 +25,10 @@ const state = {
   chapters: [],
   contentSearchResults: [],
   contentSearching: false,
+  contentSearchMeta: null,
+  contentSearchQuery: "",
+  contentSearchSemantic: false,
+  contentSearchSeq: 0,
   currentChapter: null,
   chapterDirty: false,
   recapDirty: false,
@@ -1279,8 +1283,16 @@ function resetChapterPanel() {
   resetEditorRecoverySession();
   state.contentSearchResults = [];
   state.contentSearching = false;
+  state.contentSearchMeta = null;
+  state.contentSearchQuery = "";
+  state.contentSearchSemantic = false;
+  state.contentSearchSeq += 1;
   $("contentSearchInput").value = "";
   $("contentSearchScope").value = "current";
+  $("contentSearchSemantic").checked = false;
+  $("contentSearchSubmit").disabled = false;
+  $("contentSearchSubmit").textContent = "搜索";
+  updateContentSearchModeUI();
   $("contentSearchResults").classList.add("hidden");
   $("contentSearchResults").innerHTML = "";
   $("chapterList").innerHTML = '<p class="empty">加载中…</p>';
@@ -2176,27 +2188,45 @@ async function mergeChapterIntoPrevious(sourceId, targetId) {
   await selectChapter(targetId);
 }
 
-function highlightSearchText(text, query) {
+function highlightSearchKeywords(text, keywords) {
   const source = text || "";
-  const keyword = (query || "").trim();
-  if (!keyword) return escapeHtml(source);
+  const words = [];
+  for (const raw of keywords || []) {
+    const word = String(raw || "").trim();
+    if (word && !words.some((item) => item.toLowerCase() === word.toLowerCase())) {
+      words.push(word);
+    }
+  }
+  if (!words.length) return escapeHtml(source);
+  words.sort((a, b) => b.length - a.length);
 
   const lowerSource = source.toLowerCase();
-  const lowerKeyword = keyword.toLowerCase();
   let result = "";
   let cursor = 0;
-
   while (cursor < source.length) {
-    const position = lowerSource.indexOf(lowerKeyword, cursor);
-    if (position < 0) {
+    let bestPos = -1;
+    let bestWord = "";
+    for (const word of words) {
+      const pos = lowerSource.indexOf(word.toLowerCase(), cursor);
+      if (pos < 0) continue;
+      if (bestPos < 0 || pos < bestPos || (pos === bestPos && word.length > bestWord.length)) {
+        bestPos = pos;
+        bestWord = word;
+      }
+    }
+    if (bestPos < 0) {
       result += escapeHtml(source.slice(cursor));
       break;
     }
-    result += escapeHtml(source.slice(cursor, position));
-    result += `<mark>${escapeHtml(source.slice(position, position + keyword.length))}</mark>`;
-    cursor = position + keyword.length;
+    result += escapeHtml(source.slice(cursor, bestPos));
+    result += `<mark>${escapeHtml(source.slice(bestPos, bestPos + bestWord.length))}</mark>`;
+    cursor = bestPos + bestWord.length;
   }
   return result;
+}
+
+function highlightSearchText(text, query) {
+  return highlightSearchKeywords(text, [query]);
 }
 
 function formatSearchDate(value) {
@@ -2206,40 +2236,111 @@ function formatSearchDate(value) {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+function updateContentSearchModeUI() {
+  const checkbox = $("contentSearchSemantic");
+  if (!checkbox) return;
+  const semantic = checkbox.checked;
+  $("contentSearchInput").placeholder = semantic
+    ? "用一句话描述想找的内容，AI 会理解并重排"
+    : "搜索全书正文关键词";
+  if (!state.contentSearching) {
+    $("contentSearchSubmit").textContent = semantic ? "AI 搜索" : "搜索";
+  }
+}
+
+function renderContentSearchMeta() {
+  const meta = state.contentSearchMeta;
+  if (!meta) return "";
+  const applied = Boolean(meta.applied && !meta.fallback);
+  const keywords = (meta.keywords || []).filter(Boolean);
+  const parts = [
+    `<div class="search-semantic-summary${applied ? "" : " is-fallback"}">`,
+    '<div class="search-semantic-head">',
+    `<span class="search-semantic-badge">${applied ? "AI 语义" : "本地回退"}</span>`,
+    `<span class="search-semantic-count">${
+      applied
+        ? `AI 筛选 ${meta.ranked_count || 0} 条 · 扩展召回 ${meta.expanded_count || 0} 条`
+        : `本地命中 ${meta.local_total || 0} 条`
+    }</span>`,
+    "</div>",
+  ];
+  if (meta.interpretation) {
+    parts.push(
+      `<p class="search-semantic-intent"><span>理解为</span>${escapeHtml(meta.interpretation)}</p>`
+    );
+  }
+  if (keywords.length) {
+    parts.push(
+      `<div class="search-keyword-row"><span class="search-keyword-label">扩展词</span>${keywords
+        .map((keyword) => `<span class="search-keyword-chip">${escapeHtml(keyword)}</span>`)
+        .join("")}</div>`
+    );
+  }
+  if (meta.notice) {
+    parts.push(`<p class="search-semantic-notice">${escapeHtml(meta.notice)}</p>`);
+  }
+  parts.push("</div>");
+  return parts.join("");
+}
+
 function renderContentSearchResults(query) {
   const panel = $("contentSearchResults");
   if (state.contentSearching) {
-    panel.innerHTML = '<p class="hint">搜索中…</p>';
+    panel.innerHTML = state.contentSearchSemantic
+      ? '<p class="hint">AI 正在理解查询并重排片段，通常需要几秒…</p>'
+      : '<p class="hint">搜索中…</p>';
     panel.classList.remove("hidden");
     return;
   }
 
+  const meta = state.contentSearchMeta;
   if (!state.contentSearchResults.length) {
-    panel.innerHTML = `<p class="hint">没有找到包含“${escapeHtml(query)}”的正文。</p>`;
+    if (meta) {
+      panel.innerHTML = `${renderContentSearchMeta()}<p class="hint">${
+        meta.applied
+          ? "AI 没有筛出相关片段，可以换个说法再试一次。"
+          : "没有找到匹配片段，可以换个关键词再试一次。"
+      }</p>`;
+    } else {
+      panel.innerHTML = `<p class="hint">没有找到包含“${escapeHtml(query)}”的正文。可以换个关键词，或勾选“AI 语义”用一句话描述想找的内容。</p>`;
+    }
     panel.classList.remove("hidden");
     return;
   }
 
-  panel.innerHTML = state.contentSearchResults
-    .map((item) => {
-      const dateText = formatSearchDate(item.created_at);
-      const meta = [
-        `v${item.version_no}`,
-        item.version_kind_label,
-        dateText,
-        `${item.match_count} 处命中`,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      return `
-        <button class="search-result-item" data-chapter-id="${item.chapter_id}" type="button">
-          <span class="search-result-title">第 ${item.chapter_no} 章 · ${escapeHtml(item.chapter_title)}</span>
-          <span class="search-result-meta">${escapeHtml(meta)}</span>
-          <span class="search-result-snippet">${highlightSearchText(item.snippet, query)}</span>
-        </button>
-      `;
-    })
-    .join("");
+  const semanticKeywords = meta?.applied ? meta.keywords || [] : [];
+  panel.innerHTML =
+    renderContentSearchMeta() +
+    state.contentSearchResults
+      .map((item) => {
+        const dateText = formatSearchDate(item.created_at);
+        const metaParts = [`v${item.version_no}`, item.version_kind_label, dateText];
+        if (item.semantic_matched === "ranked") {
+          metaParts.push("AI 语义重排", `相关度 ${item.semantic_score}`);
+        } else if (item.semantic_matched === "expanded") {
+          metaParts.push("AI 扩展词召回");
+        } else {
+          metaParts.push(`${item.match_count} 处命中`);
+        }
+        const metaText = metaParts.filter(Boolean).join(" · ");
+        const reason = item.semantic_reason
+          ? `<span class="search-result-reason">AI：${escapeHtml(item.semantic_reason)}</span>`
+          : "";
+        const expandedKeywords = item.semantic_keywords?.length
+          ? `<span class="search-result-reason">命中扩展词：${escapeHtml(item.semantic_keywords.join("、"))}</span>`
+          : "";
+        const highlightWords = [...semanticKeywords, query];
+        return `
+          <button class="search-result-item" data-chapter-id="${item.chapter_id}" type="button">
+            <span class="search-result-title">第 ${item.chapter_no} 章 · ${escapeHtml(item.chapter_title)}</span>
+            <span class="search-result-meta">${escapeHtml(metaText)}</span>
+            ${reason}
+            ${expandedKeywords}
+            <span class="search-result-snippet">${highlightSearchKeywords(item.snippet, highlightWords)}</span>
+          </button>
+        `;
+      })
+      .join("");
   panel.classList.remove("hidden");
 
   panel.querySelectorAll("[data-chapter-id]").forEach((button) => {
@@ -2253,26 +2354,48 @@ async function searchProjectContent(event) {
 
   const query = $("contentSearchInput").value.trim();
   if (!query) {
+    state.contentSearchSeq += 1;
     state.contentSearchResults = [];
+    state.contentSearchMeta = null;
+    state.contentSearchQuery = "";
     $("contentSearchResults").classList.add("hidden");
     return;
   }
 
   const scope = $("contentSearchScope").value || "current";
+  const semantic = $("contentSearchSemantic").checked;
+  const seq = ++state.contentSearchSeq;
   state.contentSearching = true;
+  state.contentSearchSemantic = semantic;
+  state.contentSearchQuery = query;
+  state.contentSearchMeta = null;
+  $("contentSearchSubmit").disabled = true;
+  $("contentSearchSemantic").disabled = true;
+  $("contentSearchSubmit").textContent = semantic ? "AI 搜索中…" : "搜索中…";
   renderContentSearchResults(query);
 
   try {
     const params = new URLSearchParams({ q: query, scope, limit: "30" });
+    if (semantic) params.set("mode", "semantic");
     const data = await request(
       `/api/projects/${state.currentProject.id}/search?${params.toString()}`
     );
+    if (seq !== state.contentSearchSeq) return;
     state.contentSearchResults = data.items || [];
+    state.contentSearchMeta = data.semantic || null;
     state.contentSearching = false;
+    $("contentSearchSubmit").disabled = false;
+    $("contentSearchSemantic").disabled = false;
+    updateContentSearchModeUI();
     renderContentSearchResults(query);
   } catch (error) {
+    if (seq !== state.contentSearchSeq) return;
     state.contentSearching = false;
     state.contentSearchResults = [];
+    state.contentSearchMeta = null;
+    $("contentSearchSubmit").disabled = false;
+    $("contentSearchSemantic").disabled = false;
+    updateContentSearchModeUI();
     $("contentSearchResults").innerHTML =
       `<p class="hint">搜索失败：${escapeHtml(error.message)}</p>`;
     $("contentSearchResults").classList.remove("hidden");
@@ -9833,6 +9956,7 @@ $("importManuscriptInput").addEventListener("change", handleManuscriptSelected);
 $("confirmManuscriptImportBtn").addEventListener("click", confirmManuscriptImport);
 $("cancelManuscriptImportBtn").addEventListener("click", cancelManuscriptImport);
 $("contentSearchForm").addEventListener("submit", searchProjectContent);
+$("contentSearchSemantic").addEventListener("change", updateContentSearchModeUI);
 $("toggleRecapBtn").addEventListener("click", toggleRecapPanel);
 $("saveRecapBtn").addEventListener("click", saveChapterRecap);
 $("generateRecapBtn").addEventListener("click", generateChapterRecap);

@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 from sqlmodel import Session, select
 
-from app.models import Chapter, ChapterVersion
+from app.agents.search_agent import (
+    SEMANTIC_MAX_CANDIDATES,
+    SEMANTIC_SEARCH_AGENT_NAME,
+    SEMANTIC_SEARCH_PROMPT_VERSION,
+    SemanticSearchAgent,
+    SemanticSearchAgentError,
+)
+from app.llm.gateway import ModelNotConfiguredError, format_model_error, llm_gateway
+from app.models import Chapter, ChapterVersion, Project
+from app.services.trace_service import record_model_trace
 
 _VERSION_KIND_NAMES = {
     "manual_save": "手动保存",
@@ -119,7 +129,7 @@ def search_project_content(
 ) -> dict[str, Any]:
     query = (query or "").strip()
     if not query:
-        return {"query": query, "scope": scope, "total": 0, "items": []}
+        return {"query": query, "scope": scope, "mode": "keyword", "total": 0, "items": []}
 
     terms = query_terms(query)
     query_lower = query.lower()
@@ -133,7 +143,7 @@ def search_project_content(
     chapter_map = {chapter.id: chapter for chapter in chapters}
 
     if not chapter_map:
-        return {"query": query, "scope": scope, "total": 0, "items": []}
+        return {"query": query, "scope": scope, "mode": "keyword", "total": 0, "items": []}
 
     versions = session.exec(
         select(ChapterVersion)
@@ -198,6 +208,208 @@ def search_project_content(
     return {
         "query": query,
         "scope": scope,
+        "mode": "keyword",
         "total": len(candidates),
         "items": items,
+    }
+
+
+def _compact_notice(text: str, limit: int = 180) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) > limit:
+        cleaned = cleaned[: limit - 1] + "…"
+    return cleaned
+
+
+def _semantic_meta(
+    *,
+    applied: bool,
+    fallback: bool,
+    interpretation: str = "",
+    keywords: list[str] | None = None,
+    candidate_count: int = 0,
+    ranked_count: int = 0,
+    expanded_count: int = 0,
+    local_total: int = 0,
+    latency_ms: int = 0,
+    notice: str = "",
+) -> dict[str, Any]:
+    return {
+        "applied": applied,
+        "fallback": fallback,
+        "interpretation": interpretation,
+        "keywords": keywords or [],
+        "candidate_count": candidate_count,
+        "ranked_count": ranked_count,
+        "expanded_count": expanded_count,
+        "local_total": local_total,
+        "latency_ms": latency_ms,
+        "model": llm_gateway.model or "",
+        "notice": notice,
+    }
+
+
+async def search_project_content_semantic(
+    session: Session,
+    project: Project,
+    query: str,
+    *,
+    scope: str = "current",
+    limit: int = 20,
+) -> dict[str, Any]:
+    """AI 语义检索：查询理解 + 关键词扩展 + 候选重排，失败时回退本地关键词检索。"""
+    query = (query or "").strip()
+    limit = max(1, min(int(limit or 20), 100))
+    local = search_project_content(session, project.id, query, scope=scope, limit=limit)
+    local_items: list[dict[str, Any]] = local["items"]
+    local_total = int(local["total"])
+    candidates = [
+        {
+            "id": f"c{index + 1}",
+            "chapter_no": item.get("chapter_no"),
+            "chapter_title": item.get("chapter_title") or "",
+            "snippet": item.get("snippet") or "",
+        }
+        for index, item in enumerate(local_items[:SEMANTIC_MAX_CANDIDATES])
+    ]
+    candidate_map = {candidate["id"]: item for candidate, item in zip(candidates, local_items)}
+    candidate_ids = set(candidate_map)
+    local_pool_version_ids = {item["version_id"] for item in local_items[:SEMANTIC_MAX_CANDIDATES]}
+
+    def fallback_payload(notice: str, latency_ms: int = 0) -> dict[str, Any]:
+        return {
+            "query": query,
+            "scope": scope,
+            "mode": "semantic",
+            "total": local_total,
+            "items": local_items,
+            "semantic": _semantic_meta(
+                applied=False,
+                fallback=True,
+                candidate_count=len(candidates),
+                local_total=local_total,
+                latency_ms=latency_ms,
+                notice=_compact_notice(notice),
+            ),
+        }
+
+    if not query:
+        return fallback_payload("")
+
+    messages = SemanticSearchAgent.build_messages(project, query, candidates, scope=scope)
+    started = time.perf_counter()
+    usage: dict[str, Any] | None = None
+    try:
+        content, usage = await llm_gateway.chat(
+            messages,
+            temperature=0.1,
+            max_tokens=1400,
+            json_mode=True,
+        )
+    except ModelNotConfiguredError:
+        return fallback_payload("尚未配置模型，已使用本地关键词检索；配置模型后可用 AI 理解查询并重排片段。")
+    except Exception as exc:  # noqa: BLE001 - AI 检索失败不能阻断本地搜索
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        message = format_model_error(
+            exc,
+            base_url=llm_gateway.base_url,
+            model=llm_gateway.model,
+        )
+        record_model_trace(
+            project_id=project.id,
+            agent_name=SEMANTIC_SEARCH_AGENT_NAME,
+            prompt_version=SEMANTIC_SEARCH_PROMPT_VERSION,
+            messages=messages,
+            usage=usage,
+            latency_ms=latency_ms,
+            status="failed",
+            error_message=str(exc),
+        )
+        return fallback_payload(
+            f"AI 语义分析失败，已回退本地关键词检索：{message}",
+            latency_ms=latency_ms,
+        )
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    try:
+        data = SemanticSearchAgent.parse_json(content)
+        normalized = SemanticSearchAgent.normalize_result(data, candidate_ids)
+    except SemanticSearchAgentError as exc:
+        record_model_trace(
+            project_id=project.id,
+            agent_name=SEMANTIC_SEARCH_AGENT_NAME,
+            prompt_version=SEMANTIC_SEARCH_PROMPT_VERSION,
+            messages=messages,
+            response_content=content,
+            usage=usage,
+            latency_ms=latency_ms,
+            status="parse_error",
+            error_message=str(exc),
+        )
+        return fallback_payload(
+            f"AI 语义分析结果无法解析，已回退本地关键词检索：{exc}",
+            latency_ms=latency_ms,
+        )
+
+    record_model_trace(
+        project_id=project.id,
+        agent_name=SEMANTIC_SEARCH_AGENT_NAME,
+        prompt_version=SEMANTIC_SEARCH_PROMPT_VERSION,
+        messages=messages,
+        response_content=content,
+        usage=usage,
+        latency_ms=latency_ms,
+        status="success",
+    )
+
+    interpretation = normalized["interpretation"]
+    keywords: list[str] = normalized["keywords"]
+    ranked_ids = [item["id"] for item in normalized["ranking"]]
+    ranked_items: list[dict[str, Any]] = []
+    for rank in normalized["ranking"]:
+        payload = dict(candidate_map[rank["id"]])
+        payload["semantic_matched"] = "ranked"
+        payload["semantic_score"] = rank["score"]
+        payload["semantic_reason"] = rank["reason"]
+        ranked_items.append(payload)
+
+    expanded_items: list[dict[str, Any]] = []
+    if keywords:
+        expanded = search_project_content(
+            session,
+            project.id,
+            " ".join(keywords),
+            scope=scope,
+            limit=limit,
+        )
+        seen_version_ids = {item["version_id"] for item in ranked_items}
+        for item in expanded["items"]:
+            if item["version_id"] in seen_version_ids or item["version_id"] in local_pool_version_ids:
+                continue
+            payload = dict(item)
+            haystack = f"{payload.get('chapter_title') or ''}\n{payload.get('snippet') or ''}".lower()
+            matched = [keyword for keyword in keywords if keyword.lower() in haystack]
+            payload["semantic_matched"] = "expanded"
+            payload["semantic_keywords"] = matched[:6]
+            expanded_items.append(payload)
+            seen_version_ids.add(payload["version_id"])
+
+    items = (ranked_items + expanded_items)[:limit]
+    return {
+        "query": query,
+        "scope": scope,
+        "mode": "semantic",
+        "total": len(items),
+        "items": items,
+        "semantic": _semantic_meta(
+            applied=True,
+            fallback=False,
+            interpretation=interpretation,
+            keywords=keywords,
+            candidate_count=len(candidates),
+            ranked_count=len(ranked_items),
+            expanded_count=len(expanded_items),
+            local_total=local_total,
+            latency_ms=latency_ms,
+        ),
     }

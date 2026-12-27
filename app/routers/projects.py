@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -209,16 +210,25 @@ def update_review_config(
 
 
 @router.get("/{project_id}/search")
-def search_project_content(
+async def search_project_content(
     project_id: str,
     q: str = Query(..., min_length=1, max_length=200),
     scope: str = Query("current", pattern="^(current|versions)$"),
+    mode: Literal["keyword", "semantic"] = Query("keyword"),
     limit: int = Query(20, ge=1, le=100),
     session: Session = Depends(get_session),
 ):
     project = session.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+    if mode == "semantic":
+        return await search_service.search_project_content_semantic(
+            session,
+            project,
+            q,
+            scope=scope,
+            limit=limit,
+        )
     return search_service.search_project_content(
         session,
         project_id,
