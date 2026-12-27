@@ -38,7 +38,12 @@ const state = {
   outlines: [],
   currentOutline: null,
   outlineDirty: false,
-  activeTab: "outline",
+  activeTab: "overview",
+  projectOverview: null,
+  overviewChapterFilter: "all",
+  editingVolumeId: "",
+  chapterSettingsMode: "edit",
+  chapterSettingsChapterId: "",
   blueprint: null,
   blueprintJobId: null,
   blueprintFailedJobId: null,
@@ -448,11 +453,26 @@ function renderProjects() {
   list.innerHTML = state.projects
     .map((project) => {
       const active = state.currentProject?.id === project.id ? "active" : "";
-      const meta = project.genre || project.logline || "未填写题材和简介";
+      const meta = [project.genre, project.sub_genre].filter(Boolean).join(" · ") || "未填写题材";
+      const totalWords = Number(project.total_words || 0);
+      const targetWords = Number(project.target_words || 0);
+      const percent = targetWords > 0 ? Math.min(100, Math.round((totalWords / targetWords) * 100)) : 0;
       return `
-        <button class="project-item ${active}" data-project-id="${project.id}">
-          <span class="item-title">${escapeHtml(project.title)}</span>
-          <span class="item-meta">${escapeHtml(meta)}</span>
+        <button class="project-item project-card ${active}" data-project-id="${project.id}" type="button">
+          <span class="project-card-top">
+            <span class="item-title">${escapeHtml(project.title)}</span>
+            <span class="project-card-tag">${escapeHtml(meta)}</span>
+          </span>
+          <span class="project-card-logline">${escapeHtml(project.logline || "还没有一句话故事")}</span>
+          <span class="project-card-progress">
+            <span class="project-card-track"><span style="width:${percent}%"></span></span>
+            <span class="project-card-percent">${targetWords > 0 ? `${percent}%` : "未设目标"}</span>
+          </span>
+          <span class="project-card-stats">
+            <span><strong>${(totalWords / 10000).toFixed(1)}</strong> 万字</span>
+            <span><strong>${project.chapter_count || 0}</strong> 章</span>
+            <span><strong>${project.volume_count || 0}</strong> 卷</span>
+          </span>
         </button>
       `;
     })
@@ -645,10 +665,25 @@ function cancelManuscriptImport() {
 
 function switchTab(tab) {
   state.activeTab = tab;
+  $("tabOverview").classList.toggle("active", tab === "overview");
+  $("tabStructure").classList.toggle("active", tab === "structure");
   $("tabOutline").classList.toggle("active", tab === "outline");
   $("tabWriting").classList.toggle("active", tab === "writing");
+  $("overviewPanel").classList.toggle("hidden", tab !== "overview");
+  $("structurePanel").classList.toggle("hidden", tab !== "structure");
   $("outlinePanel").classList.toggle("hidden", tab !== "outline");
   $("writingPanel").classList.toggle("hidden", tab !== "writing");
+}
+
+async function switchProjectTab(tab) {
+  switchTab(tab);
+  if (!state.currentProject) return;
+  if (tab === "overview") {
+    await loadProjectOverview();
+  } else if (tab === "structure") {
+    if (!state.projectOverview) await loadProjectOverview();
+    else renderStructure();
+  }
 }
 
 function updateOutlineLevelUI() {
@@ -992,6 +1027,11 @@ async function selectProject(projectId) {
 
   state.currentProject = state.projects.find((p) => p.id === projectId) || null;
   state.currentChapter = null;
+  state.projectOverview = null;
+  state.overviewChapterFilter = "all";
+  state.editingVolumeId = "";
+  state.chapterSettingsMode = "edit";
+  state.chapterSettingsChapterId = "";
   state.reverseAnalysisReportId = "";
   state.reverseAnalysisMarkdown = "";
   state.reverseAnalysisTitle = "";
@@ -1030,14 +1070,14 @@ async function selectProject(projectId) {
   $("chapterWorkspace").classList.remove("hidden");
   updateProjectHeader();
 
-  switchTab("outline");
+  switchTab("overview");
   updateOutlineLevelUI();
   resetOutlinePanel();
   resetChapterPanel();
   $("continuityPanel").classList.add("hidden");
   $("continuityOverviewBtn").textContent = "状态/伏笔总览";
 
-  await Promise.all([loadOutlines(), loadChapters()]);
+  await Promise.all([loadOutlines(), loadChapters(), loadProjectOverview()]);
 }
 
 function resetChapterPanel() {
@@ -4530,13 +4570,21 @@ async function saveProjectEdit() {
         target_words: targetWords,
       }),
     });
-    state.currentProject = updated;
+    const previous = state.currentProject;
+    state.currentProject = {
+      ...previous,
+      ...updated,
+      chapter_count: previous.chapter_count,
+      total_words: previous.total_words,
+      volume_count: previous.volume_count,
+    };
     state.projects = state.projects.map((item) =>
-      item.id === updated.id ? updated : item
+      item.id === updated.id ? { ...item, ...state.currentProject } : item
     );
     renderProjects();
     updateProjectHeader();
     closeProjectEditModal();
+    if (state.projectOverview) await loadProjectOverview({ silent: true });
   } catch (error) {
     $("projectEditHint").textContent = error.message || "保存失败。";
     $("projectEditHint").style.color = "#b91c1c";
@@ -4875,6 +4923,864 @@ function renderModelTraces() {
     .join("");
 }
 
+function formatWordNumber(value) {
+  const number = Number(value || 0);
+  if (number >= 10000) {
+    const wan = number / 10000;
+    return `${Number.isInteger(wan) ? wan : wan.toFixed(1)} 万`;
+  }
+  return `${number}`;
+}
+
+function formatWordPair(current, target) {
+  const currentText = formatWordNumber(current);
+  if (!target) return `${currentText} 字`;
+  return `${currentText} / ${formatWordNumber(target)} 字`;
+}
+
+function parseOptionalPositiveInt(raw, { min = 1, max = 100000000, label = "数值" } = {}) {
+  const text = String(raw ?? "").trim();
+  if (!text) return { value: null };
+  const value = Number(text);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    return { error: `${label}需为 ${min}–${max} 之间的整数，留空表示不设置。` };
+  }
+  return { value };
+}
+
+function refreshOverviewProjectStats(stats) {
+  if (!state.currentProject || !stats) return;
+  state.currentProject = {
+    ...state.currentProject,
+    target_words: stats.project_target_words,
+    chapter_target_words: stats.chapter_target_words,
+  };
+  state.projects = state.projects.map((item) =>
+    item.id === state.currentProject.id
+      ? {
+          ...item,
+          target_words: stats.project_target_words,
+          chapter_target_words: stats.chapter_target_words,
+          total_words: stats.total_words,
+          chapter_count: stats.chapter_count,
+          volume_count: stats.volume_count,
+        }
+      : item
+  );
+  renderProjects();
+  updateProjectHeader();
+}
+
+async function loadProjectOverview({ silent = false } = {}) {
+  if (!state.currentProject) return;
+  const projectId = state.currentProject.id;
+  if (!silent) {
+    $("overviewLoading").classList.remove("hidden");
+    $("overviewContent").classList.add("hidden");
+    $("overviewLoading").innerHTML =
+      '<h2>正在打开项目总览…</h2><p class="hint">正在统计全书字数、分卷进度和待处理事项。</p>';
+  }
+  try {
+    const data = await request(`/api/projects/${projectId}/overview`);
+    if (!state.currentProject || state.currentProject.id !== projectId) return;
+    state.projectOverview = data;
+    state.currentProject = {
+      ...state.currentProject,
+      ...data.project,
+      chapter_count: state.currentProject.chapter_count,
+      total_words: data.stats.total_words,
+      volume_count: data.stats.volume_count,
+    };
+    refreshOverviewProjectStats(data.stats);
+    renderProjectOverview();
+    if (state.activeTab === "structure") renderStructure();
+  } catch (error) {
+    $("overviewLoading").classList.remove("hidden");
+    $("overviewContent").classList.add("hidden");
+    $("overviewLoading").innerHTML =
+      `<h2>项目总览加载失败</h2><p class="hint">${escapeHtml(error.message || "请稍后重试")}</p>`;
+  }
+}
+
+function overviewTargetLabel(chapter) {
+  if (chapter.target_words) return `${chapter.word_count || 0} / ${chapter.target_words} 字`;
+  return `${chapter.word_count || 0} 字`;
+}
+
+function renderProjectOverview() {
+  const data = state.projectOverview;
+  if (!data) return;
+  $("overviewLoading").classList.add("hidden");
+  $("overviewContent").classList.remove("hidden");
+  const project = data.project || state.currentProject || {};
+  const stats = data.stats || {};
+
+  $("overviewBookTitle").textContent = project.title || "未命名小说";
+  $("overviewBookMeta").textContent =
+    [project.genre, project.sub_genre, project.logline].filter(Boolean).join(" · ") ||
+    "还没有填写题材和一句话故事";
+  const percent = Number(stats.progress_percent || 0);
+  $("overviewProgressBar").style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  $("overviewProgressText").textContent = stats.target_words
+    ? `${formatWordNumber(stats.total_words)} / ${formatWordNumber(stats.target_words)} 字 · 完成 ${percent}%`
+    : `已写 ${formatWordNumber(stats.total_words)} 字 · 还没设置全书目标字数`;
+
+  const next = data.next_chapter;
+  $("overviewNextHint").textContent = next
+    ? `下一步：第 ${next.chapter_no} 章 · ${next.title}（${data.next_reason || next.stage_label}）`
+    : data.next_reason || "还没有章节，先到结构管理里新增章节。";
+  $("overviewContinueBtn").disabled = !next;
+  $("overviewContinueBtn").textContent = next && next.word_count > 0 ? "继续检查/写作" : "开始写这一章";
+
+  const continuity = data.continuity || {};
+  const statCards = [
+    {
+      label: "全书目标字数",
+      value: stats.target_words ? `${formatWordNumber(stats.target_words)} 字` : "未设置",
+      hint: stats.chapter_target_words
+        ? `默认单章 ${stats.chapter_target_words} 字`
+        : "点击设置目标和单章字数",
+      action: "wordSettings",
+    },
+    {
+      label: "已写字数",
+      value: `${formatWordNumber(stats.total_words)} 字`,
+      hint: stats.target_words ? `完成 ${percent}%` : "暂无进度百分比",
+      action: "structure",
+    },
+    {
+      label: "章节",
+      value: `${stats.written_chapters || 0} / ${stats.chapter_count || 0}`,
+      hint: `共 ${stats.chapter_count || 0} 章，已写正文 ${stats.written_chapters || 0} 章`,
+      action: "structure",
+    },
+    {
+      label: "分卷",
+      value: `${stats.volume_count || 0} 卷`,
+      hint:
+        stats.unassigned_chapters > 0
+          ? `还有 ${stats.unassigned_chapters} 章未分卷`
+          : "全书分卷结构",
+      action: "structure",
+    },
+    {
+      label: "审稿",
+      value: `${stats.passed_chapters || 0} / ${stats.reviewed_chapters || 0}`,
+      hint: `已审 ${stats.reviewed_chapters || 0} 章，通过 ${stats.passed_chapters || 0} 章`,
+      action: "writing",
+    },
+    {
+      label: "连续性",
+      value: `${continuity.open_foreshadow_count || 0} 条未回收伏笔`,
+      hint: `实体 ${continuity.entity_count || 0} 个 · 伏笔共 ${continuity.foreshadow_count || 0} 条`,
+      action: "continuity",
+    },
+  ];
+  $("overviewStatsGrid").innerHTML = statCards
+    .map(
+      (card) => `
+      <button class="ov-stat-card" type="button" data-overview-action="${card.action}">
+        <span class="ov-stat-label">${escapeHtml(card.label)}</span>
+        <strong class="ov-stat-value">${escapeHtml(card.value)}</strong>
+        <span class="ov-stat-hint">${escapeHtml(card.hint)}</span>
+      </button>`
+    )
+    .join("");
+
+  renderOverviewVolumes(data);
+  renderOverviewTodos(data);
+  renderOverviewChapters(data);
+}
+
+function renderOverviewVolumes(data) {
+  const parts = [];
+  const volumes = data.volumes || [];
+  for (const volume of volumes) {
+    parts.push(`
+      <button class="ov-volume-row" type="button" data-overview-volume-id="${volume.id}">
+        <span class="ov-volume-head">
+          <strong>${escapeHtml(volume.title)}</strong>
+          <span class="hint">${volume.chapter_count || 0} 章 · ${volume.written_chapters || 0} 章已写</span>
+        </span>
+        <span class="ov-progress-track small"><span style="width:${Math.max(0, Math.min(100, Number(volume.progress_percent || 0)))}%"></span></span>
+        <span class="ov-volume-meta">
+          ${escapeHtml(formatWordPair(volume.word_count || 0, volume.effective_target_words))}
+          <span>${volume.effective_target_words ? `${volume.progress_percent || 0}%` : "未设目标"}</span>
+        </span>
+      </button>`);
+  }
+  const unassigned = data.unassigned;
+  if (unassigned && unassigned.chapter_count > 0) {
+    parts.push(`
+      <div class="ov-volume-row unassigned">
+        <span class="ov-volume-head">
+          <strong>未分卷</strong>
+          <span class="hint">${unassigned.chapter_count} 章尚未分配到分卷</span>
+        </span>
+        <span class="ov-progress-track small"><span style="width:${Math.max(0, Math.min(100, Number(unassigned.progress_percent || 0)))}%"></span></span>
+        <span class="ov-volume-meta">
+          ${escapeHtml(formatWordPair(unassigned.word_count || 0, unassigned.effective_target_words))}
+          <span>旧章节会保留在这里</span>
+        </span>
+      </div>`);
+  }
+  if (!parts.length) {
+    $("overviewVolumesList").innerHTML =
+      '<p class="hint ov-empty-hint">还没有分卷和章节。点“新建分卷”或在结构管理里新增章节。</p>';
+  } else {
+    $("overviewVolumesList").innerHTML = parts.join("");
+  }
+}
+
+function renderOverviewTodos(data) {
+  const todos = (data.todos || []).filter((todo) => Number(todo.count || 0) > 0);
+  if (!todos.length) {
+    $("overviewTodosList").innerHTML =
+      '<p class="hint ov-empty-hint">目前没有待处理事项，可以继续往下写。</p>';
+    return;
+  }
+  const renderItems = (todo) => {
+    if (!(todo.items || []).length) return "";
+    return `
+      <div class="ov-todo-items">
+        ${todo.items
+          .map((item) => {
+            const chapterId = item.chapter_id;
+            const clickable = Boolean(chapterId);
+            const tag = clickable ? "button" : "div";
+            const attrs = clickable
+              ? `type="button" class="ov-todo-item" data-overview-chapter-id="${chapterId}"`
+              : 'class="ov-todo-item"';
+            const chapterNo = item.chapter_no ? `第 ${item.chapter_no} 章 · ` : "";
+            return `<${tag} ${attrs}>
+              <span class="ov-todo-item-title">${escapeHtml(chapterNo)}${escapeHtml(item.title || "")}</span>
+              <span class="hint">${escapeHtml(item.detail || "")}</span>
+            </${tag}>`;
+          })
+          .join("")}
+        ${todo.count > (todo.items || []).length ? `<span class="hint">还有 ${todo.count - todo.items.length} 条，进入对应页面查看。</span>` : ""}
+      </div>`;
+  };
+  $("overviewTodosList").innerHTML = todos
+    .map((todo) => {
+      const openAction =
+        todo.key === "facts"
+          ? `<button class="ghost ov-todo-open" type="button" data-overview-open="facts">打开全书事实账本</button>`
+          : todo.key === "failed_jobs"
+            ? `<button class="ghost ov-todo-open" type="button" data-overview-open="jobs">打开任务记录</button>`
+            : "";
+      return `
+        <section class="ov-todo-group">
+          <div class="ov-todo-head">
+            <span class="ov-todo-title">${escapeHtml(todo.title)} <em>${todo.count}</em></span>
+            ${openAction}
+          </div>
+          <p class="hint">${escapeHtml(todo.hint || "")}</p>
+          ${renderItems(todo)}
+        </section>`;
+    })
+    .join("");
+}
+
+function renderOverviewChapters(data) {
+  const filter = state.overviewChapterFilter || "all";
+  document.querySelectorAll("[data-overview-filter]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.overviewFilter === filter);
+  });
+  const chapters = (data.chapters || []).filter((chapter) => {
+    if (filter === "unwritten") return chapter.word_count === 0;
+    if (filter === "failed") return chapter.latest_review && !chapter.latest_review.passed;
+    if (filter === "passed") return chapter.latest_review && chapter.latest_review.passed;
+    return true;
+  });
+  if (!chapters.length) {
+    $("overviewChapterList").innerHTML =
+      '<p class="hint ov-empty-hint">这个筛选条件下没有章节。</p>';
+    return;
+  }
+  const volumeTitle = new Map((data.volumes || []).map((volume) => [volume.id, volume.title]));
+  $("overviewChapterList").innerHTML = chapters
+    .map((chapter) => {
+      const review = chapter.latest_review;
+      const reviewText = review
+        ? review.passed
+          ? `审稿通过 · ${review.score ?? "—"} 分`
+          : `审稿未过 · ${review.score ?? "—"} 分`
+        : "";
+      return `
+        <button class="ov-chapter-row" type="button" data-overview-chapter-id="${chapter.id}">
+          <span class="ov-chapter-main">
+            <span class="ov-chapter-no">第 ${chapter.chapter_no} 章</span>
+            <strong>${escapeHtml(chapter.title)}</strong>
+            ${chapter.locked ? '<span class="ov-lock-badge">已锁定</span>' : ""}
+          </span>
+          <span class="ov-chapter-meta">
+            <span class="stage-badge stage-${escapeHtml(chapter.stage)}">${escapeHtml(chapter.stage_label)}</span>
+            ${volumeTitle.get(chapter.volume_id) ? `<span class="ov-chapter-volume">${escapeHtml(volumeTitle.get(chapter.volume_id))}</span>` : '<span class="ov-chapter-volume muted">未分卷</span>'}
+            ${reviewText ? `<span class="ov-chapter-review ${review.passed ? "passed" : "failed"}">${escapeHtml(reviewText)}</span>` : ""}
+          </span>
+          <span class="ov-chapter-words">${escapeHtml(overviewTargetLabel(chapter))}</span>
+        </button>`;
+    })
+    .join("");
+}
+
+async function openChapterFromOverview(chapterId) {
+  if (!chapterId) return;
+  let chapter = state.chapters.find((item) => item.id === chapterId);
+  if (!chapter) {
+    await loadChapters();
+    chapter = state.chapters.find((item) => item.id === chapterId);
+  }
+  if (!chapter) {
+    window.alert("章节不存在，请刷新项目后再试。");
+    return;
+  }
+  switchTab("writing");
+  await selectChapter(chapter.id);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function handleOverviewClick(event) {
+  const openButton = event.target.closest("[data-overview-open]");
+  if (openButton) {
+    if (openButton.dataset.overviewOpen === "facts") {
+      void openProjectFactsModal();
+    } else if (openButton.dataset.overviewOpen === "jobs") {
+      void openProjectJobsModal();
+    }
+    return;
+  }
+  const stat = event.target.closest("[data-overview-action]");
+  if (stat) {
+    const action = stat.dataset.overviewAction;
+    if (action === "wordSettings") openWordSettingsModal();
+    else if (action === "structure") void switchProjectTab("structure");
+    else if (action === "writing") void switchProjectTab("writing");
+    else if (action === "continuity") {
+      const firstChapter = state.chapters[0];
+      if (firstChapter) {
+        void openChapterFromOverview(firstChapter.id).then(() => {
+          $("continuityPanel").classList.remove("hidden");
+          $("continuityOverviewBtn").textContent = "收起状态/伏笔总览";
+          void loadContinuityOverview();
+        });
+      } else {
+        window.alert("还没有章节。");
+      }
+    }
+    return;
+  }
+  const volumeRow = event.target.closest("[data-overview-volume-id]");
+  if (volumeRow) {
+    void switchProjectTab("structure");
+    return;
+  }
+  const chapterRow = event.target.closest("[data-overview-chapter-id]");
+  if (chapterRow) {
+    void openChapterFromOverview(chapterRow.dataset.overviewChapterId);
+  }
+}
+
+function renderStructure() {
+  const data = state.projectOverview;
+  if (!data) {
+    $("structureSummary").textContent = "正在加载结构…";
+    $("structureTree").innerHTML = '<p class="hint">正在加载结构…</p>';
+    return;
+  }
+  const stats = data.stats || {};
+  $("structureSummary").textContent =
+    `${stats.volume_count || 0} 卷 · ${stats.chapter_count || 0} 章 · 已写 ${formatWordNumber(stats.total_words || 0)} / ${stats.target_words ? formatWordNumber(stats.target_words) : "未设"} 字` +
+    ` · 默认单章 ${stats.chapter_target_words ? `${stats.chapter_target_words} 字` : "未设置"}`;
+
+  const chaptersByVolume = new Map();
+  for (const chapter of data.chapters || []) {
+    const key = chapter.volume_id || "__unassigned__";
+    if (!chaptersByVolume.has(key)) chaptersByVolume.set(key, []);
+    chaptersByVolume.get(key).push(chapter);
+  }
+
+  const renderChapterRows = (chapters) => {
+    if (!chapters.length) {
+      return '<p class="hint structure-volume-empty">这一卷还没有章节，点下方“在本卷新增章节”。</p>';
+    }
+    return chapters
+      .map((chapter, index) => {
+        const target = chapter.target_words;
+        const review = chapter.latest_review;
+        return `
+          <div class="structure-chapter-row" data-structure-chapter-id="${chapter.id}">
+            <div class="structure-chapter-main">
+              <span class="structure-chapter-no">第 ${chapter.chapter_no} 章</span>
+              <strong>${escapeHtml(chapter.title)}</strong>
+              ${chapter.locked ? '<span class="ov-lock-badge">已锁定</span>' : ""}
+            </div>
+            <div class="structure-chapter-meta">
+              <span class="stage-badge stage-${escapeHtml(chapter.stage)}">${escapeHtml(chapter.stage_label)}</span>
+              <span class="structure-word-count">${escapeHtml(formatWordPair(chapter.word_count || 0, target))}</span>
+              ${review ? `<span class="ov-chapter-review ${review.passed ? "passed" : "failed"}">${review.score ?? "—"} 分${review.passed ? " · 通过" : " · 未过"}</span>` : ""}
+            </div>
+            <div class="structure-chapter-actions">
+              <button class="ghost" type="button" data-structure-action="write-chapter" data-chapter-id="${chapter.id}">写作</button>
+              <button class="ghost" type="button" data-structure-action="edit-chapter" data-chapter-id="${chapter.id}">设置</button>
+              <button class="ghost structure-move-btn" type="button" data-structure-action="move-chapter-up" data-chapter-id="${chapter.id}" ${index === 0 ? "disabled" : ""} title="在当前分卷内上移">↑</button>
+              <button class="ghost structure-move-btn" type="button" data-structure-action="move-chapter-down" data-chapter-id="${chapter.id}" ${index === chapters.length - 1 ? "disabled" : ""} title="在当前分卷内下移">↓</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  };
+
+  const volumes = data.volumes || [];
+  const parts = [];
+  volumes.forEach((volume, index) => {
+    const chapters = chaptersByVolume.get(volume.id) || [];
+    parts.push(`
+      <section class="structure-volume" data-volume-id="${volume.id}">
+        <div class="structure-volume-head">
+          <div class="structure-volume-title">
+            <span class="structure-volume-index">第 ${index + 1} 卷</span>
+            <h4>${escapeHtml(volume.title)}</h4>
+            <span class="ov-volume-count">${volume.chapter_count || 0} 章</span>
+          </div>
+          <div class="structure-volume-actions">
+            <button class="ghost" type="button" data-structure-action="move-volume-up" data-volume-id="${volume.id}" ${index === 0 ? "disabled" : ""}>上移</button>
+            <button class="ghost" type="button" data-structure-action="move-volume-down" data-volume-id="${volume.id}" ${index === volumes.length - 1 ? "disabled" : ""}>下移</button>
+            <button class="ghost" type="button" data-structure-action="edit-volume" data-volume-id="${volume.id}">编辑</button>
+            <button class="ghost danger" type="button" data-structure-action="delete-volume" data-volume-id="${volume.id}">删除</button>
+          </div>
+        </div>
+        ${volume.summary ? `<p class="hint structure-volume-summary">${escapeHtml(volume.summary)}</p>` : ""}
+        <div class="structure-volume-progress">
+          <div class="ov-progress-track small"><span style="width:${Math.max(0, Math.min(100, Number(volume.progress_percent || 0)))}%"></span></div>
+          <span class="hint">${escapeHtml(formatWordPair(volume.word_count || 0, volume.effective_target_words))}${volume.effective_target_words ? ` · ${volume.progress_percent || 0}%` : " · 未设目标"}</span>
+        </div>
+        <div class="structure-chapters">${renderChapterRows(chapters)}</div>
+        <button class="ghost structure-add-chapter-inline" type="button" data-structure-action="add-chapter-to-volume" data-volume-id="${volume.id}">＋ 在本卷新增章节</button>
+      </section>`);
+  });
+
+  const unassignedChapters = chaptersByVolume.get("__unassigned__") || [];
+  if (unassignedChapters.length) {
+    parts.push(`
+      <section class="structure-volume unassigned" data-volume-id="">
+        <div class="structure-volume-head">
+          <div class="structure-volume-title">
+            <span class="structure-volume-index muted">未分卷</span>
+            <h4>未分卷章节</h4>
+            <span class="ov-volume-count">${unassignedChapters.length} 章</span>
+          </div>
+          <span class="hint">点章节“设置”可分配到某个分卷</span>
+        </div>
+        <div class="structure-chapters">${renderChapterRows(unassignedChapters)}</div>
+      </section>`);
+  }
+
+  if (!parts.length) {
+    $("structureTree").innerHTML = `
+      <div class="structure-empty card">
+        <h4>还没有分卷和章节</h4>
+        <p class="hint">先创建第一卷，再往卷里新增章节；也可以直接新增未分卷章节，之后再分配。</p>
+      </div>`;
+    return;
+  }
+  $("structureTree").innerHTML = parts.join("");
+}
+
+async function refreshProjectStructureData() {
+  if (!state.currentProject) return;
+  const results = await Promise.allSettled([loadProjectOverview({ silent: true }), loadChapters()]);
+  const failed = results.find((item) => item.status === "rejected");
+  if (failed) {
+    window.alert(failed.reason?.message || "刷新项目数据失败，请重试。");
+  }
+  if (state.activeTab === "structure") renderStructure();
+}
+
+function openWordSettingsModal() {
+  if (!state.currentProject) return;
+  const stats = state.projectOverview?.stats || {};
+  const projectTarget = stats.project_target_words ?? state.currentProject.target_words ?? "";
+  const chapterTarget = stats.chapter_target_words ?? state.currentProject.chapter_target_words ?? "";
+  $("wordSettingsProjectTarget").value = projectTarget || "";
+  $("wordSettingsChapterTarget").value = chapterTarget || "";
+  $("wordSettingsHint").textContent = "";
+  $("wordSettingsHint").style.color = "";
+  $("wordSettingsModal").classList.remove("hidden");
+  $("wordSettingsProjectTarget").focus();
+}
+
+function closeWordSettingsModal() {
+  $("wordSettingsModal").classList.add("hidden");
+}
+
+async function saveWordSettings() {
+  if (!state.currentProject) return;
+  const projectResult = parseOptionalPositiveInt($("wordSettingsProjectTarget").value, {
+    min: 1,
+    label: "全书目标字数",
+  });
+  if (projectResult.error) {
+    $("wordSettingsHint").textContent = projectResult.error;
+    $("wordSettingsHint").style.color = "#b91c1c";
+    return;
+  }
+  const chapterResult = parseOptionalPositiveInt($("wordSettingsChapterTarget").value, {
+    min: 100,
+    max: 20000,
+    label: "默认单章目标字数",
+  });
+  if (chapterResult.error) {
+    $("wordSettingsHint").textContent = chapterResult.error;
+    $("wordSettingsHint").style.color = "#b91c1c";
+    return;
+  }
+  const button = $("saveWordSettingsBtn");
+  button.disabled = true;
+  $("wordSettingsHint").textContent = "正在保存…";
+  $("wordSettingsHint").style.color = "";
+  try {
+    const updated = await request(`/api/projects/${state.currentProject.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        target_words: projectResult.value,
+        chapter_target_words: chapterResult.value,
+      }),
+    });
+    const previous = state.currentProject;
+    state.currentProject = {
+      ...previous,
+      ...updated,
+      chapter_count: previous.chapter_count,
+      total_words: previous.total_words,
+      volume_count: previous.volume_count,
+    };
+    state.projects = state.projects.map((item) =>
+      item.id === updated.id ? { ...item, ...state.currentProject } : item
+    );
+    closeWordSettingsModal();
+    await loadProjectOverview({ silent: true });
+    if (!state.projectOverview) {
+      renderProjects();
+      updateProjectHeader();
+    }
+  } catch (error) {
+    $("wordSettingsHint").textContent = error.message || "保存失败。";
+    $("wordSettingsHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openVolumeModal(volumeId = "") {
+  if (!state.currentProject) return;
+  state.editingVolumeId = volumeId || "";
+  const volume = (state.projectOverview?.volumes || []).find((item) => item.id === volumeId);
+  $("volumeModalTitle").textContent = volume ? "编辑分卷" : "新建分卷";
+  $("volumeTitleInput").value = volume?.title || "";
+  $("volumeSummaryInput").value = volume?.summary || "";
+  $("volumeTargetWordsInput").value = volume?.target_words || "";
+  $("volumeModalHint").textContent = volume
+    ? "删除分卷不会删除章节；章节会自动回到“未分卷”。"
+    : "新建分卷后可把章节分配到该卷，也可以设定这一卷的目标字数。";
+  $("volumeModalHint").style.color = "";
+  $("volumeModal").classList.remove("hidden");
+  $("volumeTitleInput").focus();
+}
+
+function closeVolumeModal() {
+  $("volumeModal").classList.add("hidden");
+  state.editingVolumeId = "";
+}
+
+async function saveVolume() {
+  if (!state.currentProject) return;
+  const title = $("volumeTitleInput").value.trim();
+  if (!title) {
+    $("volumeModalHint").textContent = "分卷名称不能为空。";
+    $("volumeModalHint").style.color = "#b91c1c";
+    return;
+  }
+  const targetResult = parseOptionalPositiveInt($("volumeTargetWordsInput").value, {
+    min: 100,
+    label: "本卷目标字数",
+  });
+  if (targetResult.error) {
+    $("volumeModalHint").textContent = targetResult.error;
+    $("volumeModalHint").style.color = "#b91c1c";
+    return;
+  }
+  const button = $("saveVolumeBtn");
+  button.disabled = true;
+  $("volumeModalHint").textContent = "正在保存…";
+  $("volumeModalHint").style.color = "";
+  const body = {
+    title,
+    summary: $("volumeSummaryInput").value.trim() || null,
+    target_words: targetResult.value,
+  };
+  try {
+    if (state.editingVolumeId) {
+      await request(`/api/volumes/${state.editingVolumeId}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    } else {
+      await request(`/api/projects/${state.currentProject.id}/volumes`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    }
+    closeVolumeModal();
+    await refreshProjectStructureData();
+  } catch (error) {
+    $("volumeModalHint").textContent = error.message || "保存失败。";
+    $("volumeModalHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openChapterSettingsModal(mode, chapterId = "", volumeId = "") {
+  if (!state.currentProject) return;
+  const chapters = state.projectOverview?.chapters || [];
+  const chapter = mode === "edit" ? chapters.find((item) => item.id === chapterId) : null;
+  if (mode === "edit" && !chapter) {
+    window.alert("章节不存在，请刷新后重试。");
+    return;
+  }
+  state.chapterSettingsMode = mode;
+  state.chapterSettingsChapterId = chapterId || "";
+
+  const volumeOptions = [
+    '<option value="">未分卷</option>',
+    ...(state.projectOverview?.volumes || []).map(
+      (volume) => `<option value="${volume.id}">${escapeHtml(volume.title)}</option>`
+    ),
+  ];
+  $("chapterSettingsVolumeSelect").innerHTML = volumeOptions.join("");
+  $("chapterSettingsHint").textContent = "";
+  $("chapterSettingsHint").style.color = "";
+  const defaultTarget = state.projectOverview?.stats?.chapter_target_words || state.currentProject.chapter_target_words;
+
+  if (mode === "edit" && chapter) {
+    $("chapterSettingsHeading").textContent = "章节设置";
+    $("chapterSettingsMeta").textContent =
+      `第 ${chapter.chapter_no} 章 · ${chapter.stage_label} · 当前 ${formatWordNumber(chapter.word_count || 0)} 字`;
+    $("chapterSettingsTitleInput").value = chapter.title || "";
+    $("chapterSettingsVolumeSelect").value = chapter.volume_id || "";
+    $("chapterSettingsTargetWordsInput").value = chapter.target_words || "";
+    $("chapterSettingsTargetWordsInput").placeholder = defaultTarget
+      ? `跟随项目默认（${defaultTarget} 字）`
+      : "跟随项目默认";
+    $("chapterSettingsDangerActions").style.display = "";
+    $("toggleChapterLockFromSettingsBtn").textContent = chapter.locked ? "解锁章节" : "锁定章节";
+    $("toggleChapterLockFromSettingsBtn").disabled = false;
+    $("deleteChapterFromSettingsBtn").disabled = Boolean(chapter.locked);
+    $("deleteChapterFromSettingsBtn").title = chapter.locked ? "请先解锁章节再删除" : "删除章节";
+    $("saveChapterSettingsBtn").textContent = "保存章节设置";
+  } else {
+    $("chapterSettingsHeading").textContent = "新增章节";
+    $("chapterSettingsMeta").textContent = "新章节会追加到全书章节列表末尾，可同时指定分卷和本章目标字数。";
+    $("chapterSettingsTitleInput").value = "";
+    $("chapterSettingsVolumeSelect").value = volumeId || "";
+    $("chapterSettingsTargetWordsInput").value = "";
+    $("chapterSettingsTargetWordsInput").placeholder = defaultTarget
+      ? `留空跟随项目默认（${defaultTarget} 字）`
+      : "留空跟随项目默认";
+    $("chapterSettingsDangerActions").style.display = "none";
+    $("saveChapterSettingsBtn").textContent = "新增章节";
+  }
+  $("chapterSettingsModal").classList.remove("hidden");
+  $("chapterSettingsTitleInput").focus();
+}
+
+function closeChapterSettingsModal() {
+  $("chapterSettingsModal").classList.add("hidden");
+  state.chapterSettingsMode = "edit";
+  state.chapterSettingsChapterId = "";
+}
+
+async function saveChapterSettings() {
+  if (!state.currentProject) return;
+  const title = $("chapterSettingsTitleInput").value.trim();
+  if (state.chapterSettingsMode === "edit" && !title) {
+    $("chapterSettingsHint").textContent = "章节标题不能为空。";
+    $("chapterSettingsHint").style.color = "#b91c1c";
+    return;
+  }
+  const targetResult = parseOptionalPositiveInt($("chapterSettingsTargetWordsInput").value, {
+    min: 100,
+    max: 20000,
+    label: "本章目标字数",
+  });
+  if (targetResult.error) {
+    $("chapterSettingsHint").textContent = targetResult.error;
+    $("chapterSettingsHint").style.color = "#b91c1c";
+    return;
+  }
+  const volumeId = $("chapterSettingsVolumeSelect").value || null;
+  const button = $("saveChapterSettingsBtn");
+  button.disabled = true;
+  $("chapterSettingsHint").textContent = "正在保存…";
+  $("chapterSettingsHint").style.color = "";
+  try {
+    if (state.chapterSettingsMode === "create") {
+      await request(`/api/chapters/project/${state.currentProject.id}`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: title || null,
+          volume_id: volumeId,
+          target_words: targetResult.value,
+        }),
+      });
+    } else {
+      await request(`/api/chapters/${state.chapterSettingsChapterId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title,
+          volume_id: volumeId,
+          target_words: targetResult.value,
+        }),
+      });
+    }
+    closeChapterSettingsModal();
+    await refreshProjectStructureData();
+  } catch (error) {
+    $("chapterSettingsHint").textContent = error.message || "保存失败。";
+    $("chapterSettingsHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function toggleChapterLockFromSettings() {
+  if (!state.currentProject || state.chapterSettingsMode !== "edit") return;
+  const chapter = (state.projectOverview?.chapters || []).find(
+    (item) => item.id === state.chapterSettingsChapterId
+  );
+  if (!chapter) return;
+  const button = $("toggleChapterLockFromSettingsBtn");
+  button.disabled = true;
+  try {
+    await request(`/api/chapters/${chapter.id}/lock`, {
+      method: "POST",
+      body: JSON.stringify({ locked: !chapter.locked }),
+    });
+    await refreshProjectStructureData();
+    const fresh = (state.projectOverview?.chapters || []).find((item) => item.id === chapter.id);
+    if (fresh) {
+      $("toggleChapterLockFromSettingsBtn").textContent = fresh.locked ? "解锁章节" : "锁定章节";
+      $("deleteChapterFromSettingsBtn").disabled = Boolean(fresh.locked);
+      $("chapterSettingsMeta").textContent =
+        `第 ${fresh.chapter_no} 章 · ${fresh.stage_label} · 当前 ${formatWordNumber(fresh.word_count || 0)} 字`;
+      $("chapterSettingsHint").textContent = fresh.locked ? "章节已锁定。" : "章节已解锁。";
+      $("chapterSettingsHint").style.color = "";
+    }
+  } catch (error) {
+    $("chapterSettingsHint").textContent = error.message || "操作失败。";
+    $("chapterSettingsHint").style.color = "#b91c1c";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteChapterFromSettings() {
+  if (!state.currentProject || state.chapterSettingsMode !== "edit") return;
+  const chapterId = state.chapterSettingsChapterId;
+  const chapter = (state.projectOverview?.chapters || []).find((item) => item.id === chapterId);
+  if (!chapter) return;
+  if (chapter.locked) {
+    window.alert("章节已锁定，请先解锁再删除。");
+    return;
+  }
+  if (
+    !window.confirm(
+      `确定删除第 ${chapter.chapter_no} 章《${chapter.title}》吗？删除后该章正文版本、审稿和事实记录会一起删除，不可恢复。`
+    )
+  ) {
+    return;
+  }
+  const button = $("deleteChapterFromSettingsBtn");
+  button.disabled = true;
+  try {
+    await request(`/api/chapters/${chapterId}`, { method: "DELETE" });
+    if (state.currentChapter?.id === chapterId) {
+      state.currentChapter = null;
+      resetChapterPanel();
+    }
+    closeChapterSettingsModal();
+    await Promise.all([loadChapters(), loadProjectOverview({ silent: true })]);
+    if (state.activeTab === "structure") renderStructure();
+  } catch (error) {
+    window.alert(error.message || "删除失败。");
+    button.disabled = false;
+  }
+}
+
+async function handleStructureClick(event) {
+  const button = event.target.closest("[data-structure-action]");
+  if (!button || button.disabled) return;
+  const action = button.dataset.structureAction;
+  const volumeId = button.dataset.volumeId || "";
+  const chapterId = button.dataset.chapterId || "";
+  if (action === "move-volume-up" || action === "move-volume-down") {
+    try {
+      await request(
+        `/api/volumes/${volumeId}/move?direction=${action === "move-volume-up" ? "up" : "down"}`,
+        { method: "POST" }
+      );
+      await refreshProjectStructureData();
+    } catch (error) {
+      window.alert(error.message || "移动分卷失败。");
+    }
+  } else if (action === "edit-volume") {
+    openVolumeModal(volumeId);
+  } else if (action === "delete-volume") {
+    const volume = (state.projectOverview?.volumes || []).find((item) => item.id === volumeId);
+    if (!volume) return;
+    if (
+      !window.confirm(
+        `确定删除分卷《${volume.title}》吗？卷内 ${volume.chapter_count || 0} 个章节不会被删除，会回到“未分卷”。`
+      )
+    ) {
+      return;
+    }
+    try {
+      await fetch(`/api/volumes/${volumeId}`, { method: "DELETE" }).then(async (response) => {
+        if (!response.ok) {
+          let message = `删除失败（${response.status}）`;
+          try {
+            const data = await response.json();
+            message = data.detail || message;
+          } catch (_) {}
+          throw new Error(message);
+        }
+      });
+      await refreshProjectStructureData();
+    } catch (error) {
+      window.alert(error.message || "删除分卷失败。");
+    }
+  } else if (action === "add-chapter-to-volume") {
+    openChapterSettingsModal("create", "", volumeId);
+  } else if (action === "write-chapter") {
+    void openChapterFromOverview(chapterId);
+  } else if (action === "edit-chapter") {
+    openChapterSettingsModal("edit", chapterId);
+  } else if (action === "move-chapter-up" || action === "move-chapter-down") {
+    try {
+      await request(`/api/chapters/${chapterId}/move`, {
+        method: "POST",
+        body: JSON.stringify({ direction: action === "move-chapter-up" ? "up" : "down" }),
+      });
+      await refreshProjectStructureData();
+    } catch (error) {
+      window.alert(error.message || "移动章节失败。");
+    }
+  }
+}
+
 $("projectForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -5041,8 +5947,54 @@ window.addEventListener("beforeunload", () => {
   flushEditorRecovery("page-exit");
 });
 
-$("tabOutline").addEventListener("click", () => switchTab("outline"));
-$("tabWriting").addEventListener("click", () => switchTab("writing"));
+$("tabOverview").addEventListener("click", () => switchProjectTab("overview"));
+$("tabStructure").addEventListener("click", () => switchProjectTab("structure"));
+$("tabOutline").addEventListener("click", () => switchProjectTab("outline"));
+$("tabWriting").addEventListener("click", () => switchProjectTab("writing"));
+$("overviewContinueBtn").addEventListener("click", () => {
+  const next = state.projectOverview?.next_chapter;
+  if (next?.id) void openChapterFromOverview(next.id);
+});
+$("overviewWordSettingsBtn").addEventListener("click", openWordSettingsModal);
+$("overviewManageStructureBtn").addEventListener("click", () => void switchProjectTab("structure"));
+$("overviewAddVolumeBtn").addEventListener("click", () => openVolumeModal(""));
+$("overviewRefreshBtn").addEventListener("click", () => void loadProjectOverview());
+$("overviewStatsGrid").addEventListener("click", handleOverviewClick);
+$("overviewVolumesList").addEventListener("click", handleOverviewClick);
+$("overviewTodosList").addEventListener("click", handleOverviewClick);
+$("overviewChapterList").addEventListener("click", handleOverviewClick);
+$("overviewChapterFilters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-overview-filter]");
+  if (!button) return;
+  state.overviewChapterFilter = button.dataset.overviewFilter;
+  if (state.projectOverview) renderOverviewChapters(state.projectOverview);
+});
+$("structureWordSettingsBtn").addEventListener("click", openWordSettingsModal);
+$("addVolumeBtn").addEventListener("click", () => openVolumeModal(""));
+$("structureAddChapterBtn").addEventListener("click", () =>
+  openChapterSettingsModal("create", "")
+);
+$("structureTree").addEventListener("click", handleStructureClick);
+$("closeWordSettingsBtn").addEventListener("click", closeWordSettingsModal);
+$("cancelWordSettingsBtn").addEventListener("click", closeWordSettingsModal);
+$("saveWordSettingsBtn").addEventListener("click", saveWordSettings);
+$("wordSettingsModal").addEventListener("click", (event) => {
+  if (event.target === $("wordSettingsModal")) closeWordSettingsModal();
+});
+$("closeVolumeModalBtn").addEventListener("click", closeVolumeModal);
+$("cancelVolumeModalBtn").addEventListener("click", closeVolumeModal);
+$("saveVolumeBtn").addEventListener("click", saveVolume);
+$("volumeModal").addEventListener("click", (event) => {
+  if (event.target === $("volumeModal")) closeVolumeModal();
+});
+$("closeChapterSettingsBtn").addEventListener("click", closeChapterSettingsModal);
+$("cancelChapterSettingsBtn").addEventListener("click", closeChapterSettingsModal);
+$("saveChapterSettingsBtn").addEventListener("click", saveChapterSettings);
+$("toggleChapterLockFromSettingsBtn").addEventListener("click", toggleChapterLockFromSettings);
+$("deleteChapterFromSettingsBtn").addEventListener("click", deleteChapterFromSettings);
+$("chapterSettingsModal").addEventListener("click", (event) => {
+  if (event.target === $("chapterSettingsModal")) closeChapterSettingsModal();
+});
 $("testModelBtn").addEventListener("click", testModel);
 $("modelSettingsBtn").addEventListener("click", openModelSettings);
 $("closeModelSettingsBtn").addEventListener("click", closeModelSettings);

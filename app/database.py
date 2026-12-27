@@ -36,12 +36,25 @@ def _ensure_legacy_columns() -> None:
     table_names = set(inspector.get_table_names())
 
     with engine.begin() as connection:
+        if "projects" in table_names:
+            project_columns = {
+                column["name"] for column in inspector.get_columns("projects")
+            }
+            if "chapter_target_words" not in project_columns:
+                connection.execute(
+                    text("ALTER TABLE projects ADD COLUMN chapter_target_words INTEGER")
+                )
+
         if "chapters" in table_names:
             chapter_columns = {
                 column["name"] for column in inspector.get_columns("chapters")
             }
             if "recap" not in chapter_columns:
                 connection.execute(text("ALTER TABLE chapters ADD COLUMN recap TEXT"))
+            if "volume_id" not in chapter_columns:
+                connection.execute(text("ALTER TABLE chapters ADD COLUMN volume_id TEXT"))
+            if "target_words" not in chapter_columns:
+                connection.execute(text("ALTER TABLE chapters ADD COLUMN target_words INTEGER"))
 
         if "jobs" in table_names:
             job_columns = {column["name"] for column in inspector.get_columns("jobs")}

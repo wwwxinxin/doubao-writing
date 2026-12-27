@@ -26,6 +26,7 @@ class Project(SQLModel, table=True):
     logline: str | None = None
     style_guide: str | None = None
     target_words: int | None = None
+    chapter_target_words: int | None = None
     current_stage: str = Field(default="setup", index=True)
     settings_json: str = Field(default="{}")
     created_at: datetime = Field(default_factory=utcnow)
@@ -53,6 +54,19 @@ class Outline(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class Volume(SQLModel, table=True):
+    __tablename__ = "volumes"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    title: str
+    summary: str | None = None
+    target_words: int | None = None
+    order_index: int = Field(default=0, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class Chapter(SQLModel, table=True):
     __tablename__ = "chapters"
     __table_args__ = (
@@ -66,6 +80,7 @@ class Chapter(SQLModel, table=True):
     title: str | None = None
     status: str = Field(default="planned", index=True)
     word_count: int = Field(default=0)
+    target_words: int | None = None
     summary: str | None = None
     recap: str | None = None
     current_version_id: str | None = None

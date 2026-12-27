@@ -18,6 +18,7 @@ from app.models import (
     Outline,
     Project,
     ReverseAnalysisReport,
+    Volume,
 )
 from app.services.fact_service import build_continuity_overview
 from app.services.review_service import (
@@ -65,6 +66,11 @@ def _chapter_content(session: Session, chapter: Chapter) -> tuple[str, ChapterVe
 
 
 def build_full_export(session: Session, project: Project) -> dict[str, Any]:
+    volumes = session.exec(
+        select(Volume)
+        .where(Volume.project_id == project.id)
+        .order_by(Volume.order_index.asc(), Volume.created_at.asc())
+    ).all()
     chapters = session.exec(
         select(Chapter)
         .where(Chapter.project_id == project.id)
@@ -118,6 +124,7 @@ def build_full_export(session: Session, project: Project) -> dict[str, Any]:
         "export_version": EXPORT_VERSION,
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "project": project.model_dump(mode="json"),
+        "volumes": _jsonable_rows(volumes),
         "outlines": _jsonable_rows(outlines),
         "chapters": _jsonable_rows(chapters),
         "chapter_versions": _jsonable_rows(versions),

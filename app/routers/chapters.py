@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, desc, func, select
 
@@ -27,6 +28,7 @@ from app.models import (
     Job,
     ModelTrace,
     Project,
+    Volume,
 )
 from app.schemas import (
     BlueprintRead,
@@ -34,6 +36,7 @@ from app.schemas import (
     ChapterContentRead,
     ChapterCreate,
     ChapterLockUpdate,
+    ChapterMoveRequest,
     ChapterRead,
     ChapterRecapGenerateResponse,
     ChapterUpdate,
@@ -237,6 +240,24 @@ def list_chapters(project_id: str, session: Session = Depends(get_session)):
     return session.exec(statement).all()
 
 
+def _validate_volume_for_project(
+    session: Session, project_id: str, volume_id: str | None
+) -> str | None:
+    if volume_id in (None, ""):
+        return None
+    volume = session.get(Volume, volume_id)
+    if volume is None or volume.project_id != project_id:
+        raise HTTPException(status_code=400, detail="分卷不存在或不属于当前项目")
+    return volume_id
+
+
+def _touch_project(session: Session, project_id: str) -> None:
+    project = session.get(Project, project_id)
+    if project is not None:
+        project.updated_at = datetime.now(timezone.utc)
+        session.add(project)
+
+
 @router.post("/project/{project_id}", response_model=ChapterRead, status_code=201)
 def create_chapter(
     project_id: str,
@@ -252,10 +273,13 @@ def create_chapter(
         ).first()
         chapter_no = (max_no or 0) + 1
 
+    volume_id = _validate_volume_for_project(session, project_id, payload.volume_id)
     chapter = Chapter(
         project_id=project_id,
+        volume_id=volume_id,
         chapter_no=chapter_no,
         title=payload.title or f"第 {chapter_no} 章",
+        target_words=payload.target_words,
     )
     session.add(chapter)
     try:
@@ -390,7 +414,7 @@ def update_chapter(
         raise HTTPException(status_code=404, detail="章节不存在")
 
     provided_fields = payload.model_fields_set
-    if "title" not in provided_fields and "recap" not in provided_fields:
+    if not provided_fields & {"title", "recap", "volume_id", "target_words"}:
         raise HTTPException(status_code=400, detail="没有需要更新的章节字段")
 
     changed = False
@@ -406,12 +430,80 @@ def update_chapter(
         chapter.recap = recap or None
         changed = True
 
+    if "volume_id" in provided_fields:
+        chapter.volume_id = _validate_volume_for_project(
+            session, chapter.project_id, payload.volume_id
+        )
+        changed = True
+
+    if "target_words" in provided_fields:
+        chapter.target_words = payload.target_words
+        changed = True
+
     if changed:
         chapter.updated_at = datetime.now(timezone.utc)
+        _touch_project(session, chapter.project_id)
     session.add(chapter)
     session.commit()
     session.refresh(chapter)
     return chapter
+
+
+@router.post("/{chapter_id}/move", response_model=list[ChapterRead])
+def move_chapter(
+    chapter_id: str,
+    payload: ChapterMoveRequest,
+    session: Session = Depends(get_session),
+):
+    chapter = session.get(Chapter, chapter_id)
+    if not chapter:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    statement = select(Chapter).where(Chapter.project_id == chapter.project_id)
+    if chapter.volume_id:
+        statement = statement.where(Chapter.volume_id == chapter.volume_id)
+    else:
+        statement = statement.where(Chapter.volume_id.is_(None))
+    siblings = list(session.exec(statement.order_by(Chapter.chapter_no.asc())).all())
+    ids = [item.id for item in siblings]
+    if chapter_id not in ids:
+        raise HTTPException(status_code=400, detail="章节顺序异常，请刷新后重试")
+    index = ids.index(chapter_id)
+    target_index = index - 1 if payload.direction == "up" else index + 1
+    if target_index < 0 or target_index >= len(siblings):
+        raise HTTPException(status_code=400, detail="已经到达当前分组边界")
+
+    other = siblings[target_index]
+    max_no = session.exec(
+        select(func.max(Chapter.chapter_no)).where(
+            Chapter.project_id == chapter.project_id
+        )
+    ).first() or 0
+    temp_no = int(max_no) + 1000
+    chapter_no = chapter.chapter_no
+    other_no = other.chapter_no
+    connection = session.connection()
+    connection.execute(
+        text("UPDATE chapters SET chapter_no = :no WHERE id = :id"),
+        {"no": temp_no, "id": chapter.id},
+    )
+    connection.execute(
+        text("UPDATE chapters SET chapter_no = :no WHERE id = :id"),
+        {"no": chapter_no, "id": other.id},
+    )
+    connection.execute(
+        text("UPDATE chapters SET chapter_no = :no WHERE id = :id"),
+        {"no": other_no, "id": chapter.id},
+    )
+    _touch_project(session, chapter.project_id)
+    session.commit()
+    session.expire_all()
+    chapters = session.exec(
+        select(Chapter)
+        .where(Chapter.project_id == chapter.project_id)
+        .order_by(Chapter.chapter_no.asc())
+    ).all()
+    return chapters
 
 
 @router.post(

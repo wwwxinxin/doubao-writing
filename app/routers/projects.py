@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from sqlmodel import Session, func, select
 
 from app.database import get_session
-from app.models import Chapter, Project
+from app.models import Chapter, Project, Volume
 from app.schemas import (
     ProjectCreate,
     ProjectRead,
@@ -36,7 +36,33 @@ router = APIRouter()
 @router.get("", response_model=list[ProjectRead])
 def list_projects(session: Session = Depends(get_session)):
     statement = select(Project).order_by(Project.updated_at.desc())
-    return session.exec(statement).all()
+    projects = session.exec(statement).all()
+
+    chapter_stats = session.exec(
+        select(
+            Chapter.project_id,
+            func.count(Chapter.id),
+            func.coalesce(func.sum(Chapter.word_count), 0),
+        ).group_by(Chapter.project_id)
+    ).all()
+    chapter_map = {
+        project_id: (int(chapter_count or 0), int(total_words or 0))
+        for project_id, chapter_count, total_words in chapter_stats
+    }
+    volume_stats = session.exec(
+        select(Volume.project_id, func.count(Volume.id)).group_by(Volume.project_id)
+    ).all()
+    volume_map = {project_id: int(count or 0) for project_id, count in volume_stats}
+
+    result: list[ProjectRead] = []
+    for project in projects:
+        chapter_count, total_words = chapter_map.get(project.id, (0, 0))
+        item = ProjectRead.model_validate(project)
+        item.chapter_count = chapter_count
+        item.total_words = total_words
+        item.volume_count = volume_map.get(project.id, 0)
+        result.append(item)
+    return result
 
 
 @router.post("", response_model=ProjectRead, status_code=201)

@@ -15,6 +15,7 @@ from app.models import (
     Outline,
     Project,
     ReverseAnalysisReport,
+    Volume,
     new_id,
 )
 from app.services.export_service import EXPORT_FORMAT, EXPORT_VERSION
@@ -57,6 +58,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     if not isinstance(project_row, dict) or not project_row.get("id"):
         raise BackupImportError("备份缺少 project 信息")
 
+    volume_rows = _rows(payload, "volumes")
     outline_rows = _rows(payload, "outlines")
     chapter_rows = _rows(payload, "chapters")
     version_rows = _rows(payload, "chapter_versions")
@@ -71,6 +73,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     new_project_id = new_id()
 
     chapter_map = {str(row["id"]): new_id() for row in chapter_rows if row.get("id")}
+    volume_map = {str(row["id"]): new_id() for row in volume_rows if row.get("id")}
     version_map = {str(row["id"]): new_id() for row in version_rows if row.get("id")}
     job_map = {str(row["id"]): new_id() for row in job_rows if row.get("id")}
 
@@ -87,6 +90,18 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
     )
     objects.append(project)
 
+    for row in volume_rows:
+        objects.append(
+            _instantiate(
+                Volume,
+                row,
+                {
+                    "id": volume_map.get(str(row.get("id")), new_id()),
+                    "project_id": new_project_id,
+                },
+            )
+        )
+
     for row in outline_rows:
         objects.append(
             _instantiate(
@@ -98,6 +113,7 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
 
     for row in chapter_rows:
         old_current_version_id = row.get("current_version_id")
+        old_volume_id = row.get("volume_id")
         objects.append(
             _instantiate(
                 Chapter,
@@ -105,6 +121,11 @@ def import_full_export(session: Session, payload: dict[str, Any]) -> dict[str, A
                 {
                     "id": chapter_map.get(str(row.get("id")), new_id()),
                     "project_id": new_project_id,
+                    "volume_id": (
+                        volume_map.get(str(old_volume_id))
+                        if old_volume_id and str(old_volume_id) in volume_map
+                        else None
+                    ),
                     "current_version_id": (
                         version_map.get(str(old_current_version_id))
                         if old_current_version_id

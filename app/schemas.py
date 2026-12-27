@@ -13,6 +13,7 @@ class ProjectCreate(BaseModel):
     logline: str | None = None
     style_guide: str | None = None
     target_words: int | None = Field(default=None, ge=1)
+    chapter_target_words: int | None = Field(default=None, ge=100, le=20000)
 
 
 class ProjectUpdate(BaseModel):
@@ -22,6 +23,7 @@ class ProjectUpdate(BaseModel):
     logline: str | None = None
     style_guide: str | None = None
     target_words: int | None = Field(default=None, ge=1)
+    chapter_target_words: int | None = Field(default=None, ge=100, le=20000)
     current_stage: str | None = None
 
 
@@ -50,9 +52,13 @@ class ProjectRead(BaseModel):
     logline: str | None
     style_guide: str | None
     target_words: int | None
+    chapter_target_words: int | None
     current_stage: str
     created_at: datetime
     updated_at: datetime
+    chapter_count: int = 0
+    total_words: int = 0
+    volume_count: int = 0
 
 
 class ReverseAnalysisReportSummary(BaseModel):
@@ -78,11 +84,46 @@ class ReverseAnalysisResponse(ReverseAnalysisReportRead):
 class ChapterCreate(BaseModel):
     chapter_no: int | None = Field(default=None, ge=1)
     title: str | None = None
+    volume_id: str | None = None
+    target_words: int | None = Field(default=None, ge=100, le=20000)
 
 
 class ChapterUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     recap: str | None = Field(default=None, max_length=4000)
+    volume_id: str | None = None
+    target_words: int | None = Field(default=None, ge=100, le=20000)
+
+
+class ChapterMoveRequest(BaseModel):
+    direction: str = Field(pattern="^(up|down)$")
+
+
+class VolumeCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    summary: str | None = Field(default=None, max_length=2000)
+    target_words: int | None = Field(default=None, ge=100, le=50000000)
+    order_index: int | None = Field(default=None, ge=0)
+
+
+class VolumeUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=100)
+    summary: str | None = Field(default=None, max_length=2000)
+    target_words: int | None = Field(default=None, ge=100, le=50000000)
+    order_index: int | None = Field(default=None, ge=0)
+
+
+class VolumeRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    title: str
+    summary: str | None
+    target_words: int | None
+    order_index: int
+    created_at: datetime
+    updated_at: datetime
 
 
 class ChapterLockUpdate(BaseModel):
@@ -94,10 +135,12 @@ class ChapterRead(BaseModel):
 
     id: str
     project_id: str
+    volume_id: str | None = None
     chapter_no: int
     title: str | None
     status: str
     word_count: int
+    target_words: int | None = None
     summary: str | None
     recap: str | None
     current_version_id: str | None

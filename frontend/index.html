@@ -77,7 +77,9 @@
             </div>
             <div class="project-toolbar-actions">
               <div class="tabs">
-                <button id="tabOutline" class="tab active" type="button">大纲设定</button>
+                <button id="tabOverview" class="tab active" type="button">项目总览</button>
+                <button id="tabStructure" class="tab" type="button">结构管理</button>
+                <button id="tabOutline" class="tab" type="button">大纲设定</button>
                 <button id="tabWriting" class="tab" type="button">章节写作</button>
               </div>
               <div class="export-actions">
@@ -98,7 +100,89 @@
             <span class="feature-bar-hint">改书名简介 · 跨章查事实 · 看任务与模型用量</span>
           </div>
 
-          <section id="outlinePanel" class="outline-panel">
+          <section id="overviewPanel" class="overview-panel">
+            <div id="overviewLoading" class="empty-state">
+              <h2>正在打开项目总览…</h2>
+              <p class="hint">正在统计全书字数、分卷进度和待处理事项。</p>
+            </div>
+            <div id="overviewContent" class="ov-content hidden">
+              <div class="ov-hero card">
+                <div class="ov-hero-main">
+                  <span class="ov-eyebrow">项目总览台</span>
+                  <h3 id="overviewBookTitle"></h3>
+                  <p id="overviewBookMeta" class="hint"></p>
+                  <div class="ov-progress-row">
+                    <div class="ov-progress-track">
+                      <div id="overviewProgressBar" class="ov-progress-fill"></div>
+                    </div>
+                    <span id="overviewProgressText" class="ov-progress-text"></span>
+                  </div>
+                  <p id="overviewNextHint" class="hint"></p>
+                </div>
+                <div class="ov-hero-actions">
+                  <button id="overviewContinueBtn" class="primary" type="button">继续写作</button>
+                  <button id="overviewWordSettingsBtn" class="secondary" type="button">字数设置</button>
+                  <button id="overviewManageStructureBtn" class="ghost" type="button">管理结构</button>
+                </div>
+              </div>
+              <div id="overviewStatsGrid" class="ov-stats-grid"></div>
+              <div class="ov-main-grid">
+                <section class="ov-card card">
+                  <div class="ov-card-head">
+                    <div>
+                      <h4>分卷与进度</h4>
+                      <p class="hint">每一卷写到哪里、目标还差多少。</p>
+                    </div>
+                    <button id="overviewAddVolumeBtn" class="ghost" type="button">新建分卷</button>
+                  </div>
+                  <div id="overviewVolumesList" class="ov-volumes-list"></div>
+                </section>
+                <section class="ov-card card">
+                  <div class="ov-card-head">
+                    <div>
+                      <h4>待处理与提醒</h4>
+                      <p class="hint">现在哪些坑没填、哪些章卡住了。</p>
+                    </div>
+                    <button id="overviewRefreshBtn" class="ghost" type="button">刷新</button>
+                  </div>
+                  <div id="overviewTodosList" class="ov-todos-list"></div>
+                </section>
+              </div>
+              <section class="ov-card card">
+                <div class="ov-card-head">
+                  <div>
+                    <h4>章节一览</h4>
+                    <p class="hint">点击任意章节直接进入写作。</p>
+                  </div>
+                  <div class="ov-chapter-filters" id="overviewChapterFilters">
+                    <button class="chip active" data-overview-filter="all" type="button">全部</button>
+                    <button class="chip" data-overview-filter="unwritten" type="button">未写正文</button>
+                    <button class="chip" data-overview-filter="failed" type="button">审稿未过</button>
+                    <button class="chip" data-overview-filter="passed" type="button">审稿通过</button>
+                  </div>
+                </div>
+                <div id="overviewChapterList" class="ov-chapter-list"></div>
+              </section>
+            </div>
+          </section>
+
+          <section id="structurePanel" class="structure-panel hidden">
+            <div class="structure-toolbar card">
+              <div>
+                <span class="ov-eyebrow">结构管理</span>
+                <h3>全书 → 分卷 → 章节</h3>
+                <p id="structureSummary" class="hint">把章节分进分卷，设定全书和单章目标字数。</p>
+              </div>
+              <div class="structure-toolbar-actions">
+                <button id="structureWordSettingsBtn" class="ghost" type="button">字数设置</button>
+                <button id="addVolumeBtn" class="secondary" type="button">新建分卷</button>
+                <button id="structureAddChapterBtn" class="primary" type="button">新增章节</button>
+              </div>
+            </div>
+            <div id="structureTree" class="structure-tree"></div>
+          </section>
+
+          <section id="outlinePanel" class="outline-panel hidden">
             <div class="card outline-control-card">
               <div class="outline-level-row">
                 <div class="level-tabs">
@@ -442,6 +526,97 @@
         </div>
       </section>
     </main>
+
+    <div id="wordSettingsModal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>字数设置</h3>
+          <button id="closeWordSettingsBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">全书目标字数用于总进度；默认单章目标字数用于没有单独设置目标的章节。</p>
+        <label>
+          全书目标字数
+          <input id="wordSettingsProjectTarget" type="number" min="1" step="1000" placeholder="例如：300000" />
+        </label>
+        <div class="form-row-2">
+          <label>
+            默认单章目标字数
+            <input id="wordSettingsChapterTarget" type="number" min="100" max="20000" step="100" placeholder="例如：3000" />
+          </label>
+          <label>
+            常见参考
+            <input value="连载常见 2000–4000 字/章" disabled />
+          </label>
+        </div>
+        <p class="hint">留空表示不设置。单章也可以在“章节设置”里单独覆盖。</p>
+        <div id="wordSettingsHint" class="hint"></div>
+        <div class="modal-actions">
+          <button id="cancelWordSettingsBtn" class="ghost" type="button">取消</button>
+          <button id="saveWordSettingsBtn" class="primary" type="button">保存字数设置</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="volumeModal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="volumeModalTitle">新建分卷</h3>
+          <button id="closeVolumeModalBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <label>
+          分卷名称
+          <input id="volumeTitleInput" maxlength="100" placeholder="例如：第一卷 雾港来信" />
+        </label>
+        <label>
+          分卷简介（可选）
+          <textarea id="volumeSummaryInput" rows="3" maxlength="2000" placeholder="这一卷主要推进什么剧情、角色要完成什么变化"></textarea>
+        </label>
+        <label>
+          本卷目标字数（可选）
+          <input id="volumeTargetWordsInput" type="number" min="100" step="1000" placeholder="例如：100000" />
+        </label>
+        <div id="volumeModalHint" class="hint"></div>
+        <div class="modal-actions">
+          <button id="cancelVolumeModalBtn" class="ghost" type="button">取消</button>
+          <button id="saveVolumeBtn" class="primary" type="button">保存分卷</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="chapterSettingsModal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="chapterSettingsHeading">章节设置</h3>
+          <button id="closeChapterSettingsBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <div id="chapterSettingsMeta" class="hint"></div>
+        <label>
+          章节标题
+          <input id="chapterSettingsTitleInput" maxlength="120" placeholder="留空会自动使用“第 N 章”" />
+        </label>
+        <div class="form-row-2">
+          <label>
+            所属分卷
+            <select id="chapterSettingsVolumeSelect"></select>
+          </label>
+          <label>
+            本章目标字数
+            <input id="chapterSettingsTargetWordsInput" type="number" min="100" max="20000" step="100" placeholder="跟随项目默认" />
+          </label>
+        </div>
+        <div id="chapterSettingsHint" class="hint"></div>
+        <div class="modal-actions chapter-settings-actions">
+          <div class="chapter-settings-danger" id="chapterSettingsDangerActions">
+            <button id="toggleChapterLockFromSettingsBtn" class="ghost" type="button">锁定章节</button>
+            <button id="deleteChapterFromSettingsBtn" class="ghost danger" type="button">删除章节</button>
+          </div>
+          <div class="chapter-settings-save">
+            <button id="cancelChapterSettingsBtn" class="ghost" type="button">取消</button>
+            <button id="saveChapterSettingsBtn" class="primary" type="button">保存章节设置</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div id="modelSettingsModal" class="modal-overlay hidden">
       <div class="modal-card model-settings-card">
