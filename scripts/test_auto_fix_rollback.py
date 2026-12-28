@@ -49,7 +49,7 @@ FIX_TWO = "第二版修复稿。" + "乙" * 300
 def make_review_payload(call_no: int) -> dict:
     if call_no == 1:
         return {
-            "score": 76,
+            "score": 70,
             "passed": False,
             "summary": "首轮问题",
             "issues": [
@@ -64,7 +64,7 @@ def make_review_payload(call_no: int) -> dict:
         }
     if call_no == 2:
         return {
-            "score": 80,
+            "score": 74,
             "passed": False,
             "summary": "第二轮已有改善",
             "issues": [
@@ -202,7 +202,7 @@ def main() -> None:
         assert done["reverted_to_version_no"] == 2, done
         assert done["reverted_from_version_no"] == 3, done
         assert done["reverted_to_round_no"] == 2, done
-        assert done["review"]["score"] == 80, done["review"]
+        assert done["review"]["score"] == 74, done["review"]
         assert done["unresolved_blocking_count"] == 1, done
         assert "已自动回退到第 2 轮审稿对应的第 2 版" in done["message"], done
 

@@ -326,6 +326,7 @@ class ReviewRead(BaseModel):
     precheck_stats: dict[str, Any] | None = None
     skipped_model_review: bool | None = None
     issue_closure: dict[str, Any] | None = None
+    consensus_recheck: dict[str, Any] | None = None
 
 
 class FactRead(BaseModel):

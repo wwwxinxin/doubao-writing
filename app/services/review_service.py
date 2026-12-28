@@ -210,6 +210,32 @@ def count_blocking_issues(issues: list[Any] | None) -> int:
     )
 
 
+CONSENSUS_RECHECK_MIN_SCORE = 75
+
+
+def should_consensus_recheck(
+    normalized: dict[str, Any],
+    precheck_issues: list[Any] | None = None,
+) -> bool:
+    """判断是否需要二次复判：仅在模型审稿“接近通过”时触发。
+
+    条件：首次未通过、仅剩 1 个 blocker/major、评分 >= 75，且本地确定性预检
+    没有 blocker/major（客观规则问题不能被二次复判推翻）。
+    """
+    if normalized.get("passed"):
+        return False
+    try:
+        score = int(normalized.get("score") or 0)
+    except (TypeError, ValueError):
+        score = 0
+    if score < CONSENSUS_RECHECK_MIN_SCORE:
+        return False
+    if count_blocking_issues(precheck_issues) > 0:
+        return False
+    issues = normalized.get("issues") or []
+    return count_blocking_issues(issues) == 1
+
+
 def build_unresolved_issue_view(
     issues: list[Any] | None,
     *,
@@ -545,6 +571,7 @@ def create_review(
     draft_version: ChapterVersion | None,
     normalized: dict[str, Any],
     model_name: str | None,
+    meta: dict[str, Any] | None = None,
 ) -> ChapterReview:
     latest = get_latest_review(session, chapter.id)
     round_no = (latest.round_no + 1) if latest else 1
@@ -561,6 +588,7 @@ def create_review(
         issues_json=json.dumps(normalized["issues"], ensure_ascii=False),
         prompt_version=REVIEW_PROMPT_VERSION,
         model_name=model_name,
+        meta_json=json.dumps(meta or {}, ensure_ascii=False),
     )
     session.add(review)
     session.commit()
@@ -573,6 +601,12 @@ def review_to_dict(review: ChapterReview) -> dict[str, Any]:
         issues = json.loads(review.issues_json or "[]")
     except json.JSONDecodeError:
         issues = []
+    try:
+        meta = json.loads(getattr(review, "meta_json", "") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
     return {
         "id": review.id,
         "chapter_id": review.chapter_id,
@@ -587,4 +621,5 @@ def review_to_dict(review: ChapterReview) -> dict[str, Any]:
         "prompt_version": review.prompt_version,
         "model_name": review.model_name,
         "created_at": review.created_at,
+        "consensus_recheck": meta.get("consensus_recheck") if isinstance(meta.get("consensus_recheck"), dict) else None,
     }

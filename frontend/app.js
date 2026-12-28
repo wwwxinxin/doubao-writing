@@ -5233,9 +5233,20 @@ function renderReview() {
   const resultClass = review.passed ? "pass" : "fail";
   const resultText = review.passed ? "通过" : "建议修复";
   const skippedModel = review.skipped_model_review === true || review.model_name === "local_precheck";
+  const consensus = review.consensus_recheck;
+  const consensusLabel = consensus?.outcome === "overturned_pass"
+    ? " · 二次复判通过"
+    : consensus?.outcome === "confirmed_fail"
+      ? " · 二次复判维持未通过"
+      : consensus?.triggered
+        ? " · 已记录二次复判"
+        : "";
   $("reviewSummary").textContent =
-    `第 ${review.round_no} 轮 · ${review.score} 分 · ${resultText}${skippedModel ? " · 本地预检短路（未调用模型）" : ""}`;
+    `第 ${review.round_no} 轮 · ${review.score} 分 · ${resultText}${skippedModel ? " · 本地预检短路（未调用模型）" : ""}${consensusLabel}`;
   $("reviewPanel").classList.remove("hidden");
+  const consensusHtml = consensus?.note
+    ? `<p class="hint"><strong>二次复判：</strong>${escapeHtml(consensus.note)}</p>`
+    : "";
   const closure = review.issue_closure;
   const closureHtml = closure
     ? `<p class="hint">修复后逐项复核：上一轮 ${closure.previous_count || 0} 个阻断/重要问题，已解决 ${closure.resolved_count || 0}，仍存在 ${closure.persists_count || 0}，待确认 ${closure.uncertain_count || 0}，新增 ${closure.new_blocking_count || 0}。</p>`
@@ -5263,6 +5274,7 @@ function renderReview() {
       <span class="hint">第 ${review.round_no} 轮审稿</span>
     </div>
     <p>${escapeHtml(review.summary || "")}</p>
+    ${consensusHtml}
     ${closureHtml}
     ${issueHtml}
   `;
@@ -13341,6 +13353,7 @@ function renderGenerationSettingsSummary() {
     ` · token 预算：项目 ${effective.project_token_budget ? effective.project_token_budget : "不限"} / 单章 ${effective.chapter_token_budget ? effective.chapter_token_budget : "不限"}` +
     ` · 上下文缓存 TTL ${effective.context_cache_ttl_seconds ?? 0} 秒` +
     ` · 预检短路：${effective.precheck_short_circuit === false ? "关闭" : "开启"}` +
+    ` · 审稿二次复判：${effective.review_consensus_recheck === false ? "关闭" : "开启"}` +
     ` · 命中覆盖：${matchedText}` +
     (gs.notice ? `｜${gs.notice}` : "") +
     (gs.error ? `｜${gs.error}` : "");
@@ -13392,6 +13405,7 @@ function populateGenerationSettingsForm() {
   }
   $("gsPrecheckEnabled").checked = config.precheck_enabled !== false;
   $("gsPrecheckShortCircuit").checked = config.precheck_short_circuit !== false;
+  $("gsReviewConsensusRecheck").checked = config.review_consensus_recheck !== false;
   $("gsContextSemanticEnabled").checked = config.context_semantic_enabled === true;
   $("gsForbiddenWords").value = (config.precheck_forbidden_words || []).join("\n");
   $("gsMetaPhrases").value = (config.precheck_meta_phrases || []).join("\n");
@@ -13434,6 +13448,7 @@ function collectGenerationSettings() {
   }
   config.precheck_enabled = $("gsPrecheckEnabled").checked;
   config.precheck_short_circuit = $("gsPrecheckShortCircuit").checked;
+  config.review_consensus_recheck = $("gsReviewConsensusRecheck").checked;
   config.context_semantic_enabled = $("gsContextSemanticEnabled").checked;
   config.precheck_forbidden_words = $("gsForbiddenWords").value;
   config.precheck_meta_phrases = $("gsMetaPhrases").value;

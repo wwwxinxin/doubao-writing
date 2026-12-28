@@ -131,6 +131,7 @@ class ChapterReview(SQLModel, table=True):
     issues_json: str = Field(default="[]")
     prompt_version: str | None = None
     model_name: str | None = None
+    meta_json: str = Field(default="{}")
     created_at: datetime = Field(default_factory=utcnow)
 
 

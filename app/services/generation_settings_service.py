@@ -50,6 +50,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "context_cache_ttl_seconds": 60,
     "precheck_enabled": True,
     "precheck_short_circuit": True,
+    "review_consensus_recheck": True,
     "precheck_forbidden_words": list(DEFAULT_FORBIDDEN_WORDS),
     "precheck_meta_phrases": list(DEFAULT_META_PHRASES),
     "precheck_title_max_chars": 40,
@@ -105,6 +106,7 @@ FRIENDLY_NAMES = {
     "precheck_foreshadow_plant_quota": "新埋伏笔配额",
     "precheck_enabled": "启用本地前置检查",
     "precheck_short_circuit": "预检发现 major 时跳过模型审稿",
+    "review_consensus_recheck": "审稿接近通过线时二次复判",
     "context_semantic_enabled": "启用 AI 语义上下文召回",
     "precheck_forbidden_words": "禁用词",
     "precheck_meta_phrases": "元叙述 / 提示词泄漏词",
@@ -291,6 +293,10 @@ def normalize_config(raw: Any) -> dict[str, Any]:
         config["precheck_short_circuit"] = _normalize_bool(
             raw["precheck_short_circuit"], "precheck_short_circuit"
         )
+    if "review_consensus_recheck" in raw:
+        config["review_consensus_recheck"] = _normalize_bool(
+            raw["review_consensus_recheck"], "review_consensus_recheck"
+        )
     for key, limit in LIST_RULES.items():
         if key in raw:
             config[key] = _normalize_word_list(raw[key], key, limit)
@@ -466,6 +472,13 @@ def is_context_semantic_enabled() -> bool:
         return bool(get_effective_generation_config().get("context_semantic_enabled", False))
     except Exception:  # noqa: BLE001 - 参数读取失败时保持本地关键词召回
         return False
+
+
+def is_review_consensus_enabled() -> bool:
+    try:
+        return bool(get_effective_generation_config().get("review_consensus_recheck", True))
+    except Exception:  # noqa: BLE001 - 参数读取失败时保持启用
+        return True
 
 
 def get_precheck_config() -> dict[str, Any]:

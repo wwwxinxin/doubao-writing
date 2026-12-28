@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.3.0",
+    version="0.3.1",
     description="AI Agent 小说写作本地桌面版",
     lifespan=lifespan,
 )
@@ -94,7 +94,7 @@ def health():
     return {
         "status": "ok",
         "app": settings.app_name,
-        "version": "0.3.0",
+        "version": "0.3.1",
     }
 
 

@@ -2024,6 +2024,10 @@
             <input id="gsPrecheckShortCircuit" type="checkbox" />
             <span>预检发现阻断/重要问题时短路本轮模型审稿，直接进入修复（省时省钱；关闭后仍会把预检结果合并进模型审稿）</span>
           </label>
+          <label class="prompt-enabled-row">
+            <input id="gsReviewConsensusRecheck" type="checkbox" />
+            <span>审稿接近通过线时二次复判：仅剩 1 个阻断/重要问题且评分不低于 75 时，以低温度独立复核一次；复核通过才改判通过，复核失败或异常保留首次结论（默认开启）</span>
+          </label>
           <div class="settings-grid compact">
             <label>章节标题最大长度<input id="gsTitleMaxChars" type="number" min="4" max="120" step="1" /></label>
             <label>单章新埋伏笔配额<input id="gsPlantQuota" type="number" min="0" max="20" step="1" /></label>

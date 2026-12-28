@@ -27,6 +27,7 @@ from app.services import (
     generation_settings_service,
     precheck_service,
     review_config_service,
+    review_consensus_service,
     review_service,
 )
 from app.services.trace_service import record_model_trace
@@ -379,13 +380,29 @@ async def _run_review(
             f"审稿结果解析失败：{last_error}" if last_kind == "parse_error" else f"审稿模型调用失败：{last_error}"
         )
 
-    used_model = usage.get("_model") or llm_gateway.resolve_model_name("review")
+    first_latency_ms = int((time.perf_counter() - started) * 1000)
+    first_model = usage.get("_model") or llm_gateway.resolve_model_name("review")
+    normalized, final_model, consensus_meta = await review_consensus_service.maybe_recheck_near_pass(
+        session,
+        project=project,
+        chapter=chapter,
+        draft_text=draft_text,
+        blueprint=blueprint,
+        l1_markdown=l1_markdown,
+        l2_markdown=l2_markdown,
+        continuity_context=continuity_context,
+        previous_issues=previous_issues,
+        normalized=normalized,
+        precheck_issues=precheck_issues,
+        model_name=first_model,
+    )
     review = review_service.create_review(
         session,
         chapter=chapter,
         draft_version=draft_version,
         normalized=normalized,
-        model_name=used_model,
+        model_name=final_model,
+        meta={"consensus_recheck": consensus_meta} if consensus_meta else None,
     )
 
     record_model_trace(
@@ -393,17 +410,19 @@ async def _run_review(
         chapter_id=chapter_id,
         agent_name=ReviewAgent.name,
         prompt_version=ReviewAgent.prompt_version,
-        model_name=used_model,
+        model_name=first_model,
         messages=messages,
         response_content=response_content,
         usage=usage,
-        latency_ms=int((time.perf_counter() - started) * 1000),
+        latency_ms=first_latency_ms,
         status="success",
     )
 
     review_data = review_service.review_to_dict(review)
     review_data["precheck_stats"] = precheck_result.get("stats") or {}
     review_data["skipped_model_review"] = False
+    if consensus_meta is not None:
+        review_data["consensus_recheck"] = consensus_meta
     review_data["previous_issue_checks"] = normalized.get("previous_issue_checks") or []
     return review, review_data
 

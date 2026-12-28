@@ -4,7 +4,7 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 
 ## 下载 Windows 成品
 
-前往 [Releases](https://github.com/wwwxinxin/doubao-writing/releases/latest) 下载 `DoubaoWriting-v0.3.0-windows-x64.zip`，解压后双击 `DoubaoWriting/DoubaoWriting.exe` 即可运行，无需安装 Python。默认打开独立桌面窗口（基于 Microsoft Edge WebView2，Windows 10/11 通常已自带），缺少 WebView2 时自动回退系统浏览器。数据、日志、自动备份和 `.env` 保存在 exe 同级目录，升级时保留 `data` 文件夹和 `.env`；旧版数据库首次启动会自动备份并无损接入 Alembic 迁移管理。
+前往 [Releases](https://github.com/wwwxinxin/doubao-writing/releases/latest) 下载 `DoubaoWriting-v0.3.1-windows-x64.zip`，解压后双击 `DoubaoWriting/DoubaoWriting.exe` 即可运行，无需安装 Python。默认打开独立桌面窗口（基于 Microsoft Edge WebView2，Windows 10/11 通常已自带），缺少 WebView2 时自动回退系统浏览器。数据、日志、自动备份和 `.env` 保存在 exe 同级目录，升级时保留 `data` 文件夹和 `.env`；旧版数据库首次启动会自动备份并无损接入 Alembic 迁移管理。
 
 当前版本已完成 M0 工程底座、M1 大纲规划、单章蓝图、流式正文、审稿修复、事实账本、实体状态归约和伏笔提醒：
 
@@ -45,6 +45,7 @@ AI Agent 长篇小说写作应用的本地桌面版原型。
 - P1 角色认知边界：新增“角色认知边界”面板与 `GET/POST /api/projects/{project_id}/knowledge`，以 `knowledge` 类型事实记录“谁知道/不知道/怀疑/误以为”某条信息（同一角色同一信息以最新章节为准）；已确认条目会生成高优先级【角色认知边界】卡注入正文、审稿、修复与自动上下文，AI 抽取先落 `proposed` 待作者在面板或事实账本确认；本地预检对已确认“不知道/怀疑”边界做保守越界检测（`knowledge_boundary_violation`）；事实账本支持“角色认知”类型筛选与 Markdown 导出标签；
 - P1 成本与速度：模型设置新增快模型（正文/修复/压缩/事实抽取）、强模型（审稿/大纲/规划/蓝图/拆书/检索）、升级模型（仅审稿调用或解析失败时升级重试一次），留空全部回退默认模型，兼容旧配置；模型调用记录新增 `model_name` 列并通过迁移 `9b3c1f0a2d6e` 升级；写作参数新增项目/单章 token 预算（0=不限，超限返回 429 或自动修复错误事件）、上下文缓存 TTL（默认 60 秒，按项目状态戳+生成设置哈希缓存整份连续性上下文，状态或设置变更自动失效）；流式正文/修复调用按字符估算 token 计入预算；
 - P1 多章真实评估集：`scripts/live_pilot.py` 固化《雾港旧钟》真实五章写作试点（默认 `auto-fix-count=5`、`max-fix-rounds=2`），输出 `metrics`（通过率、平均修复轮数、token、平均耗时、回退率、预检短路次数、局部定向修复次数），支持 `--baseline` 读取历史 summary 并给出 `baseline_comparison` 差值与改善判断；`scripts/test_p1_flow.py` 覆盖认知边界/预检分层/逐项复核/模型路由/预算/缓存/API；
+- v0.3.1 审稿一致性加固：模型审稿未通过、恰好只剩 1 个 `blocker/major`、评分不低于 75，且本地确定性预检没有 `blocker/major` 时，自动用同一审稿角色做一次低温度（0.05）独立二次复判；复核通过（无阻断/重要问题且评分不低于 80）则采纳复核结果，复核仍不通过、未达 80 分或调用/解析异常则保留首次结论，不阻断主流程；复判元数据（首次/复核分数、结论、模型、说明）持久化到 `chapter_reviews.meta_json`（迁移 `c4f1a2b3d5e6`）并通过审稿接口与界面展示；写作参数新增“审稿二次复判”开关（默认开启），`scripts/test_review_consensus_flow.py` 覆盖触发边界、推翻改判、维持原判、异常回退、关闭开关与 API/前端字段；
 - 上下文按当前章节蓝图/摘要做轻量相关性排序，可召回较早章节的相关正文片段，并提供字符预算、条目裁剪和注入统计；
 - 支持项目级全文检索，可搜索各章当前版本或全部历史版本，并返回章节、版本和命中片段；搜索框可勾选“AI 语义”，由已配置的聊天模型理解查询意图、生成扩展关键词并重排本地候选片段，本地关键词零命中时也能用扩展关键词重新召回（结果显示意图、扩展词、相关度和重排理由）；未配置模型、模型异常或返回内容无法解析时自动回退本地关键词检索并显示原因，成功、失败和解析失败都会写入模型调用记录；该语义能力除写作页手动全文检索外，也可在“写作参数”开启“上下文增强（语义召回）”：开启后正文生成、审稿、修复、润色和上下文预览会以当前章标题/摘要/回顾/蓝图做查询，最多召回 4 条前文片段并优先占用不超过总预算四分之一的字符额度，失败自动回退本地关键词上下文且记录统计；正文生成/审稿上下文默认仍使用本地关键词召回；相同查询、搜索范围、正文内容和模型配置在 2 分钟内会直接复用上次 AI 分析结果并显示“缓存结果”，正文或模型配置变化后自动失效；展示搜索结果时左栏会临时加宽，支持一键“清除搜索”恢复普通章节侧栏，多词关键词和回退结果也会按词高亮；
 - 提供章节连续性上下文与项目级连续性总览接口；
@@ -269,6 +270,9 @@ uv run python scripts/test_p0_flow.py
 
 # 运行 P1 流程测试（审稿分层与复核、角色认知边界、模型路由、预算与上下文缓存、认知 API）
 uv run python scripts/test_p1_flow.py
+
+# 运行审稿二次复判测试（触发边界、推翻/维持/异常回退、设置开关、API 与前端字段）
+uv run python scripts/test_review_consensus_flow.py
 
 # 真实多章评估试点（会调用真实模型，临时库；传 --baseline 可与历史基线对比）
 uv run python scripts/live_pilot.py --limit 5 --tag full --baseline eval_runs/baseline_summary.json

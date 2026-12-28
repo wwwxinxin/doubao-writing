@@ -67,6 +67,7 @@ from app.services import (
     precheck_service,
     recap_service,
     review_config_service,
+    review_consensus_service,
     review_service,
     version_diff_service,
 )
@@ -1302,13 +1303,29 @@ async def review_chapter(
             raise HTTPException(status_code=502, detail=f"审稿结果解析失败：{last_error}")
         raise HTTPException(status_code=502, detail=f"审稿模型调用失败：{last_error}")
 
-    used_model = usage.get("_model") or llm_gateway.resolve_model_name("review")
+    first_latency_ms = int((time.perf_counter() - started) * 1000)
+    first_model = usage.get("_model") or llm_gateway.resolve_model_name("review")
+    normalized, final_model, consensus_meta = await review_consensus_service.maybe_recheck_near_pass(
+        session,
+        project=project,
+        chapter=chapter,
+        draft_text=draft_text,
+        blueprint=blueprint_data,
+        l1_markdown=l1.content_md or "",
+        l2_markdown=l2.content_md or "",
+        continuity_context=continuity_context,
+        previous_issues=previous_blocking_issues or None,
+        normalized=normalized,
+        precheck_issues=precheck_issues,
+        model_name=first_model,
+    )
     review = review_service.create_review(
         session,
         chapter=chapter,
         draft_version=draft_version,
         normalized=normalized,
-        model_name=used_model,
+        model_name=final_model,
+        meta={"consensus_recheck": consensus_meta} if consensus_meta else None,
     )
 
     record_model_trace(
@@ -1316,17 +1333,19 @@ async def review_chapter(
         chapter_id=chapter.id,
         agent_name=ReviewAgent.name,
         prompt_version=ReviewAgent.prompt_version,
-        model_name=used_model,
+        model_name=first_model,
         messages=messages,
         response_content=response_content,
         usage=usage,
-        latency_ms=int((time.perf_counter() - started) * 1000),
+        latency_ms=first_latency_ms,
         status="success",
     )
 
     result = review_service.review_to_dict(review)
     result["precheck_stats"] = precheck_result.get("stats") or {}
     result["skipped_model_review"] = False
+    if consensus_meta is not None:
+        result["consensus_recheck"] = consensus_meta
     if previous_blocking_issues:
         issue_closure = review_service.build_issue_closure(
             previous_blocking_issues,
