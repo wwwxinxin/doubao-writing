@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
     default_model: str = ""
+    # 可选路由模型：留空时全部回退到 default_model，保持旧配置完全兼容。
+    fast_model: str = ""
+    strong_model: str = ""
+    escalation_model: str = ""
     model_timeout: int = 120
     # 思考型模型的推理力度（如 minimal / low / medium / high）。
     # 留空时：MiniMax M3 系列自动使用 minimal，避免思考 token 占满输出额度；其他模型不发送该参数。

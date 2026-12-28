@@ -181,7 +181,9 @@ async def run_case(mode: str) -> None:
     else:
         expected_compress_calls = 1
     assert compress_calls["count"] == expected_compress_calls, compress_calls
-    assert review_calls["count"] == 2, review_calls
+    # P1：no_gain / fail_compress 正文仍远超蓝图上限，第二次复核由本地预检短路，不再调用模型。
+    expected_model_reviews = 1 if mode in {"no_gain", "fail_compress"} else 2
+    assert review_calls["count"] == expected_model_reviews, review_calls
 
     with Session(engine) as session:
         chapter = session.get(Chapter, chapter_id)
@@ -249,6 +251,8 @@ async def run_case(mode: str) -> None:
         assert len(chunk_traces) == 1, len(chunk_traces)
         assert "不超过 1040 字" in chunk_traces[0].request_json
     assert len(reviews) == 2
+    if mode in {"no_gain", "fail_compress"}:
+        assert any(r.model_name == "local_precheck" for r in reviews), [r.model_name for r in reviews]
 
 
 def main() -> None:

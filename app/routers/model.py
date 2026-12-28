@@ -22,10 +22,15 @@ class ModelConfigUpdate(BaseModel):
     api_key: str | None = Field(default=None, max_length=500)
     base_url: str = Field(min_length=8, max_length=500)
     model: str = Field(min_length=1, max_length=200)
+    fast_model: str | None = Field(default=None, max_length=200)
+    strong_model: str | None = Field(default=None, max_length=200)
+    escalation_model: str | None = Field(default=None, max_length=200)
     timeout: int = Field(default=120, ge=5, le=600)
     reasoning_effort: Literal["", "minimal", "low", "medium", "high"] | None = None
 
-    @field_validator("api_key", "base_url", "model")
+    @field_validator(
+        "api_key", "base_url", "model", "fast_model", "strong_model", "escalation_model"
+    )
     @classmethod
     def strip_text(cls, value: str | None) -> str | None:
         if value is None:
@@ -60,6 +65,9 @@ def update_model_config(payload: ModelConfigUpdate):
             api_key=payload.api_key or None,
             base_url=payload.base_url,
             model=payload.model,
+            fast_model=payload.fast_model,
+            strong_model=payload.strong_model,
+            escalation_model=payload.escalation_model,
             timeout=payload.timeout,
             reasoning_effort=payload.reasoning_effort,
         )

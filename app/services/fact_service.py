@@ -1,18 +1,37 @@
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import func
 from sqlmodel import Session, desc, select
 
-from app.models import Chapter, ChapterVersion, FactEvent, Project
+from app.models import (
+    Chapter,
+    ChapterVersion,
+    FactEvent,
+    MaterialItem,
+    Outline,
+    Project,
+    SettingEntry,
+    SettingRelationship,
+    VolumeGoal,
+)
 from app.services import setting_service
+from app.services.knowledge_service import (
+    KNOWLEDGE_EVENT_TYPE,
+    normalize_knowledge_state,
+)
 from app.services.review_service import get_latest_content_version
 
-FACT_TYPES = {"fact", "state_change"}
+FACT_TYPES = {"fact", "state_change", "knowledge"}
 FORESHADOW_OPERATIONS = {
     "plant": "foreshadow_plant",
     "advance": "foreshadow_advance",
@@ -79,6 +98,8 @@ def normalize_events(raw_events: Any) -> list[dict[str, Any]]:
                 event_type = FORESHADOW_OPERATIONS.get(operation, "foreshadow_plant")
         elif raw_type == "state_change":
             event_type = "state_change"
+        elif raw_type in {"knowledge", "knowledge_state", "knowledge_change"}:
+            event_type = KNOWLEDGE_EVENT_TYPE
         else:
             event_type = "fact"
 
@@ -95,6 +116,33 @@ def normalize_events(raw_events: Any) -> list[dict[str, Any]]:
 
         foreshadow_key = str(item.get("foreshadow_key") or "").strip()[:100] or None
         foreshadow_title = str(item.get("foreshadow_title") or "").strip()[:200] or None
+        payload: dict[str, Any] = {
+            "operation": operation or None,
+            "foreshadow_key": foreshadow_key,
+            "foreshadow_title": foreshadow_title,
+        }
+        if event_type == KNOWLEDGE_EVENT_TYPE:
+            knowledge_title = str(
+                item.get("knowledge_title")
+                or item.get("title")
+                or item.get("knowledge_content")
+                or content
+            ).strip()[:200]
+            knowledge_key = str(
+                item.get("knowledge_key") or knowledge_title
+            ).strip()[:120]
+            knowledge_state = normalize_knowledge_state(
+                item.get("knowledge_state") or item.get("state")
+            )
+            payload.update(
+                {
+                    "knowledge_key": knowledge_key or None,
+                    "knowledge_title": knowledge_title or None,
+                    "knowledge_state": knowledge_state,
+                }
+            )
+            if entity_type == "other":
+                entity_type = "character"
 
         result.append(
             {
@@ -103,11 +151,7 @@ def normalize_events(raw_events: Any) -> list[dict[str, Any]]:
                 "entity_name": str(item.get("entity_name") or "").strip()[:100] or None,
                 "content": content[:2000],
                 "confidence": confidence,
-                "payload": {
-                    "operation": operation or None,
-                    "foreshadow_key": foreshadow_key,
-                    "foreshadow_title": foreshadow_title,
-                },
+                "payload": payload,
             }
         )
 
@@ -263,8 +307,11 @@ def normalize_manual_event(data: dict[str, Any]) -> dict[str, Any]:
                 {
                     "event_type": event_type,
                     "entity_type": data.get("entity_type") or "other",
-                    "entity_name": data.get("entity_name"),
+                    "entity_name": data.get("entity_name") or data.get("knower"),
                     "content": data.get("content"),
+                    "knowledge_key": data.get("knowledge_key"),
+                    "knowledge_title": data.get("knowledge_title") or data.get("title"),
+                    "knowledge_state": data.get("knowledge_state") or data.get("state"),
                 }
             ]
         )
@@ -321,10 +368,16 @@ def update_manual_fact(
         "content": data.get("content", current["content"]),
         "foreshadow_key": current.get("payload", {}).get("foreshadow_key"),
         "foreshadow_title": current.get("payload", {}).get("foreshadow_title"),
+        "knowledge_key": current.get("payload", {}).get("knowledge_key"),
+        "knowledge_title": current.get("payload", {}).get("knowledge_title"),
+        "knowledge_state": current.get("payload", {}).get("knowledge_state"),
     }
 
     if data.get("foreshadow_title") is not None:
         merged["foreshadow_title"] = data["foreshadow_title"]
+    for key in ("knowledge_key", "knowledge_title", "knowledge_state"):
+        if data.get(key) is not None:
+            merged[key] = data[key]
 
     item = normalize_manual_event(merged)
     payload = item.get("payload") or {}
@@ -1148,6 +1201,26 @@ def build_continuity_bundle(
         timeline_anchor_section = ""
         timeline_anchor_stats = {"included": False, "anchors": 0, "chars": 0}
 
+    knowledge_section = ""
+    knowledge_stats: dict[str, Any] = {
+        "included": False,
+        "characters": 0,
+        "entries": 0,
+        "chars": 0,
+    }
+    try:
+        from app.services import knowledge_service
+
+        knowledge_section, knowledge_stats = knowledge_service.build_knowledge_context(
+            session,
+            project_id,
+            chapter,
+            max_chars=min(700, max(320, max_chars // 6)),
+        )
+    except Exception:  # noqa: BLE001 - 认知边界卡失败不能阻断正文生成
+        knowledge_section = ""
+        knowledge_stats = {"included": False, "characters": 0, "entries": 0, "chars": 0}
+
     query_text = "\n".join(
         [
             chapter.title or "",
@@ -1276,6 +1349,7 @@ def build_continuity_bundle(
         max_chars
         - len(previous_context or "")
         - len(timeline_anchor_section or "")
+        - len(knowledge_section or "")
         - len(settings_section or "")
         - len(volume_goal_section or "")
         - len(materials_section or "")
@@ -1302,6 +1376,8 @@ def build_continuity_bundle(
         sections.append(previous_context)
     if timeline_anchor_section:
         sections.append(timeline_anchor_section)
+    if knowledge_section:
+        sections.append(knowledge_section)
     if settings_section:
         sections.append(settings_section)
     if volume_goal_section:
@@ -1331,6 +1407,10 @@ def build_continuity_bundle(
         "timeline_anchor_included": bool(timeline_anchor_stats.get("included")),
         "timeline_anchors": int(timeline_anchor_stats.get("anchors", 0) or 0),
         "timeline_anchor_chars": int(timeline_anchor_stats.get("chars", 0) or 0),
+        "knowledge_included": bool(knowledge_stats.get("included")),
+        "knowledge_characters": int(knowledge_stats.get("characters", 0) or 0),
+        "knowledge_entries": int(knowledge_stats.get("entries", 0) or 0),
+        "knowledge_chars": int(knowledge_stats.get("chars", 0) or 0),
         "settings_included": bool(settings_section),
         "settings_chars": len(settings_section),
         "volume_goal_included": bool(volume_goal_section),
@@ -1504,7 +1584,7 @@ async def _build_semantic_recall_section(
         return "", meta
 
 
-async def build_continuity_bundle_async(
+async def _build_continuity_bundle_async_impl(
     session: Session,
     project_id: str,
     chapter: Chapter,
@@ -1562,6 +1642,141 @@ async def build_continuity_bundle_async(
     bundle["stats"]["semantic_recall"] = semantic_meta
     if section:
         bundle["stats"]["truncated"] = bool(bundle["stats"].get("truncated")) or len(context) >= total_budget
+    return bundle
+
+
+_CONTEXT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CONTEXT_CACHE_LOCK = threading.RLock()
+_CONTEXT_CACHE_MAX_ENTRIES = 64
+
+
+def clear_context_cache(prefix: str | None = None) -> None:
+    """清空上下文缓存；prefix 可只清某个项目。"""
+    with _CONTEXT_CACHE_LOCK:
+        if not prefix:
+            _CONTEXT_CACHE.clear()
+            return
+        for key in [k for k in _CONTEXT_CACHE if k.startswith(prefix)]:
+            _CONTEXT_CACHE.pop(key, None)
+
+
+def _cache_state_stamp(session: Session, project_id: str, chapter: Chapter) -> str:
+    parts: list[str] = [
+        project_id,
+        chapter.id,
+        str(chapter.chapter_no),
+        str(chapter.updated_at),
+        str(chapter.current_version_id),
+        str(chapter.summary or ""),
+        str(chapter.recap or ""),
+        str(chapter.blueprint_json or ""),
+    ]
+    model_specs = (
+        (FactEvent, True),
+        (SettingEntry, True),
+        (SettingRelationship, True),
+        (MaterialItem, True),
+        (Outline, False),
+        (VolumeGoal, True),
+    )
+    for model, has_updated in model_specs:
+        try:
+            cols = [func.count(model.id)]
+            if has_updated and hasattr(model, "updated_at"):
+                cols.append(func.max(model.updated_at))
+            elif hasattr(model, "created_at"):
+                cols.append(func.max(model.created_at))
+            row = session.exec(
+                select(*cols).where(model.project_id == project_id)
+            ).one()
+            parts.append(f"{model.__name__}:{row[0]}:{row[1] if len(row) > 1 else ''}")
+        except Exception:  # noqa: BLE001 - 状态戳查询失败只降低缓存命中率
+            parts.append(f"{model.__name__}:err")
+    try:
+        version_row = session.exec(
+            select(func.count(ChapterVersion.id)).where(
+                ChapterVersion.chapter_id == chapter.id
+            )
+        ).one()
+        parts.append(f"versions:{version_row}")
+    except Exception:  # noqa: BLE001
+        parts.append("versions:err")
+    return "|".join(parts)
+
+
+async def build_continuity_bundle_async(
+    session: Session,
+    project_id: str,
+    chapter: Chapter,
+    *,
+    max_chars: int = 6000,
+    purpose: str | None = None,
+    material_id: str | None = None,
+) -> dict[str, Any]:
+    """连续性上下文异步入口：按数据库状态戳做短 TTL 缓存，命中时避免重复语义召回与拼装。"""
+    ttl = 0
+    config_stamp = ""
+    try:
+        from app.services import generation_settings_service
+
+        ttl = int(generation_settings_service.get_context_cache_ttl_seconds() or 0)
+        # 生成设置（语义召回开关、禁用词、压缩阈值等）变化时必须换 key，
+        # 否则缓存会返回旧配置下拼装的上下文。
+        if ttl > 0:
+            config_stamp = json.dumps(
+                generation_settings_service.get_stored_config(),
+                sort_keys=True,
+                ensure_ascii=False,
+                default=str,
+            )
+    except Exception:  # noqa: BLE001
+        ttl = 0
+    if ttl <= 0:
+        bundle = await _build_continuity_bundle_async_impl(
+            session,
+            project_id,
+            chapter,
+            max_chars=max_chars,
+            purpose=purpose,
+            material_id=material_id,
+        )
+        bundle["stats"]["context_cache_hit"] = False
+        return bundle
+
+    stamp = _cache_state_stamp(session, project_id, chapter)
+    raw_key = f"{stamp}|{max_chars}|{purpose or ''}|{material_id or ''}|{config_stamp}"
+    cache_key = f"{project_id}:" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+    now = time.monotonic()
+    with _CONTEXT_CACHE_LOCK:
+        cached = _CONTEXT_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            result = copy.deepcopy(cached[1])
+            result.setdefault("stats", {})["context_cache_hit"] = True
+            return result
+        if cached:
+            _CONTEXT_CACHE.pop(cache_key, None)
+
+    bundle = await _build_continuity_bundle_async_impl(
+        session,
+        project_id,
+        chapter,
+        max_chars=max_chars,
+        purpose=purpose,
+        material_id=material_id,
+    )
+    bundle.setdefault("stats", {})["context_cache_hit"] = False
+    stored = copy.deepcopy(bundle)
+    stored["stats"]["context_cache_hit"] = False
+    with _CONTEXT_CACHE_LOCK:
+        if len(_CONTEXT_CACHE) >= _CONTEXT_CACHE_MAX_ENTRIES:
+            # 先清过期项，再淘汰最早过期的一项。
+            expired = [k for k, (exp, _) in _CONTEXT_CACHE.items() if exp <= now]
+            for key in expired:
+                _CONTEXT_CACHE.pop(key, None)
+            if len(_CONTEXT_CACHE) >= _CONTEXT_CACHE_MAX_ENTRIES:
+                oldest = min(_CONTEXT_CACHE.items(), key=lambda item: item[1][0])[0]
+                _CONTEXT_CACHE.pop(oldest, None)
+        _CONTEXT_CACHE[cache_key] = (now + ttl, stored)
     return bundle
 
 

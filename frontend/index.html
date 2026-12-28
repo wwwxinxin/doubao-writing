@@ -104,6 +104,7 @@
             <span class="feature-bar-label">项目工具</span>
             <button id="editProjectBtn" class="ghost" type="button">项目信息</button>
             <button id="projectFactsBtn" class="ghost" type="button">全书事实账本</button>
+            <button id="projectKnowledgeBtn" class="ghost" type="button">角色认知边界</button>
             <button id="projectJobsBtn" class="ghost" type="button">任务记录</button>
             <button id="modelTracesBtn" class="ghost" type="button">模型调用记录</button>
             <button id="promptManagerBtn" class="ghost" type="button">提示词管理</button>
@@ -1656,6 +1657,21 @@
           模型名称
           <input id="modelNameInput" placeholder="例如：gpt-4o-mini、deepseek-chat" />
         </label>
+        <div class="settings-grid">
+          <label>
+            快模型（正文/修复/压缩/事实抽取，留空跟随默认）
+            <input id="modelFastInput" placeholder="例如：deepseek-chat / MiniMax-Text-01" />
+          </label>
+          <label>
+            强模型（审稿/大纲/规划/拆书，留空跟随默认）
+            <input id="modelStrongInput" placeholder="例如：deepseek-reasoner / MiniMax-M3" />
+          </label>
+          <label>
+            升级模型（仅审稿失败/解析失败时重试一次，可留空）
+            <input id="modelEscalationInput" placeholder="留空则失败时直接报错" />
+          </label>
+        </div>
+        <p class="hint">按任务角色自动路由：正文、修复、压缩走快模型；审稿、大纲规划、拆书走强模型；审稿调用或解析失败时才升级重试。</p>
         <label>
           API Key
           <input id="modelApiKeyInput" type="password" autocomplete="off" placeholder="已保存；留空表示不修改" />
@@ -1805,6 +1821,7 @@
               <option value="foreshadow_plant">伏笔·埋</option>
               <option value="foreshadow_advance">伏笔·推进</option>
               <option value="foreshadow_recover">伏笔·回收</option>
+              <option value="knowledge">角色认知</option>
             </select>
           </label>
           <input id="projectFactsSearchInput" placeholder="搜索实体或内容关键词" />
@@ -1814,6 +1831,37 @@
         </div>
         <div id="projectFactsSummary" class="hint"></div>
         <div id="projectFactsList" class="project-facts-list"></div>
+      </div>
+    </div>
+
+    <div id="projectKnowledgeModal" class="modal-overlay hidden">
+      <div class="modal-card wide-modal-card">
+        <div class="modal-head">
+          <h3>角色认知边界</h3>
+          <button id="closeProjectKnowledgeBtn" class="ghost" type="button">关闭</button>
+        </div>
+        <p class="hint">记录“谁知道什么、谁不知道什么、谁只是怀疑、谁误以为”。已确认边界会以高优先级注入后续章节正文、审稿与修复上下文，并在本地预检中拦查限知视角越界。</p>
+        <div class="settings-grid">
+          <label>谁知道（角色名）<input id="knowledgeKnowerInput" placeholder="例如：沈砚" /></label>
+          <label>认知状态
+            <select id="knowledgeStateInput">
+              <option value="knows">知道</option>
+              <option value="does_not_know">不知道</option>
+              <option value="suspects">怀疑</option>
+              <option value="mistaken">误以为</option>
+            </select>
+          </label>
+          <label>信息 / 秘密（同一 key 以最新章节为准）<input id="knowledgeTitleInput" placeholder="例如：阿莘十二年前在雾港失踪" /></label>
+          <label>可选：认知 key（留空用信息文本）<input id="knowledgeKeyInput" placeholder="例如：axin_missing" /></label>
+        </div>
+        <div class="data-toolbar">
+          <button id="addKnowledgeBtn" class="secondary" type="button">新增已确认边界</button>
+          <button id="refreshKnowledgeBtn" class="ghost" type="button">刷新</button>
+        </div>
+        <div id="knowledgeHint" class="hint"></div>
+        <div id="knowledgeSummary" class="hint"></div>
+        <div id="knowledgeProposedList" class="project-facts-list"></div>
+        <div id="knowledgeList" class="project-facts-list"></div>
       </div>
     </div>
 
@@ -1955,6 +2003,9 @@
           <label>修复视图字数上限<input id="gsRepairViewChars" type="number" min="1000" max="100000" step="1000" /></label>
           <label>上下文实体上限<input id="gsContextMaxEntities" type="number" min="1" max="100" step="1" /></label>
           <label>上下文伏笔上限<input id="gsContextMaxForeshadows" type="number" min="1" max="120" step="1" /></label>
+          <label>项目 token 预算（0=不限）<input id="gsProjectTokenBudget" type="number" min="0" max="100000000" step="10000" /></label>
+          <label>单章 token 预算（0=不限）<input id="gsChapterTokenBudget" type="number" min="0" max="10000000" step="1000" /></label>
+          <label>上下文缓存 TTL（秒，0=关闭）<input id="gsContextCacheTtl" type="number" min="0" max="3600" step="10" /></label>
         </div>
         <fieldset class="precheck-fieldset">
           <legend>上下文增强</legend>
@@ -1967,7 +2018,11 @@
           <legend>审稿前置检查</legend>
           <label class="prompt-enabled-row">
             <input id="gsPrecheckEnabled" type="checkbox" />
-            <span>启用本地前置检查（伏笔配对、伏笔配额、标题规则、禁用词、元叙述泄漏）</span>
+            <span>启用本地前置检查（伏笔配对、标题规则、禁用词、元叙述、字数/时间线、重复段落、引号、视角、角色认知边界）</span>
+          </label>
+          <label class="prompt-enabled-row">
+            <input id="gsPrecheckShortCircuit" type="checkbox" />
+            <span>预检发现阻断/重要问题时短路本轮模型审稿，直接进入修复（省时省钱；关闭后仍会把预检结果合并进模型审稿）</span>
           </label>
           <div class="settings-grid compact">
             <label>章节标题最大长度<input id="gsTitleMaxChars" type="number" min="4" max="120" step="1" /></label>

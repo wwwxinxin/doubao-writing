@@ -287,6 +287,7 @@ def build_markdown_export(session: Session, project: Project) -> str:
 FACT_EVENT_TYPE_TEXT = {
     "fact": "事实",
     "state_change": "状态变化",
+    "knowledge": "角色认知",
     "foreshadow_plant": "伏笔埋设",
     "foreshadow_advance": "伏笔推进",
     "foreshadow_recover": "伏笔回收",
@@ -401,6 +402,10 @@ def build_fact_ledger_markdown(
                     meta_parts.append(f"伏笔：{_markdown_inline(payload['foreshadow_title'])}")
                 if payload.get("foreshadow_key"):
                     meta_parts.append(f"键：`{_markdown_inline(payload['foreshadow_key'])}`")
+                if payload.get("knowledge_title"):
+                    meta_parts.append(f"认知：{_markdown_inline(payload['knowledge_title'])}")
+                if payload.get("knowledge_state"):
+                    meta_parts.append(f"状态：`{_markdown_inline(payload['knowledge_state'])}`")
                 if fact.confidence is not None:
                     meta_parts.append(f"置信度：{fact.confidence:.2f}")
                 if meta_parts:

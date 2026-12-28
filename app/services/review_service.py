@@ -134,11 +134,35 @@ def normalize_review(
     has_major = any(issue.get("severity") in {"blocker", "major"} for issue in issues)
     passed = model_passed and score >= 80 and not has_major
 
+    previous_checks: list[dict[str, str]] = []
+    raw_checks = (
+        data.get("previous_issue_checks")
+        if isinstance(data.get("previous_issue_checks"), list)
+        else []
+    )
+    for item in raw_checks:
+        if not isinstance(item, dict):
+            continue
+        fingerprint = str(item.get("fingerprint") or "").strip()
+        if not fingerprint:
+            continue
+        status = str(item.get("status") or "uncertain").strip().lower()
+        if status not in {"resolved", "persists", "uncertain"}:
+            status = "uncertain"
+        previous_checks.append(
+            {
+                "fingerprint": fingerprint,
+                "status": status,
+                "note": str(item.get("note") or "").strip()[:400],
+            }
+        )
+
     return {
         "score": score,
         "passed": passed,
         "summary": str(data.get("summary") or "").strip(),
         "issues": issues,
+        "previous_issue_checks": previous_checks,
     }
 
 
@@ -211,6 +235,94 @@ def build_unresolved_issue_view(
             }
         )
     return view
+
+
+def blocking_issue_view(issues: list[Any] | None, *, limit: int = 16) -> list[dict[str, str]]:
+    """返回带 fingerprint 的 blocker/major 问题清单，供下一轮审稿逐项复核。"""
+    unique, _ = dedupe_issues(issues)
+    priority = {"blocker": 0, "major": 1}
+    ordered = sorted(
+        [
+            item
+            for item in unique
+            if item.get("severity") in {"blocker", "major"}
+        ],
+        key=lambda item: priority.get(str(item.get("severity") or "major"), 2),
+    )
+    return [
+        {
+            "severity": str(item.get("severity") or "major"),
+            "category": str(item.get("category") or "other"),
+            "description": _trim_text(item.get("description"), 300),
+            "evidence": _trim_text(item.get("evidence"), 180),
+            "suggestion": _trim_text(item.get("suggestion"), 240),
+            "fingerprint": issue_fingerprint(item),
+        }
+        for item in ordered[:limit]
+    ]
+
+
+def build_issue_closure(
+    previous_issues: list[dict[str, Any]] | None,
+    current_issues: list[dict[str, Any]] | None,
+    checks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """计算上一轮 blocker/major 在修复后的逐项复核结果。
+
+    优先采用审稿模型返回的 previous_issue_checks；若模型只重写问题描述导致指纹变化，
+    则以模型复核状态为准；模型没有给出复核时，以新旧问题指纹差异兜底。
+    """
+    prev_view = blocking_issue_view(previous_issues, limit=40)
+    curr_view = blocking_issue_view(current_issues, limit=40)
+    curr_by_fp = {item["fingerprint"]: item for item in curr_view}
+    check_by_fp: dict[str, dict[str, Any]] = {}
+    for check in checks or []:
+        if not isinstance(check, dict):
+            continue
+        fp = str(check.get("fingerprint") or "").strip()
+        if fp and fp not in check_by_fp:
+            check_by_fp[fp] = check
+    prev_fps = {item["fingerprint"] for item in prev_view}
+    items: list[dict[str, Any]] = []
+    for prev in prev_view:
+        fp = prev["fingerprint"]
+        check = check_by_fp.get(fp)
+        if fp in curr_by_fp:
+            status = "persists"
+            note = (check or {}).get("note") or "本轮审稿仍报告同一问题。"
+        elif check:
+            status = str(check.get("status") or "uncertain").lower()
+            if status not in {"resolved", "persists", "uncertain"}:
+                status = "uncertain"
+            note = str(check.get("note") or "").strip()
+        else:
+            status = "resolved"
+            note = "本轮 blocker/major 指纹清单中已不再出现。"
+        items.append(
+            {
+                "fingerprint": fp,
+                "severity": prev["severity"],
+                "category": prev["category"],
+                "description": prev["description"],
+                "status": status,
+                "status_label": {
+                    "resolved": "已解决",
+                    "persists": "仍存在",
+                    "uncertain": "待人工确认",
+                }.get(status, status),
+                "note": _trim_text(note, 240),
+            }
+        )
+    new_blocking = [item for item in curr_view if item["fingerprint"] not in prev_fps]
+    return {
+        "previous_count": len(prev_view),
+        "resolved_count": sum(1 for item in items if item["status"] == "resolved"),
+        "persists_count": sum(1 for item in items if item["status"] == "persists"),
+        "uncertain_count": sum(1 for item in items if item["status"] == "uncertain"),
+        "new_blocking_count": len(new_blocking),
+        "items": items,
+        "new_blocking": new_blocking,
+    }
 
 
 def select_actionable_issues(

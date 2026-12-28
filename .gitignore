@@ -25,6 +25,7 @@ dist/
 *.spec
 backups/
 releases/
+eval_runs/
 
 # IDE / 系统
 .idea/

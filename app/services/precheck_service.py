@@ -576,6 +576,123 @@ def _check_length(
     return issues, {"word_count": words, "target_range": [low, high]}
 
 
+def _check_structural(draft_text: str) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """确定性结构检查：重复段落与未闭合引号。"""
+    issues: list[dict[str, str]] = []
+    text = draft_text or ""
+
+    paragraphs: dict[str, int] = {}
+    first_seen: dict[str, str] = {}
+    duplicates = 0
+    for raw in re.split(r"\n\s*\n|\n", text):
+        clean = re.sub(r"\s+", "", raw or "")
+        if len(clean) < 40:
+            continue
+        if clean in paragraphs:
+            duplicates += 1
+            if duplicates <= 3:
+                issues.append(
+                    _issue(
+                        "duplicate_paragraph",
+                        "major",
+                        "prose",
+                        f"正文出现整段重复（与前面段落逐字相同，共 {len(clean)} 字）。",
+                        evidence=_compact(first_seen.get(clean, ""), 140),
+                        suggestion="删除重复段落，只保留其中一处；若是刻意回环，改成有变化的短句呼应。",
+                    )
+                )
+            paragraphs[clean] += 1
+        else:
+            paragraphs[clean] = 1
+            first_seen[clean] = raw
+
+    open_double = text.count("“")
+    close_double = text.count("”")
+    open_corner = text.count("「")
+    close_corner = text.count("」")
+    if open_double != close_double:
+        issues.append(
+            _issue(
+                "quote_unbalanced",
+                "major",
+                "prose",
+                f"中文双引号未成对：左引号“ {open_double} 个，右引号” {close_double} 个。",
+                evidence=_compact(text[max(0, text.rfind("“") - 12) : text.rfind("“") + 40], 160),
+                suggestion="补齐或删除缺失的引号，确保每段对白引号成对闭合。",
+            )
+        )
+    if open_corner != close_corner:
+        issues.append(
+            _issue(
+                "quote_unbalanced",
+                "minor",
+                "prose",
+                f"中文直角引号未成对：左引号「 {open_corner} 个，右引号」 {close_corner} 个。",
+                evidence=_compact(text[max(0, text.rfind("「") - 12) : text.rfind("「") + 40], 160),
+                suggestion="补齐或删除缺失的直角引号。",
+            )
+        )
+    return issues, {
+        "duplicate_paragraphs": duplicates,
+        "double_quotes": [open_double, close_double],
+        "corner_quotes": [open_corner, close_corner],
+    }
+
+
+def _strip_dialogue(text: str) -> str:
+    return re.sub(r"“[^”]*”|「[^」]*」|\"[^\"]*\"", "", text or "")
+
+
+def _check_pov(draft_text: str, blueprint: dict[str, Any]) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """按蓝图声明的第一/第三人称做保守的叙述视角漂移检查（忽略引号内对白）。"""
+    pov_raw = " ".join(
+        str(blueprint.get(key) or "")
+        for key in ("pov", "narrative_pov", "viewpoint")
+    )
+    narration = _strip_dialogue(draft_text)
+    sentences = [part.strip() for part in re.split(r"[。！？!?；;\n]+", narration) if part.strip()]
+    first_sentences = [s for s in sentences if re.search(r"(^|[^们])我(?!们)", s) or "我们" in s]
+    third_sentences = [
+        s for s in sentences if re.search(r"(他们|她们|他|她)", s) and not re.search(r"其他", s)
+    ]
+    issues: list[dict[str, str]] = []
+    drift = ""
+    if "第一人称" in pov_raw and "第三人称" not in pov_raw:
+        if len(third_sentences) >= 4 and len(third_sentences) > len(first_sentences) * 2:
+            drift = (
+                f"蓝图设定为第一人称，但去除对白后的叙述中有 {len(third_sentences)} 句使用第三人称，"
+                f"第一人称仅 {len(first_sentences)} 句。"
+            )
+    elif "第三人称" in pov_raw and "第一人称" not in pov_raw:
+        if len(first_sentences) >= 8 and len(first_sentences) > len(third_sentences) * 2:
+            drift = (
+                f"蓝图设定为第三人称，但去除对白后的叙述中有 {len(first_sentences)} 句转成第一人称“我”，"
+                f"第三人称仅 {len(third_sentences)} 句。"
+            )
+    if drift:
+        sample = ""
+        if "第一人称" in pov_raw and "第三人称" not in pov_raw:
+            sample = third_sentences[0]
+        elif third_sentences:
+            sample = first_sentences[0] if first_sentences else third_sentences[0]
+        issues.append(
+            _issue(
+                "pov_drift",
+                "major",
+                "character",
+                f"叙述视角疑似漂移：{drift}",
+                evidence=_compact(sample, 160),
+                suggestion="统一为蓝图声明的叙述视角；角色心理只能通过该视角可观察的动作、对白或内心活动呈现。",
+            )
+        )
+    return issues, {
+        "pov": _compact(pov_raw, 80),
+        "first_person_sentences": len(first_sentences),
+        "third_person_sentences": len(third_sentences),
+        "drift": bool(drift),
+    }
+
+
 def run_prechecks(
     session: Session,
     project: Project,
@@ -643,11 +760,37 @@ def run_prechecks(
         session, project, chapter, draft, blueprint_dict
     )
     issues.extend(timeline_issues)
+    structural_issues, structural_stats = _check_structural(draft)
+    issues.extend(structural_issues)
+    pov_issues, pov_stats = _check_pov(draft, blueprint_dict)
+    issues.extend(pov_issues)
+    knowledge_issues: list[dict[str, str]] = []
+    knowledge_stats: dict[str, Any] = {"boundaries_checked": 0, "violations": 0}
+    try:
+        from app.services import knowledge_service
 
-    # 同一 code 去重，保持严重度更高者在前。
+        knowledge_issues, knowledge_stats = knowledge_service.run_knowledge_prechecks(
+            session, project, chapter, draft, blueprint_dict
+        )
+    except Exception:  # noqa: BLE001 - 认知边界检查失败不能阻断审稿
+        knowledge_issues = []
+        knowledge_stats = {"boundaries_checked": 0, "violations": 0}
+    issues.extend(knowledge_issues)
+
+    # 同一 code 去重，保持严重度更高者在前；多条独立结构问题按描述区分保留。
     deduped: dict[str, dict[str, str]] = {}
+    multi_instance_codes = {
+        "duplicate_paragraph",
+        "knowledge_boundary_violation",
+        "quote_unbalanced",
+        "pov_drift",
+    }
     for issue in issues:
-        key = issue.get("code") or issue.get("description") or ""
+        code = issue.get("code") or issue.get("description") or ""
+        if code in multi_instance_codes:
+            key = f"{code}:{_compact(issue.get('description') or '', 80)}"
+        else:
+            key = code
         current = deduped.get(key)
         if current is None or SEVERITY_ORDER.get(issue["severity"], 9) < SEVERITY_ORDER.get(current["severity"], 9):
             deduped[key] = issue
@@ -666,5 +809,8 @@ def run_prechecks(
             "word_hits": word_stats,
             "length": length_stats,
             "timeline": timeline_stats,
+            "structural": structural_stats,
+            "pov": pov_stats,
+            "knowledge": knowledge_stats,
         },
     }

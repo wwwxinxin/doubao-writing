@@ -54,6 +54,7 @@ from app.services import (
     auto_fix_service,
     batch_recap_service,
     blueprint_service,
+    budget_service,
     chapter_digest_service,
     chapter_merge_service,
     draft_service,
@@ -896,6 +897,12 @@ async def stream_ai_draft(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
+    try:
+        budget_service.ensure_budget(session, chapter.project_id, chapter.id)
+    except budget_service.BudgetExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    draft_model = llm_gateway.resolve_model_name("draft")
+
     continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter, purpose="draft"
     )
@@ -985,6 +992,7 @@ async def stream_ai_draft(
                 messages,
                 temperature=0.85,
                 max_tokens=generation_settings_service.get_main_output_tokens(),
+                role="draft",
             ):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
@@ -1020,7 +1028,7 @@ async def stream_ai_draft(
                     save_session,
                     db_chapter,
                     content,
-                    model_name=llm_gateway.model,
+                    model_name=draft_model,
                     blueprint_version_id=blueprint_version_id,
                     continuation_job_id=continuation_job_id,
                     prefix_length=len(continuation_prefix),
@@ -1035,8 +1043,10 @@ async def stream_ai_draft(
                 chapter_id=chapter_id,
                 agent_name=DraftAgent.name,
                 prompt_version=DraftAgent.prompt_version,
+                model_name=draft_model,
                 messages=messages,
                 response_content=content,
+                usage=budget_service.estimate_usage(messages, content),
                 latency_ms=latency_ms,
                 status="success",
             )
@@ -1085,6 +1095,7 @@ async def stream_ai_draft(
                 chapter_id=chapter_id,
                 agent_name=DraftAgent.name,
                 prompt_version=DraftAgent.prompt_version,
+                model_name=draft_model,
                 messages=messages,
                 latency_ms=latency_ms,
                 status="failed",
@@ -1124,7 +1135,7 @@ async def review_chapter(
     if not chapter:
         raise HTTPException(status_code=404, detail="章节不存在")
 
-    draft_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_version = review_service.get_current_content_version(session, chapter)
     draft_text = (draft_version.content_md or "").strip() if draft_version else ""
     if not draft_text:
         raise HTTPException(status_code=400, detail="当前章节没有可审阅的正文")
@@ -1143,6 +1154,52 @@ async def review_chapter(
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
 
+    # P1 分层审稿：确定性预检先跑；发现 blocker/major 且启用短路时直接返回预检报告。
+    precheck_result = precheck_service.run_prechecks(
+        session, project, chapter, draft_text, blueprint_data
+    )
+    precheck_issues = list(precheck_result.get("issues") or [])
+    precheck_blocking = [
+        issue for issue in precheck_issues
+        if isinstance(issue, dict) and issue.get("severity") in {"blocker", "major"}
+    ]
+    precheck_config = generation_settings_service.get_precheck_config()
+    if precheck_blocking and precheck_config.get("short_circuit_on_major", True):
+        normalized = {
+            "score": 60,
+            "passed": False,
+            "summary": (
+                f"本地确定性预检发现 {len(precheck_blocking)} 项阻断/重要问题，"
+                "本轮跳过模型审稿，先修复后再复审。"
+            ),
+            "issues": precheck_issues,
+        }
+        review = review_service.create_review(
+            session,
+            chapter=chapter,
+            draft_version=draft_version,
+            normalized=normalized,
+            model_name="local_precheck",
+        )
+        result = review_service.review_to_dict(review)
+        result["precheck_stats"] = precheck_result.get("stats") or {}
+        result["skipped_model_review"] = True
+        return result
+
+    previous_review = session.exec(
+        select(ChapterReview)
+        .where(
+            ChapterReview.chapter_id == chapter.id,
+            ChapterReview.fix_version_id == draft_version.id,
+        )
+        .order_by(desc(ChapterReview.round_no))
+    ).first()
+    previous_blocking_issues: list[dict] = []
+    if previous_review is not None:
+        previous_blocking_issues = review_service.blocking_issue_view(
+            review_service.review_to_dict(previous_review).get("issues") or []
+        )
+
     continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter
     )
@@ -1154,75 +1211,104 @@ async def review_chapter(
         l1_markdown=l1.content_md or "",
         l2_markdown=l2.content_md or "",
         continuity_context=continuity_context,
+        previous_issues=previous_blocking_issues or None,
     )
 
+    review_model = llm_gateway.resolve_model_name("review")
+    escalation_model = llm_gateway.resolve_model_name("review", escalate=True)
+    attempt_plan = [False]
+    if escalation_model and escalation_model != review_model:
+        attempt_plan.append(True)
+    response_content = ""
+    usage: dict = {}
+    normalized = None
+    last_error: Exception | None = None
+    last_kind = "failed"
     started = time.perf_counter()
-    try:
-        response_content, usage = await llm_gateway.chat(
-            messages,
-            temperature=0.25,
-            # 推理型模型（MiniMax M3 等）可能把大量额度用于 reasoning_content；
-            # 审稿 JSON 本身很小，给推理留足余量，避免偶发 finish_reason=length；
-            # 网关在推理耗尽额度时还会自动放宽上限重试一次。
-            max_tokens=12000,
-            json_mode=True,
-        )
-    except Exception as exc:
-        record_model_trace(
-            project_id=chapter.project_id,
-            chapter_id=chapter.id,
-            agent_name=ReviewAgent.name,
-            prompt_version=ReviewAgent.prompt_version,
-            messages=messages,
-            latency_ms=int((time.perf_counter() - started) * 1000),
-            status="failed",
-            error_message=str(exc),
-        )
-        raise HTTPException(status_code=502, detail=f"审稿模型调用失败：{exc}") from exc
+    for attempt_index, escalate in enumerate(attempt_plan):
+        resolved_model = llm_gateway.resolve_model_name("review", escalate=escalate)
+        started = time.perf_counter()
+        try:
+            budget_service.ensure_budget(session, chapter.project_id, chapter.id)
+            response_content, usage = await llm_gateway.chat(
+                messages,
+                temperature=0.25,
+                # 推理型模型（MiniMax M3 等）可能把大量额度用于 reasoning_content；
+                # 审稿 JSON 本身很小，给推理留足余量，避免偶发 finish_reason=length；
+                # 网关在推理耗尽额度时还会自动放宽上限重试一次。
+                max_tokens=12000,
+                json_mode=True,
+                role="review",
+                escalate=escalate,
+            )
+        except budget_service.BudgetExceededError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except Exception as exc:
+            record_model_trace(
+                project_id=chapter.project_id,
+                chapter_id=chapter.id,
+                agent_name=ReviewAgent.name,
+                prompt_version=ReviewAgent.prompt_version,
+                model_name=resolved_model,
+                messages=messages,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="failed",
+                error_message=str(exc),
+            )
+            last_error = exc
+            last_kind = "failed"
+            if attempt_index + 1 < len(attempt_plan):
+                continue
+            raise HTTPException(status_code=502, detail=f"审稿模型调用失败：{exc}") from exc
 
-    review_config = review_config_service.get_review_config(project)
-    try:
-        parsed = OutlineAgent.parse_json(response_content)
-        normalized = review_service.normalize_review(
-            parsed,
-            ignored_categories=review_config["ignored_categories"],
-            severity_overrides=review_config["severity_overrides"],
-        )
-        normalized = review_service.reconcile_length_issues(
-            normalized,
-            draft_text,
-            resolve_word_bounds(blueprint_data, chapter, project),
-        )
-        precheck_result = precheck_service.run_prechecks(
-            session,
-            project,
-            chapter,
-            draft_text,
-            blueprint_data,
-        )
-        normalized = review_service.merge_precheck_issues(
-            normalized, precheck_result["issues"]
-        )
-    except (OutlineParseError, ValueError) as exc:
-        record_model_trace(
-            project_id=chapter.project_id,
-            chapter_id=chapter.id,
-            agent_name=ReviewAgent.name,
-            prompt_version=ReviewAgent.prompt_version,
-            messages=messages,
-            response_content=response_content,
-            latency_ms=int((time.perf_counter() - started) * 1000),
-            status="parse_error",
-            error_message=str(exc),
-        )
-        raise HTTPException(status_code=502, detail=f"审稿结果解析失败：{exc}") from exc
+        review_config = review_config_service.get_review_config(project)
+        try:
+            parsed = OutlineAgent.parse_json(response_content)
+            normalized = review_service.normalize_review(
+                parsed,
+                ignored_categories=review_config["ignored_categories"],
+                severity_overrides=review_config["severity_overrides"],
+            )
+            normalized = review_service.reconcile_length_issues(
+                normalized,
+                draft_text,
+                resolve_word_bounds(blueprint_data, chapter, project),
+            )
+            normalized = review_service.merge_precheck_issues(
+                normalized, precheck_issues
+            )
+        except (OutlineParseError, ValueError) as exc:
+            record_model_trace(
+                project_id=chapter.project_id,
+                chapter_id=chapter.id,
+                agent_name=ReviewAgent.name,
+                prompt_version=ReviewAgent.prompt_version,
+                model_name=usage.get("_model") or resolved_model,
+                messages=messages,
+                response_content=response_content,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="parse_error",
+                error_message=str(exc),
+            )
+            last_error = exc
+            last_kind = "parse_error"
+            if attempt_index + 1 < len(attempt_plan):
+                continue
+            raise HTTPException(status_code=502, detail=f"审稿结果解析失败：{exc}") from exc
+        break
 
+    if normalized is None:
+        if last_kind == "parse_error":
+            raise HTTPException(status_code=502, detail=f"审稿结果解析失败：{last_error}")
+        raise HTTPException(status_code=502, detail=f"审稿模型调用失败：{last_error}")
+
+    used_model = usage.get("_model") or llm_gateway.resolve_model_name("review")
     review = review_service.create_review(
         session,
         chapter=chapter,
         draft_version=draft_version,
         normalized=normalized,
-        model_name=llm_gateway.model,
+        model_name=used_model,
     )
 
     record_model_trace(
@@ -1230,6 +1316,7 @@ async def review_chapter(
         chapter_id=chapter.id,
         agent_name=ReviewAgent.name,
         prompt_version=ReviewAgent.prompt_version,
+        model_name=used_model,
         messages=messages,
         response_content=response_content,
         usage=usage,
@@ -1238,6 +1325,15 @@ async def review_chapter(
     )
 
     result = review_service.review_to_dict(review)
+    result["precheck_stats"] = precheck_result.get("stats") or {}
+    result["skipped_model_review"] = False
+    if previous_blocking_issues:
+        issue_closure = review_service.build_issue_closure(
+            previous_blocking_issues,
+            result.get("issues") or [],
+            normalized.get("previous_issue_checks") or [],
+        )
+        result["issue_closure"] = issue_closure
     if review.passed:
         try:
             result["auto_digest"] = await chapter_digest_service.digest_passed_chapter(
@@ -1263,7 +1359,7 @@ async def fix_chapter_stream(
         raise HTTPException(status_code=404, detail="章节不存在")
     _ensure_chapter_writable(chapter)
 
-    draft_version = review_service.get_latest_content_version(session, chapter_id)
+    draft_version = review_service.get_current_content_version(session, chapter)
     draft_text = (draft_version.content_md or "").strip() if draft_version else ""
     if not draft_text:
         raise HTTPException(status_code=400, detail="当前章节没有可修复的正文")
@@ -1287,6 +1383,12 @@ async def fix_chapter_stream(
     project = session.get(Project, chapter.project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
+
+    try:
+        budget_service.ensure_budget(session, chapter.project_id, chapter.id)
+    except budget_service.BudgetExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    fix_model = llm_gateway.resolve_model_name("fix")
 
     continuity_context = await fact_service.build_continuity_context_async(
         session, chapter.project_id, chapter, purpose="polish"
@@ -1382,6 +1484,7 @@ async def fix_chapter_stream(
                 messages,
                 temperature=0.7,
                 max_tokens=generation_settings_service.get_main_output_tokens(),
+                role="fix",
             ):
                 cancel_token.raise_if_cancelled()
                 chunks.append(delta)
@@ -1418,7 +1521,7 @@ async def fix_chapter_stream(
                     save_session,
                     db_chapter,
                     content,
-                    model_name=llm_gateway.model,
+                    model_name=fix_model,
                     review_id=review_id,
                     blueprint_version_id=blueprint_version_id,
                     continuation_job_id=continuation_job_id,
@@ -1441,8 +1544,10 @@ async def fix_chapter_stream(
                 chapter_id=chapter_id,
                 agent_name="fix_agent",
                 prompt_version=FIX_PROMPT_VERSION,
+                model_name=fix_model,
                 messages=messages,
                 response_content=content,
+                usage=budget_service.estimate_usage(messages, content),
                 latency_ms=int((time.perf_counter() - started) * 1000),
                 status="success",
             )
@@ -1495,6 +1600,7 @@ async def fix_chapter_stream(
                 chapter_id=chapter_id,
                 agent_name="fix_agent",
                 prompt_version=FIX_PROMPT_VERSION,
+                model_name=fix_model,
                 messages=messages,
                 latency_ms=int((time.perf_counter() - started) * 1000),
                 status="failed",

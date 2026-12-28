@@ -34,6 +34,17 @@ DEFAULT_MAX_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 8.0
 MAX_PROVIDER_DETAIL_LENGTH = 300
 _SEMAPHORES: dict[tuple[int, int], asyncio.Semaphore] = {}
+FAST_ROLES = {"draft", "fix", "compress", "recap", "fact"}
+STRONG_ROLES = {
+    "review",
+    "outline",
+    "planning",
+    "blueprint",
+    "inspiration",
+    "reverse",
+    "submission",
+    "search",
+}
 
 
 async def _acquire_generation_slot(limit: int) -> asyncio.Semaphore:
@@ -189,6 +200,20 @@ class LLMGateway:
         if not self.model:
             raise ModelNotConfiguredError("未配置 DEFAULT_MODEL")
 
+    def resolve_model_name(self, role: str | None = None, *, escalate: bool = False) -> str:
+        """按任务角色选择模型：正文走快速模型、审稿走强模型，失败时才升级。"""
+        role_key = (role or "").strip().lower()
+        escalation = (settings.escalation_model or "").strip()
+        fast = (settings.fast_model or "").strip()
+        strong = (settings.strong_model or "").strip()
+        if escalate and escalation:
+            return escalation
+        if role_key in FAST_ROLES and fast:
+            return fast
+        if role_key in STRONG_ROLES and strong:
+            return strong
+        return (self.model or settings.default_model or "").strip()
+
     @staticmethod
     def _retry_delay_seconds(
         response: httpx.Response | None,
@@ -238,7 +263,7 @@ class LLMGateway:
             "Content-Type": "application/json",
         }
 
-    def _reasoning_effort(self) -> str:
+    def _reasoning_effort(self, model: str | None = None) -> str:
         """返回本次请求应发送的 reasoning_effort（未配置且非已知思考模型时为空）。
 
         MiniMax M3 系列强制开启自适应思考且拒绝 `none`，默认力度会把大量 token 花在
@@ -248,13 +273,15 @@ class LLMGateway:
         explicit = (settings.model_reasoning_effort or "").strip()
         if explicit:
             return explicit
-        model_l = (self.model or "").lower()
+        model_l = (model or self.model or "").lower()
         base_l = (self.base_url or "").lower()
         if ("minimax" in base_l or "minimax" in model_l) and "m3" in model_l:
             return "minimal"
         return ""
 
-    def _runtime_limits(self, max_tokens: int | None) -> tuple[int | None, float, int]:
+    def _runtime_limits(
+        self, max_tokens: int | None, model: str | None = None
+    ) -> tuple[int | None, float, int]:
         """读取统一生成参数：输出上限、超时与并发；读取失败时回退原有配置。"""
         timeout = float(self.timeout)
         concurrency = 1
@@ -264,7 +291,7 @@ class LLMGateway:
             )
 
             config = get_effective_generation_config(
-                base_url=self.base_url, model=self.model
+                base_url=self.base_url, model=model or self.model
             )
             cap = config.get("max_output_tokens")
             if cap:
@@ -289,17 +316,28 @@ class LLMGateway:
         temperature: float = 0.8,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        role: str | None = None,
+        escalate: bool = False,
     ) -> tuple[str, dict[str, Any]]:
-        effective_tokens, effective_timeout, concurrency = self._runtime_limits(max_tokens)
+        effective_model = self.resolve_model_name(role, escalate=escalate)
+        effective_tokens, effective_timeout, concurrency = self._runtime_limits(
+            max_tokens, model=effective_model
+        )
         semaphore = await _acquire_generation_slot(concurrency)
         try:
-            return await self._chat_impl(
+            content, usage = await self._chat_impl(
                 messages,
                 temperature=temperature,
                 max_tokens=effective_tokens,
                 json_mode=json_mode,
                 timeout=effective_timeout,
+                model=effective_model,
             )
+            usage = dict(usage)
+            usage["_model"] = effective_model
+            usage["_role"] = role or ""
+            usage["_escalated"] = bool(escalate and effective_model != self.resolve_model_name(role))
+            return content, usage
         finally:
             semaphore.release()
 
@@ -311,11 +349,13 @@ class LLMGateway:
         max_tokens: int | None,
         json_mode: bool,
         timeout: float,
+        model: str | None = None,
     ) -> tuple[str, dict[str, Any]]:
         self.ensure_configured()
+        effective_model = model or self.model
 
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": effective_model,
             "messages": messages,
             "temperature": temperature,
         }
@@ -323,7 +363,7 @@ class LLMGateway:
             payload["max_tokens"] = max_tokens
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        reasoning_effort = self._reasoning_effort()
+        reasoning_effort = self._reasoning_effort(effective_model)
         if reasoning_effort:
             payload["reasoning_effort"] = reasoning_effort
 
@@ -404,7 +444,7 @@ class LLMGateway:
                         reasoning_retried = True
                         cap = payload.get("max_tokens")
                         try:
-                            cap_tokens, _, _ = self._runtime_limits(None)
+                            cap_tokens, _, _ = self._runtime_limits(None, model=effective_model)
                             if cap_tokens:
                                 cap = max(int(cap or 0), int(cap_tokens))
                         except Exception:  # noqa: BLE001
@@ -435,8 +475,13 @@ class LLMGateway:
         *,
         temperature: float = 0.85,
         max_tokens: int | None = None,
+        role: str | None = None,
+        escalate: bool = False,
     ) -> AsyncIterator[str]:
-        effective_tokens, effective_timeout, concurrency = self._runtime_limits(max_tokens)
+        effective_model = self.resolve_model_name(role, escalate=escalate)
+        effective_tokens, effective_timeout, concurrency = self._runtime_limits(
+            max_tokens, model=effective_model
+        )
         semaphore = await _acquire_generation_slot(concurrency)
         try:
             async for chunk in self._chat_stream_impl(
@@ -444,6 +489,7 @@ class LLMGateway:
                 temperature=temperature,
                 max_tokens=effective_tokens,
                 timeout=effective_timeout,
+                model=effective_model,
             ):
                 yield chunk
         finally:
@@ -456,6 +502,7 @@ class LLMGateway:
         temperature: float,
         max_tokens: int | None,
         timeout: float,
+        model: str | None = None,
     ) -> AsyncIterator[str]:
         """调用 OpenAI 兼容流式接口，逐段 yield 正文增量。
 
@@ -463,16 +510,17 @@ class LLMGateway:
         yield 正文，中途断流不能重新请求，否则会产生重复内容。
         """
         self.ensure_configured()
+        effective_model = model or self.model
 
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": effective_model,
             "messages": messages,
             "temperature": temperature,
             "stream": True,
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        reasoning_effort = self._reasoning_effort()
+        reasoning_effort = self._reasoning_effort(effective_model)
         if reasoning_effort:
             payload["reasoning_effort"] = reasoning_effort
 

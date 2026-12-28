@@ -444,6 +444,7 @@ class ModelTrace(SQLModel, table=True):
     chapter_id: str | None = Field(default=None, index=True)
     agent_name: str = Field(index=True)
     prompt_version: str = Field(default="v1")
+    model_name: str | None = None
     request_json: str = Field(default="{}")
     response_json: str | None = None
     input_tokens: int | None = None

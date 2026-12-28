@@ -266,23 +266,8 @@ def test_auto_fix_targeted_and_digest(session: Session, project: Project) -> Non
             }
         if "审稿" in system:
             calls["review"] += 1
-            if calls["review"] == 1:
-                payload = {
-                    "score": 72,
-                    "passed": False,
-                    "summary": "时间线数字冲突",
-                    "issues": [
-                        {
-                            "severity": "major",
-                            "category": "continuity",
-                            "description": "阿莘失踪年数写成三年前，与蓝图的十二年前冲突",
-                            "evidence": bad_sentence,
-                            "suggestion": "改成十二年前",
-                        }
-                    ],
-                }
-            else:
-                payload = {"score": 92, "passed": True, "summary": "通过", "issues": []}
+            # P1 起首轮由本地时间线预检短路，模型审稿只在修复后的复核触发并返回通过。
+            payload = {"score": 92, "passed": True, "summary": "通过", "issues": []}
             return json.dumps(payload, ensure_ascii=False), {
                 "prompt_tokens": 200,
                 "completion_tokens": 80,
@@ -317,6 +302,11 @@ def test_auto_fix_targeted_and_digest(session: Session, project: Project) -> Non
     names = [name for name, _ in events]
     assert "error" not in names, dict(events).get("error")
     assert "fix_targeted_applied" in names, names
+    first_review = next(data for name, data in events if name == "review")
+    assert first_review["skipped_model_review"] is True, first_review
+    assert first_review["model_name"] == "local_precheck", first_review
+    recheck = next(data for name, data in events if name == "fix_recheck")
+    assert recheck["issue_closure"]["resolved_count"] == 1, recheck
     assert "fix_fallback" not in names, names
     assert "digest_start" in names and "digest_done" in names, names
     fix_saved = next(data for name, data in events if name == "fix_saved")
@@ -329,7 +319,7 @@ def test_auto_fix_targeted_and_digest(session: Session, project: Project) -> Non
     assert done["auto_digest"]["facts"]["status"] == "created", done["auto_digest"]
     assert done["auto_digest"]["facts"]["created_count"] == 1, done["auto_digest"]
     assert calls["targeted"] == 1 and calls["stream"] == 0, calls
-    assert calls["review"] == 2, calls
+    assert calls["review"] == 1, calls
     assert calls["recap"] == 1 and calls["fact"] == 1, calls
 
     session.expire_all()

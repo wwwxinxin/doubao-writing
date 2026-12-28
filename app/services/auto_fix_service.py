@@ -19,6 +19,7 @@ from app.database import engine
 from app.llm.gateway import llm_gateway
 from app.models import Chapter, ChapterVersion, Project
 from app.services import (
+    budget_service,
     chapter_digest_service,
     draft_service,
     fact_service,
@@ -91,17 +92,24 @@ def _should_restore_best_attempt(
     current_blocking: int,
     current_score: int,
     current_version_id: str | None,
+    current_is_local_precheck: bool = False,
 ) -> bool:
     """最后一轮修复让问题变多或评分明显下降时，回退到此前较优版本。
 
     仅当更优尝试对应一个可恢复的历史版本时才回退；历史版本本身全部保留。
+    本地预检短路审稿的 60 分是哨兵分，不能与模型评分直接比较；
+    当前轮是本地预检时不做评分回退，最佳尝试是预检时只在阻断数严格更少时回退。
     """
     if not best_attempt or not best_attempt.get("version_id"):
         return False
     if best_attempt["version_id"] == current_version_id:
         return False
+    if current_is_local_precheck:
+        return False
     if best_attempt["blocking"] < current_blocking:
         return True
+    if best_attempt.get("local_precheck"):
+        return False
     return (
         best_attempt["blocking"] == current_blocking
         and best_attempt["score"] >= current_score + 5
@@ -229,6 +237,7 @@ async def _run_review(
     l1_markdown: str,
     l2_markdown: str,
     continuity_context: str,
+    previous_issues: list[dict[str, Any]] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     chapter = session.get(Chapter, chapter_id)
     project = session.get(Project, project_id)
@@ -240,6 +249,39 @@ async def _run_review(
     if not draft_text:
         raise AutoFixLoopError("当前章节没有可审阅的正文")
 
+    # P1 分层审稿：先跑本地确定性预检；发现 blocker/major 时可直接短路，省掉本轮模型审稿。
+    precheck_result = precheck_service.run_prechecks(
+        session, project, chapter, draft_text, blueprint
+    )
+    precheck_config = generation_settings_service.get_precheck_config()
+    precheck_issues = list(precheck_result.get("issues") or [])
+    precheck_blocking = [
+        issue for issue in precheck_issues
+        if isinstance(issue, dict) and issue.get("severity") in {"blocker", "major"}
+    ]
+    if precheck_blocking and precheck_config.get("short_circuit_on_major", True):
+        normalized = {
+            "score": 60,
+            "passed": False,
+            "summary": (
+                f"本地确定性预检发现 {len(precheck_blocking)} 项阻断/重要问题，"
+                "本轮跳过模型审稿，先修复后再复审。"
+            ),
+            "issues": precheck_issues,
+            "previous_issue_checks": [],
+        }
+        review = review_service.create_review(
+            session,
+            chapter=chapter,
+            draft_version=draft_version,
+            normalized=normalized,
+            model_name="local_precheck",
+        )
+        review_data = review_service.review_to_dict(review)
+        review_data["precheck_stats"] = precheck_result.get("stats") or {}
+        review_data["skipped_model_review"] = True
+        return review, review_data
+
     messages = ReviewAgent.build_review_messages(
         project=project,
         chapter=chapter,
@@ -248,73 +290,102 @@ async def _run_review(
         l1_markdown=l1_markdown,
         l2_markdown=l2_markdown,
         continuity_context=continuity_context,
+        previous_issues=previous_issues,
     )
 
-    started = time.perf_counter()
-    try:
-        response_content, usage = await llm_gateway.chat(
-            messages,
-            temperature=0.25,
-            # 与手动审稿保持一致：给推理型模型预留充足推理额度。
-            max_tokens=12000,
-            json_mode=True,
-        )
-    except Exception as exc:  # noqa: BLE001 - 需要写入 Trace 后转成 SSE 错误
-        record_model_trace(
-            project_id=project_id,
-            chapter_id=chapter_id,
-            agent_name=ReviewAgent.name,
-            prompt_version=ReviewAgent.prompt_version,
-            messages=messages,
-            latency_ms=int((time.perf_counter() - started) * 1000),
-            status="failed",
-            error_message=str(exc),
-        )
-        raise AutoFixLoopError(f"审稿模型调用失败：{exc}") from exc
+    # 模型路由：常规审稿走强模型；仅当调用或解析失败时升级到升级模型重试一次。
+    review_model = llm_gateway.resolve_model_name("review")
+    escalation_model = llm_gateway.resolve_model_name("review", escalate=True)
+    attempt_plan = [False]
+    if escalation_model and escalation_model != review_model:
+        attempt_plan.append(True)
+    response_content = ""
+    usage: dict[str, Any] = {}
+    normalized: dict[str, Any] | None = None
+    last_error: Exception | None = None
+    last_kind = "failed"
+    for attempt_index, escalate in enumerate(attempt_plan):
+        resolved_model = llm_gateway.resolve_model_name("review", escalate=escalate)
+        started = time.perf_counter()
+        try:
+            budget_service.ensure_budget(session, project_id, chapter_id)
+            response_content, usage = await llm_gateway.chat(
+                messages,
+                temperature=0.25,
+                # 与手动审稿保持一致：给推理型模型预留充足推理额度。
+                max_tokens=12000,
+                json_mode=True,
+                role="review",
+                escalate=escalate,
+            )
+        except budget_service.BudgetExceededError as exc:
+            raise AutoFixLoopError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - 需要写入 Trace 后转成 SSE 错误
+            record_model_trace(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                agent_name=ReviewAgent.name,
+                prompt_version=ReviewAgent.prompt_version,
+                model_name=resolved_model,
+                messages=messages,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="failed",
+                error_message=str(exc),
+            )
+            last_error = exc
+            last_kind = "failed"
+            if attempt_index + 1 < len(attempt_plan):
+                continue
+            raise AutoFixLoopError(f"审稿模型调用失败：{exc}") from exc
 
-    review_config = review_config_service.get_review_config(project)
-    try:
-        parsed = OutlineAgent.parse_json(response_content)
-        normalized = review_service.normalize_review(
-            parsed,
-            ignored_categories=review_config["ignored_categories"],
-            severity_overrides=review_config["severity_overrides"],
-        )
-        normalized = review_service.reconcile_length_issues(
-            normalized,
-            draft_text,
-            resolve_word_bounds(blueprint, chapter, project),
-        )
-        precheck_result = precheck_service.run_prechecks(
-            session,
-            project,
-            chapter,
-            draft_text,
-            blueprint,
-        )
-        normalized = review_service.merge_precheck_issues(
-            normalized, precheck_result["issues"]
-        )
-    except (OutlineParseError, ValueError) as exc:
-        record_model_trace(
-            project_id=project_id,
-            chapter_id=chapter_id,
-            agent_name=ReviewAgent.name,
-            prompt_version=ReviewAgent.prompt_version,
-            messages=messages,
-            response_content=response_content,
-            latency_ms=int((time.perf_counter() - started) * 1000),
-            status="parse_error",
-            error_message=str(exc),
-        )
-        raise AutoFixLoopError(f"审稿结果解析失败：{exc}") from exc
+        review_config = review_config_service.get_review_config(project)
+        try:
+            parsed = OutlineAgent.parse_json(response_content)
+            normalized = review_service.normalize_review(
+                parsed,
+                ignored_categories=review_config["ignored_categories"],
+                severity_overrides=review_config["severity_overrides"],
+            )
+            normalized = review_service.reconcile_length_issues(
+                normalized,
+                draft_text,
+                resolve_word_bounds(blueprint, chapter, project),
+            )
+            normalized = review_service.merge_precheck_issues(
+                normalized, precheck_issues
+            )
+        except (OutlineParseError, ValueError) as exc:
+            record_model_trace(
+                project_id=project_id,
+                chapter_id=chapter_id,
+                agent_name=ReviewAgent.name,
+                prompt_version=ReviewAgent.prompt_version,
+                model_name=usage.get("_model") or resolved_model,
+                messages=messages,
+                response_content=response_content,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                status="parse_error",
+                error_message=str(exc),
+            )
+            last_error = exc
+            last_kind = "parse_error"
+            if attempt_index + 1 < len(attempt_plan):
+                continue
+            raise AutoFixLoopError(f"审稿结果解析失败：{exc}") from exc
+        break
 
+    if normalized is None:
+        raise AutoFixLoopError(
+            f"审稿结果解析失败：{last_error}" if last_kind == "parse_error" else f"审稿模型调用失败：{last_error}"
+        )
+
+    used_model = usage.get("_model") or llm_gateway.resolve_model_name("review")
     review = review_service.create_review(
         session,
         chapter=chapter,
         draft_version=draft_version,
         normalized=normalized,
-        model_name=llm_gateway.model,
+        model_name=used_model,
     )
 
     record_model_trace(
@@ -322,6 +393,7 @@ async def _run_review(
         chapter_id=chapter_id,
         agent_name=ReviewAgent.name,
         prompt_version=ReviewAgent.prompt_version,
+        model_name=used_model,
         messages=messages,
         response_content=response_content,
         usage=usage,
@@ -329,7 +401,11 @@ async def _run_review(
         status="success",
     )
 
-    return review, review_service.review_to_dict(review)
+    review_data = review_service.review_to_dict(review)
+    review_data["precheck_stats"] = precheck_result.get("stats") or {}
+    review_data["skipped_model_review"] = False
+    review_data["previous_issue_checks"] = normalized.get("previous_issue_checks") or []
+    return review, review_data
 
 
 async def run_auto_fix_loop(
@@ -356,6 +432,8 @@ async def run_auto_fix_loop(
     persistent_counts: dict[str, int] = {}
     stalled_fingerprints: list[str] = []
     best_attempt: dict[str, Any] | None = None
+    previous_blocking_issues: list[dict[str, Any]] = []
+    last_issue_closure: dict[str, Any] | None = None
 
     yield "start", {
         "chapter_id": chapter_id,
@@ -393,10 +471,33 @@ async def run_auto_fix_loop(
                     l1_markdown=l1_markdown,
                     l2_markdown=l2_markdown,
                     continuity_context=continuity_context,
+                    previous_issues=previous_blocking_issues if fix_count > 0 and previous_blocking_issues else None,
                 )
+                if fix_count > 0 and previous_blocking_issues:
+                    issue_closure = review_service.build_issue_closure(
+                        previous_blocking_issues,
+                        review_data.get("issues") or [],
+                        review_data.get("previous_issue_checks") or [],
+                    )
+                    review_data["issue_closure"] = issue_closure
+                    last_issue_closure = issue_closure
+                    yield "fix_recheck", {
+                        "chapter_id": chapter_id,
+                        "round_no": review.round_no,
+                        "fix_count": fix_count,
+                        "issue_closure": issue_closure,
+                        "message": (
+                            f"修复后逐项复核：上一轮 {issue_closure['previous_count']} 个阻断/重要问题中，"
+                            f"已解决 {issue_closure['resolved_count']} 个，仍存在 {issue_closure['persists_count']} 个，"
+                            f"待确认 {issue_closure['uncertain_count']} 个，新增 {issue_closure['new_blocking_count']} 个。"
+                        ),
+                    }
                 yield "review", review_data
                 if cancel_token is not None:
                     cancel_token.raise_if_cancelled()
+                previous_blocking_issues = review_service.blocking_issue_view(
+                    review_data.get("issues") or []
+                )
 
                 actionable_issues, skipped_issue_count = (
                     review_service.select_actionable_issues(review_data, fix_scope)
@@ -425,6 +526,7 @@ async def run_auto_fix_loop(
                     attempt_score = int(review_data.get("score") or 0)
                 except (TypeError, ValueError):
                     attempt_score = 0
+                is_local_precheck = bool(review_data.get("skipped_model_review"))
                 attempt_summary = {
                     "review": review,
                     "review_data": review_data,
@@ -432,11 +534,18 @@ async def run_auto_fix_loop(
                     "score": attempt_score,
                     "version_id": review.draft_version_id,
                     "round_no": review.round_no,
+                    "local_precheck": is_local_precheck,
                 }
-                if best_attempt is None or (
-                    attempt_summary["blocking"], -attempt_summary["score"]
-                ) <= (best_attempt["blocking"], -best_attempt["score"]):
+                if best_attempt is None:
                     best_attempt = attempt_summary
+                elif attempt_summary["blocking"] < best_attempt["blocking"]:
+                    best_attempt = attempt_summary
+                elif attempt_summary["blocking"] == best_attempt["blocking"]:
+                    if not is_local_precheck and (
+                        best_attempt.get("local_precheck")
+                        or attempt_summary["score"] > best_attempt["score"]
+                    ):
+                        best_attempt = attempt_summary
                 current_blocking_fps = {
                     review_service.issue_fingerprint(issue)
                     for issue in (review_data.get("issues") or [])
@@ -498,6 +607,7 @@ async def run_auto_fix_loop(
                         "persistent_issue_count": 0,
                         "stalled": False,
                         **({"auto_digest": auto_digest} if auto_digest is not None else {}),
+                        **({"issue_closure": last_issue_closure} if last_issue_closure else {}),
                         **version_payload,
                     }
                     return
@@ -520,6 +630,7 @@ async def run_auto_fix_loop(
                         "skipped_issue_count": skipped_issue_count,
                         **convergence_payload,
                         **version_payload,
+                        **({"issue_closure": last_issue_closure} if last_issue_closure else {}),
                         "message": (
                             f"剩余 {len(review_data.get('issues') or [])} 个问题不在自动修复范围内"
                             f"（其中阻断/重要 {unresolved_blocking_count} 个），已保留给人工处理。"
@@ -539,6 +650,7 @@ async def run_auto_fix_loop(
                         current_blocking=unresolved_blocking_count,
                         current_score=attempt_score,
                         current_version_id=version_payload.get("version_id"),
+                        current_is_local_precheck=is_local_precheck,
                     ):
                         restored = _restore_best_attempt(
                             session,
@@ -592,6 +704,7 @@ async def run_auto_fix_loop(
                         **done_convergence,
                         **done_version_payload,
                         **rollback_payload,
+                        **({"issue_closure": last_issue_closure} if last_issue_closure else {}),
                         "message": (
                             f"已达到最大修复轮数 {max_fix_rounds}，仍有 "
                             f"{len(done_review_data.get('issues') or [])} 个问题待处理"
@@ -613,6 +726,7 @@ async def run_auto_fix_loop(
                         current_blocking=unresolved_blocking_count,
                         current_score=attempt_score,
                         current_version_id=version_payload.get("version_id"),
+                        current_is_local_precheck=is_local_precheck,
                     ):
                         restored = _restore_best_attempt(
                             session,
@@ -665,6 +779,7 @@ async def run_auto_fix_loop(
                         **done_convergence,
                         **done_version_payload,
                         **rollback_payload,
+                        **({"issue_closure": last_issue_closure} if last_issue_closure else {}),
                         "message": (
                             f"自动修复收敛停滞：连续 2 轮修复后仍有 {len(stalled_fingerprints)} 个问题未解决，"
                             "已提前停止并保留给人工处理。"
@@ -717,6 +832,7 @@ async def run_auto_fix_loop(
                 used_targeted = False
                 used_messages = messages
                 used_prompt_version = FIX_PROMPT_VERSION
+                used_fix_model = llm_gateway.resolve_model_name("fix")
                 applied_patch_count = 0
                 fallback_reason = ""
 
@@ -727,6 +843,7 @@ async def run_auto_fix_loop(
                 targeted_usage: dict[str, Any] | None = None
                 targeted_error: str | None = None
                 try:
+                    budget_service.ensure_budget(session, project_id, chapter_id)
                     targeted_response, targeted_usage = await llm_gateway.chat(
                         targeted_messages,
                         temperature=0.35,
@@ -734,7 +851,10 @@ async def run_auto_fix_loop(
                             8000, generation_settings_service.get_main_output_tokens()
                         ),
                         json_mode=True,
+                        role="fix",
                     )
+                except budget_service.BudgetExceededError:
+                    raise
                 except generation_control.GenerationCancelled:
                     raise
                 except Exception as exc:  # noqa: BLE001 - 定向修复失败时回退整章修复
@@ -760,6 +880,7 @@ async def run_auto_fix_loop(
                         chapter_id=chapter_id,
                         agent_name="fix_agent",
                         prompt_version=TARGETED_FIX_PROMPT_VERSION,
+                        model_name=(targeted_usage or {}).get("_model"),
                         messages=targeted_messages,
                         response_content=targeted_response or "",
                         usage=targeted_usage or {},
@@ -772,6 +893,7 @@ async def run_auto_fix_loop(
                         used_targeted = True
                         used_messages = targeted_messages
                         used_prompt_version = TARGETED_FIX_PROMPT_VERSION
+                        used_fix_model = (targeted_usage or {}).get("_model") or used_fix_model
                         applied_patch_count = len(applied_patches)
                     else:
                         fallback_reason = "；".join(skipped_patches) or "没有可安全应用的局部补丁"
@@ -782,6 +904,7 @@ async def run_auto_fix_loop(
                         chapter_id=chapter_id,
                         agent_name="fix_agent",
                         prompt_version=TARGETED_FIX_PROMPT_VERSION,
+                        model_name=llm_gateway.resolve_model_name("fix"),
                         messages=targeted_messages,
                         latency_ms=targeted_latency_ms,
                         status="failed",
@@ -816,12 +939,17 @@ async def run_auto_fix_loop(
                     }
                     used_messages = messages
                     used_prompt_version = FIX_PROMPT_VERSION
+                    try:
+                        budget_service.ensure_budget(session, project_id, chapter_id)
+                    except budget_service.BudgetExceededError as exc:
+                        raise AutoFixLoopError(str(exc)) from exc
                     full_started = time.perf_counter()
                     chunks: list[str] = []
                     async for delta in llm_gateway.chat_stream(
                         messages,
                         temperature=0.7,
                         max_tokens=generation_settings_service.get_main_output_tokens(),
+                        role="fix",
                     ):
                         if cancel_token is not None:
                             cancel_token.raise_if_cancelled()
@@ -835,6 +963,7 @@ async def run_auto_fix_loop(
                     if not content:
                         raise AutoFixLoopError("模型未返回有效修复稿")
                     started = full_started
+                    used_fix_model = llm_gateway.resolve_model_name("fix")
 
                 if cancel_token is not None:
                     cancel_token.raise_if_cancelled()
@@ -901,6 +1030,7 @@ async def run_auto_fix_loop(
                                 attempt_messages,
                                 temperature=0.2,
                                 max_tokens=generation_settings_service.get_main_output_tokens(),
+                                role="compress",
                             )
                         except generation_control.GenerationCancelled:
                             raise
@@ -986,6 +1116,7 @@ async def run_auto_fix_loop(
                                         chunk_messages,
                                         temperature=0.2,
                                         max_tokens=generation_settings_service.get_main_output_tokens(),
+                                        role="compress",
                                     )
                                 except generation_control.GenerationCancelled:
                                     raise
@@ -1090,6 +1221,7 @@ async def run_auto_fix_loop(
                         "skipped_issue_count": skipped_issue_count,
                         **convergence_payload,
                         **version_payload,
+                        **({"issue_closure": last_issue_closure} if last_issue_closure else {}),
                         "message": (
                             "修复稿与当前正文完全一致，已跳过保存并停止自动修复；"
                             f"仍有 {len(review_data.get('issues') or [])} 个问题待人工确认。"
@@ -1101,7 +1233,7 @@ async def run_auto_fix_loop(
                     session,
                     chapter,
                     content,
-                    model_name=llm_gateway.model,
+                    model_name=used_fix_model,
                     review_id=review.id,
                     blueprint_version_id=blueprint_version_id,
                     prompt_version=used_prompt_version,
@@ -1118,8 +1250,10 @@ async def run_auto_fix_loop(
                         chapter_id=chapter_id,
                         agent_name="fix_agent",
                         prompt_version=used_prompt_version,
+                        model_name=used_fix_model,
                         messages=used_messages,
                         response_content=generated_content,
+                        usage=budget_service.estimate_usage(used_messages, generated_content),
                         latency_ms=int((time.perf_counter() - started) * 1000),
                         status="success",
                     )

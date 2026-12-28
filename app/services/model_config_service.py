@@ -14,6 +14,9 @@ MODEL_ENV_KEYS = {
     "api_key": "OPENAI_API_KEY",
     "base_url": "OPENAI_BASE_URL",
     "model": "DEFAULT_MODEL",
+    "fast_model": "FAST_MODEL",
+    "strong_model": "STRONG_MODEL",
+    "escalation_model": "ESCALATION_MODEL",
     "timeout": "MODEL_TIMEOUT",
     "reasoning_effort": "MODEL_REASONING_EFFORT",
 }
@@ -97,6 +100,9 @@ def apply_runtime_config(
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
+    fast_model: str | None = None,
+    strong_model: str | None = None,
+    escalation_model: str | None = None,
     timeout: int | None = None,
     reasoning_effort: str | None = None,
 ) -> None:
@@ -109,6 +115,12 @@ def apply_runtime_config(
     if model is not None:
         settings.default_model = model
         llm_gateway.model = model
+    if fast_model is not None:
+        settings.fast_model = fast_model.strip()
+    if strong_model is not None:
+        settings.strong_model = strong_model.strip()
+    if escalation_model is not None:
+        settings.escalation_model = escalation_model.strip()
     if timeout is not None:
         settings.model_timeout = timeout
         llm_gateway.timeout = timeout
@@ -123,6 +135,14 @@ def get_config_status() -> dict[str, Any]:
         "api_key_masked": mask_api_key(settings.openai_api_key),
         "base_url": settings.openai_base_url,
         "model": settings.default_model or "",
+        "fast_model": settings.fast_model or "",
+        "strong_model": settings.strong_model or "",
+        "escalation_model": settings.escalation_model or "",
+        "routing": {
+            "draft": llm_gateway.resolve_model_name("draft"),
+            "review": llm_gateway.resolve_model_name("review"),
+            "escalation": llm_gateway.resolve_model_name("review", escalate=True),
+        },
         "timeout": settings.model_timeout,
         "reasoning_effort": settings.model_reasoning_effort or "",
         "env_overrides": environment_overrides(),
@@ -136,6 +156,9 @@ def save_config(
     model: str,
     timeout: int,
     api_key: str | None = None,
+    fast_model: str | None = None,
+    strong_model: str | None = None,
+    escalation_model: str | None = None,
     reasoning_effort: str | None = None,
     path: Path | None = None,
 ) -> dict[str, Any]:
@@ -147,6 +170,12 @@ def save_config(
     }
     if api_key:
         updates[MODEL_ENV_KEYS["api_key"]] = api_key.strip()
+    if fast_model is not None:
+        updates[MODEL_ENV_KEYS["fast_model"]] = fast_model.strip()
+    if strong_model is not None:
+        updates[MODEL_ENV_KEYS["strong_model"]] = strong_model.strip()
+    if escalation_model is not None:
+        updates[MODEL_ENV_KEYS["escalation_model"]] = escalation_model.strip()
     if reasoning_effort is not None:
         updates[MODEL_ENV_KEYS["reasoning_effort"]] = reasoning_effort.strip()
 
@@ -155,6 +184,9 @@ def save_config(
         api_key=api_key.strip() if api_key else None,
         base_url=base_url,
         model=model,
+        fast_model=fast_model,
+        strong_model=strong_model,
+        escalation_model=escalation_model,
         timeout=timeout,
         reasoning_effort=reasoning_effort,
     )

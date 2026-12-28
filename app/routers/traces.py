@@ -30,6 +30,7 @@ def _trace_to_dict(trace: ModelTrace) -> dict[str, Any]:
         "agent_name": trace.agent_name,
         "agent_label": AGENT_LABELS.get(trace.agent_name, trace.agent_name),
         "prompt_version": trace.prompt_version,
+        "model_name": trace.model_name or "",
         "status": trace.status,
         "latency_ms": trace.latency_ms,
         "input_tokens": trace.input_tokens,

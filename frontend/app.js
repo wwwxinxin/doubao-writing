@@ -121,6 +121,7 @@ const state = {
   blueprintFunctionSaving: false,
   promptManager: { data: null, selectedId: "", dirty: false, loading: false, saving: false, lastError: "", notice: "" },
   generationSettings: { data: null, overrides: [], loading: false, saving: false, notice: "", error: "" },
+  projectKnowledge: null,
   ledgerGc: { preview: null, selected: [], loading: false, applying: false, notice: "", error: "" },
   jobs: [],
   expandedJobEventIds: [],
@@ -455,6 +456,9 @@ async function openModelSettings() {
     const config = await request("/api/model/status");
     $("modelBaseUrlInput").value = config.base_url || "";
     $("modelNameInput").value = config.model || "";
+    $("modelFastInput").value = config.fast_model || "";
+    $("modelStrongInput").value = config.strong_model || "";
+    $("modelEscalationInput").value = config.escalation_model || "";
     $("modelTimeoutInput").value = config.timeout || 120;
     $("modelReasoningEffortInput").value = config.reasoning_effort || "";
     $("modelApiKeyInput").placeholder = config.has_api_key
@@ -465,6 +469,9 @@ async function openModelSettings() {
       api_key: "API Key",
       base_url: "Base URL",
       model: "模型名",
+      fast_model: "快模型",
+      strong_model: "强模型",
+      escalation_model: "升级模型",
       timeout: "超时时间",
       reasoning_effort: "推理力度",
     };
@@ -489,6 +496,9 @@ function closeModelSettings() {
 async function saveModelConfig({ andTest = false } = {}) {
   const baseUrl = $("modelBaseUrlInput").value.trim();
   const model = $("modelNameInput").value.trim();
+  const fastModel = $("modelFastInput").value.trim();
+  const strongModel = $("modelStrongInput").value.trim();
+  const escalationModel = $("modelEscalationInput").value.trim();
   const apiKey = $("modelApiKeyInput").value.trim();
   const timeout = Number($("modelTimeoutInput").value);
   const reasoningEffort = $("modelReasoningEffortInput").value || "";
@@ -506,7 +516,15 @@ async function saveModelConfig({ andTest = false } = {}) {
     return;
   }
 
-  const payload = { base_url: baseUrl, model, timeout, reasoning_effort: reasoningEffort };
+  const payload = {
+    base_url: baseUrl,
+    model,
+    fast_model: fastModel,
+    strong_model: strongModel,
+    escalation_model: escalationModel,
+    timeout,
+    reasoning_effort: reasoningEffort,
+  };
   if (apiKey) payload.api_key = apiKey;
 
   const saveButton = $("saveModelConfigBtn");
@@ -4163,6 +4181,7 @@ const JOB_EVENT_TEXT = {
   review: "审稿完成",
   fix_start: "开始修复",
   fix_targeted_applied: "局部修复完成",
+  fix_recheck: "修复后逐项复核",
   fix_fallback: "回退整章修复",
   digest_start: "开始沉淀前情",
   digest_done: "前情沉淀完成",
@@ -4199,6 +4218,12 @@ function summarizeJobEvent(event) {
       return `第 ${data.fix_round || ""} 轮修复开始（优先局部定向修复）`;
     case "fix_targeted_applied":
       return data.message || `已局部定向修复 ${data.patches_applied || 0} 处，其余段落保持原文`;
+    case "fix_recheck":
+      return data.message || (
+        data.issue_closure
+          ? `上一轮 ${data.issue_closure.previous_count || 0} 个阻断/重要问题：已解决 ${data.issue_closure.resolved_count || 0}，仍存在 ${data.issue_closure.persists_count || 0}，待确认 ${data.issue_closure.uncertain_count || 0}，新增 ${data.issue_closure.new_blocking_count || 0}`
+          : "修复后逐项复核完成"
+      );
     case "fix_fallback":
       return data.message || "局部定向修复不可用，已回退为整章修复";
     case "digest_start":
@@ -4852,6 +4877,12 @@ function handleAutoFixStreamEvent(chapterId, editor) {
         data.message || "已局部定向修复问题片段，未涉及段落保持原文。",
         "success"
       );
+    } else if (event === "fix_recheck") {
+      setInlineStatus(
+        "saveStatus",
+        data.message || "修复后正在逐项复核上一轮问题…",
+        data.issue_closure && data.issue_closure.persists_count > 0 ? "warning" : "success"
+      );
     } else if (event === "fix_fallback") {
       setInlineStatus(
         "saveStatus",
@@ -5201,9 +5232,14 @@ function renderReview() {
 
   const resultClass = review.passed ? "pass" : "fail";
   const resultText = review.passed ? "通过" : "建议修复";
+  const skippedModel = review.skipped_model_review === true || review.model_name === "local_precheck";
   $("reviewSummary").textContent =
-    `第 ${review.round_no} 轮 · ${review.score} 分 · ${resultText}`;
+    `第 ${review.round_no} 轮 · ${review.score} 分 · ${resultText}${skippedModel ? " · 本地预检短路（未调用模型）" : ""}`;
   $("reviewPanel").classList.remove("hidden");
+  const closure = review.issue_closure;
+  const closureHtml = closure
+    ? `<p class="hint">修复后逐项复核：上一轮 ${closure.previous_count || 0} 个阻断/重要问题，已解决 ${closure.resolved_count || 0}，仍存在 ${closure.persists_count || 0}，待确认 ${closure.uncertain_count || 0}，新增 ${closure.new_blocking_count || 0}。</p>`
+    : "";
 
   const issues = review.issues || [];
   const issueHtml = issues.length
@@ -5227,6 +5263,7 @@ function renderReview() {
       <span class="hint">第 ${review.round_no} 轮审稿</span>
     </div>
     <p>${escapeHtml(review.summary || "")}</p>
+    ${closureHtml}
     ${issueHtml}
   `;
 }
@@ -5567,6 +5604,7 @@ const FACT_TYPE_TEXT = {
   foreshadow_plant: "伏笔·埋",
   foreshadow_advance: "伏笔·推进",
   foreshadow_recover: "伏笔·回收",
+  knowledge: "角色认知",
 };
 
 function resetFactUI() {
@@ -6336,6 +6374,141 @@ async function handleProjectFactsClick(event) {
     window.alert(error.message);
     button.disabled = false;
   }
+}
+
+async function loadProjectKnowledge() {
+  if (!state.currentProject) return;
+  $("knowledgeHint").textContent = "正在读取角色认知边界…";
+  renderKnowledgePanel();
+  try {
+    state.projectKnowledge = await request(
+      `/api/projects/${state.currentProject.id}/knowledge`
+    );
+    $("knowledgeHint").textContent = "";
+    renderKnowledgePanel();
+  } catch (error) {
+    $("knowledgeHint").textContent = error.message || "读取角色认知边界失败";
+  }
+}
+
+function renderKnowledgePanel() {
+  const data = state.projectKnowledge;
+  const list = $("knowledgeList");
+  const proposedList = $("knowledgeProposedList");
+  if (!data) {
+    $("knowledgeSummary").textContent = "";
+    list.innerHTML = '<p class="hint">正在加载…</p>';
+    proposedList.innerHTML = "";
+    return;
+  }
+  const stats = data.stats || {};
+  const labels = data.state_labels || {};
+  $("knowledgeSummary").textContent =
+    `已确认 ${stats.confirmed_count || 0} 条 · 涉及角色 ${stats.character_count || 0} 个 · 待确认 ${stats.proposed_count || 0} 条 · 全部记录 ${stats.total_events || 0} 条。同一角色同一信息以最新章节为准。`;
+  const proposed = data.proposed || [];
+  proposedList.innerHTML = proposed.length
+    ? `<h4>待确认（AI 抽取，确认后才会注入后续章节与参与预检）</h4>` + proposed
+        .map((item) => `
+          <div class="fact-item proposed">
+            <div class="fact-content">
+              <span class="fact-meta">${escapeHtml(item.knower)} · ${escapeHtml(item.state_label || labels[item.state] || item.state)} · ${escapeHtml(projectChapterText(item.chapter_id) || "全书")}</span>
+              ${escapeHtml(item.title || item.content || "")}
+            </div>
+            <div class="fact-edit-actions">
+              <button class="secondary" data-knowledge-action="confirm" data-fact-id="${item.fact_id}" type="button">确认</button>
+              <button class="ghost" data-knowledge-action="reject" data-fact-id="${item.fact_id}" type="button">忽略</button>
+            </div>
+          </div>
+        `)
+        .join("")
+    : "";
+  const characters = data.characters || [];
+  list.innerHTML = characters.length
+    ? `<h4>已确认认知边界</h4>` + characters
+        .map((character) => `
+          <div class="knowledge-character-block">
+            <strong>${escapeHtml(character.name)}</strong>
+            <span class="hint">知道 ${character.counts?.knows || 0} · 不知道 ${character.counts?.does_not_know || 0} · 怀疑 ${character.counts?.suspects || 0} · 误以为 ${character.counts?.mistaken || 0}</span>
+            ${(character.entries || []).map((entry) => `
+              <div class="fact-item confirmed">
+                <div class="fact-content">
+                  <span class="fact-meta">${escapeHtml(entry.state_label || labels[entry.state] || entry.state)} · ${escapeHtml(projectChapterText(entry.chapter_id) || "全书")}</span>
+                  ${escapeHtml(entry.title || entry.content || "")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `)
+        .join("")
+    : '<p class="hint">还没有已确认的角色认知边界。可以在上方新增，或在事实账本确认 AI 抽取的“角色认知”条目。</p>';
+}
+
+async function addProjectKnowledge() {
+  if (!state.currentProject) return;
+  const knower = $("knowledgeKnowerInput").value.trim();
+  const title = $("knowledgeTitleInput").value.trim();
+  const stateValue = $("knowledgeStateInput").value;
+  const knowledgeKey = $("knowledgeKeyInput").value.trim();
+  if (!knower || !title) {
+    $("knowledgeHint").textContent = "请填写角色名和要记录的信息。";
+    return;
+  }
+  const button = $("addKnowledgeBtn");
+  button.disabled = true;
+  $("knowledgeHint").textContent = "正在保存…";
+  try {
+    state.projectKnowledge = await request(
+      `/api/projects/${state.currentProject.id}/knowledge`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          knower,
+          state: stateValue,
+          title,
+          knowledge_key: knowledgeKey || null,
+        }),
+      }
+    );
+    $("knowledgeKnowerInput").value = "";
+    $("knowledgeTitleInput").value = "";
+    $("knowledgeKeyInput").value = "";
+    $("knowledgeHint").textContent = "已新增并确认该角色认知边界，后续章节将自动注入。";
+    renderKnowledgePanel();
+  } catch (error) {
+    $("knowledgeHint").textContent = error.message || "保存失败";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function handleKnowledgeClick(event) {
+  const button = event.target.closest("button[data-knowledge-action]");
+  if (!button) return;
+  const action = button.dataset.knowledgeAction;
+  const factId = button.dataset.factId;
+  if (!factId) return;
+  button.disabled = true;
+  try {
+    await request(`/api/facts/${factId}/${action}`, { method: "POST" });
+    await loadProjectKnowledge();
+    if (state.currentProject && $("projectFactsModal").classList.contains("hidden") === false) {
+      await loadProjectFacts();
+    }
+  } catch (error) {
+    window.alert(error.message);
+    button.disabled = false;
+  }
+}
+
+async function openProjectKnowledgeModal() {
+  if (!state.currentProject) return;
+  $("projectKnowledgeModal").classList.remove("hidden");
+  $("knowledgeHint").textContent = "";
+  await loadProjectKnowledge();
+}
+
+function closeProjectKnowledgeModal() {
+  $("projectKnowledgeModal").classList.add("hidden");
 }
 
 async function openProjectJobsModal() {
@@ -10898,6 +11071,14 @@ $("projectFactsStatusFilter").addEventListener("change", loadProjectFacts);
 $("projectFactsTypeFilter").addEventListener("change", renderProjectFacts);
 $("projectFactsSearchInput").addEventListener("input", renderProjectFacts);
 $("projectFactsList").addEventListener("click", handleProjectFactsClick);
+$("projectKnowledgeBtn").addEventListener("click", openProjectKnowledgeModal);
+$("closeProjectKnowledgeBtn").addEventListener("click", closeProjectKnowledgeModal);
+$("refreshKnowledgeBtn").addEventListener("click", loadProjectKnowledge);
+$("addKnowledgeBtn").addEventListener("click", addProjectKnowledge);
+$("knowledgeProposedList").addEventListener("click", handleKnowledgeClick);
+$("projectKnowledgeModal").addEventListener("click", (event) => {
+  if (event.target === $("projectKnowledgeModal")) closeProjectKnowledgeModal();
+});
 $("openLedgerGcFromFactsBtn").addEventListener("click", openLedgerGcModal);
 $("projectFactsModal").addEventListener("click", (event) => {
   if (event.target === $("projectFactsModal")) closeProjectFactsModal();
@@ -13083,6 +13264,9 @@ const GEN_SETTING_FIELDS = [
   ["gsRepairViewChars", "repair_view_chars"],
   ["gsContextMaxEntities", "context_max_entities"],
   ["gsContextMaxForeshadows", "context_max_foreshadows"],
+  ["gsProjectTokenBudget", "project_token_budget"],
+  ["gsChapterTokenBudget", "chapter_token_budget"],
+  ["gsContextCacheTtl", "context_cache_ttl_seconds"],
   ["gsTitleMaxChars", "precheck_title_max_chars"],
   ["gsPlantQuota", "precheck_foreshadow_plant_quota"],
 ];
@@ -13096,6 +13280,9 @@ const GEN_SETTING_LABELS = {
   repair_view_chars: "修复视图字数",
   context_max_entities: "上下文实体上限",
   context_max_foreshadows: "上下文伏笔上限",
+  project_token_budget: "项目 token 预算",
+  chapter_token_budget: "单章 token 预算",
+  context_cache_ttl_seconds: "上下文缓存 TTL",
   precheck_title_max_chars: "章节标题最大长度",
   precheck_foreshadow_plant_quota: "单章新埋伏笔配额",
 };
@@ -13151,6 +13338,9 @@ function renderGenerationSettingsSummary() {
     `｜生效值：输出上限 ${effective.max_output_tokens} tokens · 并发 ${effective.concurrency} · 超时 ${effective.timeout_seconds ?? "跟随模型设置"} 秒` +
     ` · 章节 ${effective.chapter_min_words}–${effective.chapter_max_words} 字 · 上下文 ${effective.context_token_limit} tokens · 修复视图 ${effective.repair_view_chars} 字` +
     ` · 语义上下文召回：${effective.context_semantic_enabled ? "开启" : "关闭"}` +
+    ` · token 预算：项目 ${effective.project_token_budget ? effective.project_token_budget : "不限"} / 单章 ${effective.chapter_token_budget ? effective.chapter_token_budget : "不限"}` +
+    ` · 上下文缓存 TTL ${effective.context_cache_ttl_seconds ?? 0} 秒` +
+    ` · 预检短路：${effective.precheck_short_circuit === false ? "关闭" : "开启"}` +
     ` · 命中覆盖：${matchedText}` +
     (gs.notice ? `｜${gs.notice}` : "") +
     (gs.error ? `｜${gs.error}` : "");
@@ -13201,6 +13391,7 @@ function populateGenerationSettingsForm() {
     input.value = value === null || value === undefined ? "" : value;
   }
   $("gsPrecheckEnabled").checked = config.precheck_enabled !== false;
+  $("gsPrecheckShortCircuit").checked = config.precheck_short_circuit !== false;
   $("gsContextSemanticEnabled").checked = config.context_semantic_enabled === true;
   $("gsForbiddenWords").value = (config.precheck_forbidden_words || []).join("\n");
   $("gsMetaPhrases").value = (config.precheck_meta_phrases || []).join("\n");
@@ -13242,6 +13433,7 @@ function collectGenerationSettings() {
     config[key] = Number(raw);
   }
   config.precheck_enabled = $("gsPrecheckEnabled").checked;
+  config.precheck_short_circuit = $("gsPrecheckShortCircuit").checked;
   config.context_semantic_enabled = $("gsContextSemanticEnabled").checked;
   config.precheck_forbidden_words = $("gsForbiddenWords").value;
   config.precheck_meta_phrases = $("gsMetaPhrases").value;

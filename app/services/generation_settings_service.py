@@ -45,7 +45,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "context_max_entities": 30,
     "context_max_foreshadows": 40,
     "context_semantic_enabled": False,
+    "project_token_budget": 0,
+    "chapter_token_budget": 0,
+    "context_cache_ttl_seconds": 60,
     "precheck_enabled": True,
+    "precheck_short_circuit": True,
     "precheck_forbidden_words": list(DEFAULT_FORBIDDEN_WORDS),
     "precheck_meta_phrases": list(DEFAULT_META_PHRASES),
     "precheck_title_max_chars": 40,
@@ -59,6 +63,9 @@ NUMERIC_RULES: dict[str, tuple[int, int]] = {
     "chapter_min_words": (300, 20000),
     "chapter_max_words": (300, 20000),
     "context_token_limit": (800, 64000),
+    "project_token_budget": (0, 100000000),
+    "chapter_token_budget": (0, 10000000),
+    "context_cache_ttl_seconds": (0, 3600),
     "repair_view_chars": (1000, 100000),
     "context_max_entities": (1, 100),
     "context_max_foreshadows": (1, 120),
@@ -88,12 +95,16 @@ FRIENDLY_NAMES = {
     "chapter_min_words": "章节最小字数",
     "chapter_max_words": "章节最大字数",
     "context_token_limit": "上下文 token 上限",
+    "project_token_budget": "项目 token 预算",
+    "chapter_token_budget": "单章 token 预算",
+    "context_cache_ttl_seconds": "上下文缓存秒数",
     "repair_view_chars": "修复视图字数",
     "context_max_entities": "上下文实体上限",
     "context_max_foreshadows": "上下文伏笔上限",
     "precheck_title_max_chars": "标题最大长度",
     "precheck_foreshadow_plant_quota": "新埋伏笔配额",
     "precheck_enabled": "启用本地前置检查",
+    "precheck_short_circuit": "预检发现 major 时跳过模型审稿",
     "context_semantic_enabled": "启用 AI 语义上下文召回",
     "precheck_forbidden_words": "禁用词",
     "precheck_meta_phrases": "元叙述 / 提示词泄漏词",
@@ -256,6 +267,9 @@ def normalize_config(raw: Any) -> dict[str, Any]:
         "chapter_min_words",
         "chapter_max_words",
         "context_token_limit",
+        "project_token_budget",
+        "chapter_token_budget",
+        "context_cache_ttl_seconds",
         "repair_view_chars",
         "context_max_entities",
         "context_max_foreshadows",
@@ -273,6 +287,10 @@ def normalize_config(raw: Any) -> dict[str, Any]:
         )
     if "precheck_enabled" in raw:
         config["precheck_enabled"] = _normalize_bool(raw["precheck_enabled"], "precheck_enabled")
+    if "precheck_short_circuit" in raw:
+        config["precheck_short_circuit"] = _normalize_bool(
+            raw["precheck_short_circuit"], "precheck_short_circuit"
+        )
     for key, limit in LIST_RULES.items():
         if key in raw:
             config[key] = _normalize_word_list(raw[key], key, limit)
@@ -457,8 +475,28 @@ def get_precheck_config() -> dict[str, Any]:
         config = copy.deepcopy(DEFAULT_CONFIG)
     return {
         "enabled": bool(config.get("precheck_enabled", True)),
+        "short_circuit_on_major": bool(config.get("precheck_short_circuit", True)),
         "forbidden_words": list(config.get("precheck_forbidden_words") or []),
         "meta_phrases": list(config.get("precheck_meta_phrases") or []),
         "title_max_chars": int(config.get("precheck_title_max_chars") or 40),
         "foreshadow_plant_quota": int(config.get("precheck_foreshadow_plant_quota") or 3),
     }
+
+
+def get_budget_config() -> dict[str, int]:
+    try:
+        config = get_effective_generation_config()
+    except Exception:  # noqa: BLE001
+        config = copy.deepcopy(DEFAULT_CONFIG)
+    return {
+        "project_token_budget": max(0, int(config.get("project_token_budget") or 0)),
+        "chapter_token_budget": max(0, int(config.get("chapter_token_budget") or 0)),
+    }
+
+
+def get_context_cache_ttl_seconds() -> int:
+    try:
+        value = int(get_effective_generation_config().get("context_cache_ttl_seconds") or 0)
+        return max(0, min(3600, value))
+    except Exception:  # noqa: BLE001
+        return 60

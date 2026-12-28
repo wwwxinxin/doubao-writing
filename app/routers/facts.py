@@ -22,10 +22,20 @@ from app.services import (
     fact_extraction_service,
     fact_service,
     job_service,
+    knowledge_service,
     ledger_gc_service,
 )
 
 router = APIRouter(tags=["facts"])
+
+
+class KnowledgeManualCreateRequest(BaseModel):
+    knower: str = Field(min_length=1, max_length=100)
+    state: str = Field(default="knows", max_length=32)
+    title: str = Field(min_length=1, max_length=200)
+    knowledge_key: str | None = Field(default=None, max_length=120)
+    content: str | None = Field(default=None, max_length=2000)
+    chapter_id: str | None = None
 
 
 @router.get("/projects/{project_id}/facts", response_model=list[FactRead])
@@ -91,6 +101,47 @@ def create_manual_project_fact(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return fact_service.fact_to_dict(fact)
+
+
+@router.get("/projects/{project_id}/knowledge")
+def get_project_knowledge(
+    project_id: str,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return knowledge_service.build_knowledge_panel(session, project_id)
+
+
+@router.post("/projects/{project_id}/knowledge", status_code=201)
+def create_project_knowledge(
+    project_id: str,
+    payload: KnowledgeManualCreateRequest,
+    session: Session = Depends(get_session),
+):
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    chapter_id = payload.chapter_id
+    if chapter_id:
+        chapter = session.get(Chapter, chapter_id)
+        if chapter is None or chapter.project_id != project_id:
+            raise HTTPException(status_code=400, detail="章节不属于当前项目")
+    try:
+        knowledge_service.create_manual_knowledge(
+            session,
+            project_id=project_id,
+            knower=payload.knower,
+            state=payload.state,
+            title=payload.title,
+            knowledge_key=payload.knowledge_key,
+            content=payload.content,
+            chapter_id=chapter_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return knowledge_service.build_knowledge_panel(session, project_id)
 
 
 @router.get(
