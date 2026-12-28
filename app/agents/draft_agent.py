@@ -3,11 +3,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.agents.base import render_draft_length_constraint, resolve_word_bounds
+from app.agents.base import (
+    build_date_anchor_guard,
+    render_draft_length_constraint,
+    resolve_word_bounds,
+)
 from app.models import Chapter, Project
 from app.services.prompt_registry_service import get_prompt
 
-DRAFT_PROMPT_VERSION = "draft_v4"
+DRAFT_PROMPT_VERSION = "draft_v5"
 
 DEFAULT_SYSTEM_PROMPT = """你是长篇小说正文生成引擎。
 请严格依据已批准的章节施工蓝图生成可直接阅读的小说正文，不要输出大纲、解释、创作说明或 Markdown 代码块。
@@ -19,7 +23,7 @@ DEFAULT_SYSTEM_PROMPT = """你是长篇小说正文生成引擎。
 5. 结尾落实章末钩子；
 6. 输出 Markdown 正文，可使用自然段和场景分隔，但不要输出章节标题；
 7. 严格遵守用户消息给出的【篇幅硬约束】与蓝图目标字数区间，不得超写；如篇幅与细节冲突，优先删减次要描写和重复解释，保留必写事件与章末钩子；
-8. 严格服从连续性上下文中的【时间线与数字锚点】：日期、年份、年龄、失踪/相识年数、潮汐与时刻必须与锚点一致；不得自行换算农历/公历/星期，锚点没有给出换算时只用相对时间或模糊表述；不得重写上一章已经发生的事件，也不得在章首重复上一章结尾；
+8. 严格服从连续性上下文中的【时间线与数字锚点】：日期、年份、年龄、失踪/相识年数、潮汐与时刻必须与锚点一致；不得自行换算农历/公历/星期，锚点没有给出换算时只用相对时间或模糊表述；若蓝图要求具体日期但蓝图与锚点都没有可核对的“月-日”或完整日期，绝不得编造日历日期，按【日期锚点约束】用相对时间表达；不得重写上一章已经发生的事件，也不得在章首重复上一章结尾；
 9. 严格服从连续性上下文中的【角色认知边界】：角色只能依据自己“知道”和合理“怀疑”的信息行动；不得让角色提前知道其“不知道”的秘密或线索；如本章需要让角色获知新信息，必须在正文中写清可信来源，不得用旁白直接补设定。"""
 
 
@@ -39,6 +43,7 @@ class DraftAgent:
         blueprint_text = json.dumps(blueprint, ensure_ascii=False, indent=2)
         bounds = resolve_word_bounds(blueprint, chapter, project)
         length_constraint = render_draft_length_constraint(bounds)
+        date_guard = build_date_anchor_guard(blueprint, continuity_context)
 
         system = get_prompt("draft_system", DEFAULT_SYSTEM_PROMPT)
 
@@ -54,7 +59,7 @@ L2 卷纲：
 {l2_markdown}
 
 连续性上下文：
-{continuity_context}
+{continuity_context}{date_guard}
 
 当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
 章节规划：

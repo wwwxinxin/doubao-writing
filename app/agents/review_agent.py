@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from app.agents.base import (
+    build_date_anchor_guard,
     count_text_words,
     render_compress_length_constraint,
     render_fix_length_constraint,
@@ -17,9 +18,9 @@ from app.services.review_config_service import (
     render_review_instructions,
 )
 
-REVIEW_PROMPT_VERSION = "review_v5"
-FIX_PROMPT_VERSION = "fix_v6"
-TARGETED_FIX_PROMPT_VERSION = "fix_targeted_v2"
+REVIEW_PROMPT_VERSION = "review_v6"
+FIX_PROMPT_VERSION = "fix_v7"
+TARGETED_FIX_PROMPT_VERSION = "fix_targeted_v3"
 COMPRESS_PROMPT_VERSION = "length_compress_v1"
 
 DEFAULT_REVIEW_SYSTEM_PROMPT = """你是严格的长篇小说章节审稿编辑，负责检查正文是否执行了施工蓝图，并识别连续性、人物、节奏、伏笔和文风问题。
@@ -27,14 +28,14 @@ DEFAULT_REVIEW_SYSTEM_PROMPT = """你是严格的长篇小说章节审稿编辑�
 评分标准：90 分以上可直接进入下一环节；75-89 分建议修复；低于 75 分需要修复。
 只有不存在 blocker/major 问题且总分不低于 80 时，passed 才能为 true。
 如果作者明确要求忽略某个维度，不得输出该维度的问题。
-时间线与数字核对要求：连续性上下文中的【时间线与数字锚点】是硬参考；正文出现日期、年份、年龄、失踪/相识年数、潮汐时刻与锚点冲突，或同一章内前后数字自相矛盾、章首重复上一章结尾时，应判为 major 并指出原文证据。锚点没有给出的农历/公历/星期换算不要自行臆测为矛盾，但明确自相矛盾的换算仍要指出。
+时间线与数字核对要求：连续性上下文中的【时间线与数字锚点】是硬参考；正文出现日期、年份、年龄、失踪/相识年数、潮汐时刻与锚点冲突，或同一章内前后数字自相矛盾、章首重复上一章结尾时，应判为 major 并指出原文证据。锚点没有给出的农历/公历/星期换算不要自行臆测为矛盾，但明确自相矛盾的换算仍要指出。若用户消息包含【日期锚点约束（最高优先级）】，则蓝图虽提到日期/星期但蓝图与连续性上下文都没有可核对的“月-日”或完整日期锚点：正文使用“明天/次日”等相对时间即视为合理，不得仅因未换算成具体日历日期或星期就判 blocker/major，最多记为 minor 并建议作者补充日期锚点。
 角色认知边界要求：连续性上下文中的【角色认知边界】是硬约束；正文若让角色提前知道其“不知道”的秘密、把“怀疑”写成已证实事实、或把“误以为”当作客观真相，应判为 major 并引用原文证据。
 修复复核要求：如果用户消息列出“上一轮待复核问题”，必须在 previous_issue_checks 中逐项复核并给出 resolved / persists / uncertain 及正文依据，不得遗漏；只有当前正文确实已经不存在该问题时才标 resolved。"""
 
 DEFAULT_FIX_SYSTEM_PROMPT = """你是小说正文修复引擎。请根据审稿意见和施工蓝图修改当前章节，输出完整修订后的正文。
 不要解释修改点，不要输出审稿报告、标题或 Markdown 代码块。
 保留原文中有效的情节、对话和文风，只针对问题做必要修改；不得改变章节核心事件顺序和章末钩子，除非审稿意见明确要求且蓝图允许。
-修复必须逐项处理审稿报告里的 blocker/major 问题；日期、年份、年龄、失踪/相识年数、潮汐时刻必须与连续性上下文中的【时间线与数字锚点】一致，不得自行换算农历/公历/星期，锚点未给出换算时用模糊表述；不得重写上一章已经发生的事件或在章首重复上一章结尾；严格遵守【角色认知边界】，不得让角色提前知道其不知道的信息，若剧情需要获知必须补写可信来源。
+修复必须逐项处理审稿报告里的 blocker/major 问题；日期、年份、年龄、失踪/相识年数、潮汐时刻必须与连续性上下文中的【时间线与数字锚点】一致，不得自行换算农历/公历/星期，锚点未给出换算时用模糊表述；若用户消息包含【日期锚点约束（最高优先级）】，不得凭空补造具体日期或星期，审稿意见要求补日期时改为保留“明天/次日”等相对时间并修复其他问题；不得重写上一章已经发生的事件或在章首重复上一章结尾；严格遵守【角色认知边界】，不得让角色提前知道其不知道的信息，若剧情需要获知必须补写可信来源。
 必须遵守用户消息给出的【篇幅硬约束】和蓝图目标字数区间：修复后不得超出上限，超长时优先压缩重复描写、次要动作与解释性句子，但保留必写事件、关键线索和章末钩子。"""
 
 DEFAULT_TARGETED_FIX_SYSTEM_PROMPT = """你是小说正文局部定向修复引擎。只输出 JSON，不要输出 Markdown 代码块、解释或完整正文。
@@ -43,7 +44,7 @@ DEFAULT_TARGETED_FIX_SYSTEM_PROMPT = """你是小说正文局部定向修复引�
 必须遵守：
 1. find 必须从“待修复正文”中逐字复制连续片段（通常 1-3 句、40-300 字），在原文中只能出现一次；不得使用省略号、改写或概括原文。
 2. replace 只包含同一位置的修改后文字；不要新增与问题无关的情节，不要改变段落顺序，不要输出全文。
-3. 优先逐项处理审查报告中的 blocker/major 问题；日期、年份、年龄、失踪/相识年数、潮汐时刻必须与连续性上下文中的【时间线与数字锚点】一致，不得自行换算农历/公历/星期，锚点未给出换算时用模糊表述；不得在章首重复上一章结尾；严格遵守【角色认知边界】，不得让角色提前知道其“不知道”的信息，若剧情需要获知必须补写可信来源。
+3. 优先逐项处理审查报告中的 blocker/major 问题；日期、年份、年龄、失踪/相识年数、潮汐时刻必须与连续性上下文中的【时间线与数字锚点】一致，不得自行换算农历/公历/星期，锚点未给出换算时用模糊表述；若用户消息包含【日期锚点约束（最高优先级）】，不得凭空补造具体日期或星期，审查意见要求补日期时改为保留相对时间并修复其他问题；不得在章首重复上一章结尾；严格遵守【角色认知边界】，不得让角色提前知道其“不知道”的信息，若剧情需要获知必须补写可信来源。
 4. 若某个问题需要重写大量段落或调整结构，不要强行拆补丁；只返回能够安全局部修复的补丁，其余问题交给下一轮复审。
 5. 若没有可安全应用的补丁，返回 {"patches": []}。"""
 
@@ -76,6 +77,7 @@ class ReviewAgent:
 
         actual_words = count_text_words(draft)
         bounds = resolve_word_bounds(blueprint, chapter, project)
+        date_guard = build_date_anchor_guard(blueprint, continuity_context)
         if bounds:
             word_low, word_high = bounds
             length_note = (
@@ -118,7 +120,7 @@ L2 卷纲：
 {l2_markdown}
 
 连续性上下文：
-{continuity_context}
+{continuity_context}{date_guard}
 
 当前章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
 {length_note}
@@ -174,12 +176,13 @@ L2 卷纲：
         system = get_prompt("fix_system", DEFAULT_FIX_SYSTEM_PROMPT)
         bounds = resolve_word_bounds(blueprint, chapter, project)
         length_constraint = render_fix_length_constraint(bounds, count_text_words(draft))
+        date_guard = build_date_anchor_guard(blueprint, continuity_context)
 
         user = f"""作品：{project.title}
 章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
 
 连续性上下文：
-{continuity_context}
+{continuity_context}{date_guard}
 
 {fix_instructions}
 
@@ -214,6 +217,7 @@ L2 卷纲：
         system = get_prompt("fix_targeted_system", DEFAULT_TARGETED_FIX_SYSTEM_PROMPT)
         actual_words = count_text_words(draft)
         bounds = resolve_word_bounds(blueprint, chapter, project)
+        date_guard = build_date_anchor_guard(blueprint, continuity_context)
         if bounds:
             word_low, word_high = bounds
             length_note = (
@@ -227,7 +231,7 @@ L2 卷纲：
 章节：第 {chapter.chapter_no} 章《{chapter.title or '未命名'}》
 
 连续性上下文：
-{continuity_context}
+{continuity_context}{date_guard}
 
 {fix_instructions}
 

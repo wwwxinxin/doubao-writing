@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import re
 from datetime import date, datetime, timedelta, timezone
 
 from sqlmodel import Session, select
 
 from app.models import Chapter, ChapterVersion, WritingGoal, utcnow
+from app.services.draft_service import count_words
 from app.services.review_service import CONTENT_VERSION_KINDS
 
 DEFAULT_DAILY_WORD_GOAL = 2000
@@ -19,10 +19,8 @@ WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "�
 
 
 def count_version_words(text: str | None) -> int:
-    """与章节保存 / 版本对比保持一致：按非空白字符统计正文字数。"""
-    if not text:
-        return 0
-    return len(re.sub(r"\s+", "", text))
+    """与章节保存 / 版本对比 / AI 生成统计保持同一字数口径。"""
+    return count_words(text or "")
 
 
 def as_local_date(value: datetime | None) -> date | None:

@@ -6,14 +6,15 @@ from app.models import Chapter, Project
 from app.services import generation_settings_service
 from app.services.prompt_registry_service import get_prompt
 
-BLUEPRINT_PROMPT_VERSION = "blueprint_v3"
+BLUEPRINT_PROMPT_VERSION = "blueprint_v4"
 
 DEFAULT_SYSTEM_PROMPT = """你是长篇小说单章施工蓝图架构师。
 请根据已批准的 L1、L2、章节规划和当前章节信息，生成可直接交给正文模型执行的章节蓝图。
 只输出 JSON，不要输出 Markdown 代码块或解释。
 蓝图必须约束本章功能类型、目标、场景、冲突、人物变化、伏笔操作、章末钩子和禁止偏离项；不要直接写完整正文。
 function_type 必须是 advance（推进章）/breath（呼吸章）/turn（转折章）/climax（高潮章）/transition（过渡章）/setup（布局章）之一，用于全书节奏统计；注意与前后章交替，避免连续推进或连续呼吸造成机械节奏。
-foreshadow_ops 涉及已有伏笔时，应尽量复用连续性上下文或设定中给出的伏笔 key/title，并填写 foreshadow_key，方便本地前置检查核对伏笔 ID 配对。"""
+foreshadow_ops 涉及已有伏笔时，应尽量复用连续性上下文或设定中给出的伏笔 key/title，并填写 foreshadow_key，方便本地前置检查核对伏笔 ID 配对。
+涉及日期与星期时必须遵守时间锚点：若 L1/L2、设定资料、卷目标和章节规划没有提供明确的“月-日”或完整日期，不得在 must_happen、场景事件或章末钩子中要求正文写出具体日历日期或星期，只能写成“明天/次日”等相对时间（或明确标注需作者补充日期锚点）。"""
 
 
 def _value(value: Any, default: str = "待补充") -> str:

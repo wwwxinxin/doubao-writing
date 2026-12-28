@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -10,6 +11,45 @@ _CJK_CHAR_RE = re.compile(
     r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3001-\u303f\uff01-\uff5e]"
 )
 _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+DATE_REQUIREMENT_RE = re.compile(
+    r"日期|几号|(?:星期|礼拜)[一二三四五六日天]|"
+    r"[0-9一二三四五六七八九十]{1,3}月[0-9一二三四五六七八九十]{1,3}[日号]"
+)
+CALENDAR_ANCHOR_RE = re.compile(
+    r"(?:\d{4}\s*年\s*)?(?:\d{1,2}|[一二三四五六七八九十]{1,3})月"
+    r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})[日号]|"
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+)
+
+
+def build_date_anchor_guard(
+    blueprint: dict[str, Any] | None,
+    continuity_context: str = "",
+) -> str:
+    """生成“日期锚点约束”提示。
+
+    当蓝图要求具体日期/星期，但蓝图本身与连续性上下文都没有可核对的
+    “月-日”或完整日期锚点时，禁止正文/修复凭空编造日历日期，并禁止审稿
+    仅因相对时间未换算成具体日期就判 blocker/major。
+    """
+    serialized_blueprint = json.dumps(blueprint or {}, ensure_ascii=False)
+    if not DATE_REQUIREMENT_RE.search(serialized_blueprint):
+        return ""
+    if CALENDAR_ANCHOR_RE.search(serialized_blueprint):
+        return ""
+    if CALENDAR_ANCHOR_RE.search(continuity_context or ""):
+        return ""
+    return (
+        "\n\n【日期锚点约束（最高优先级）】\n"
+        "本章蓝图涉及具体日期或星期要求，但已批准的蓝图与连续性上下文都没有提供"
+        "可核对的“月-日”或完整日期锚点。正文、审稿与修复必须遵守：\n"
+        "1. 不得自行编造公历日期、农历日期或星期；涉及“明天/次日”等时点时，"
+        "直接用相对时间表达即可，不视为未落实蓝图；\n"
+        "2. 审稿不得仅因正文使用相对时间、没有换算成具体日历日期就判 "
+        "blocker 或 major；最多记为 minor，并建议作者补充日期锚点；\n"
+        "3. 修复时不得凭空补造具体日期；如审稿意见要求补某个日历日期或星期，"
+        "不得服从该要求，改为保留相对时间并修复其他问题。"
+    )
 
 
 def count_text_words(text: str) -> int:

@@ -85,10 +85,8 @@ GENERATION_PERSISTED_SKIP_EVENTS = {"delta", "snapshot", "end"}
 
 
 def count_words(text: str) -> int:
-    """中文按非空白字符计数，英文单词也能得到近似结果。"""
-    if not text:
-        return 0
-    return len(re.sub(r"\s+", "", text))
+    """与正文生成/导入/统计保持同一字数口径（中文汉字与标点、英文数字词）。"""
+    return draft_service.count_words(text)
 
 
 def _ensure_chapter_unlocked(chapter: Chapter, action: str) -> None:
